@@ -332,6 +332,7 @@ extern int gGucRc, gRc6Ctl, gFwHold, gMmioAddr, gRangeInval, gHugePages, gCtxPol
 // rb7o: debug.intelxe.vcs_single (boot-arg -intelxe_vcssingle): 1 = new video queues on their first placement only (before rb7o)
 extern int gVcsSingle;
 extern int gTlbEveryBatch;   // rb7k
+extern int gTlbOp;           // tlblite: debug.intelxe.tlb_op (A/B test of the PPGTT TLB invalidation mode)
 extern int gBindAsync;       // rb8f: debug.intelxe.bind_async (xe_core.cpp)
 extern int gBindTlbFence, gExecTlbDep, gDeferJobs, gGgttInvalWait;   // rb8cost: DESIGN-rb8-cost.md (xe_core.cpp)
 extern int gTlbInring;        // tlbinring: debug.intelxe.tlb_inring (xe_core.cpp, xe_tlbinring.h)

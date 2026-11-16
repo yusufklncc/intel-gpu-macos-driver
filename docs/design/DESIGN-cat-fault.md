@@ -244,3 +244,89 @@ rounds above assumed that every job ends, which an LR job need not (NEO's ULLS r
 
 The CAT-fault dump (`engineDump`) needs nothing new: a held queue shows `off-sent` like any disabled one, and the
 "long-running VMs" line of `debug.intelxe.stats` says whether a preemption or cycle was in progress.
+
+## tlblite: the cause found, and the fix (16 Nov, branch `tlblite`)
+
+### Symptom
+Geekbench 7 OpenCL (through the Metal plugin, ANV, IntelXe) got GuC `MEMORY_CAT_ERROR`s on its own render/compute
+context, then a context reset and ban, a GT reset, and a crash (exit 139). This happened only while another process
+bound and unbound userptr memory: Safari's `com.apple.WebKit.GPU` process (IOSurface pages imported, about 80% of runs),
+and deterministically with `user/tests/metal/churnmtl.m` (a 4 MB `newBufferWithBytesNoCopy` made, blitted, released
+every 16 ms, i.e. one `MAP_USERPTR` and one unbind per 16 ms in its own VM): 8 of 8 runs.
+
+### Ruled out (B580, diagnostic builds on branch `uptrfix`, not merged)
+- Knobs with no effect: `range_inval=0`, `tlb_every_batch=1`, `hugepages=0`, `unbind_async=0`; `direct=0` was worse.
+- What does not trigger it: idle Metal clients, clients submitting blit/compute/render work every 16 ms, a client
+  holding 16 userptrs bound and idle, non-userptr buffer churn, CPU-only mmap/munmap churn, the GuC low-latency hint.
+- Page tables (uptrdiag v1): at every error the faulting VM's tables matched their shadow at every level; there were
+  no duplicate, foreign, freed or unlinked table pages in any VM (cross-VM check of every table); no BO was freed with
+  binding records, no VRAM was given back with its clear pending, and there were no moves. The address the TLB data
+  registers showed (0x210000000, ANV's shader heap + 256 MB) is simply not bound: the scratch null leaf.
+- The batch (uptrdiag v3, parsed from the job's first-level batch in the ring): the walker in flight had a valid,
+  bound kernel (KSP 0x8c00 into the shader heap's first chunk); a `RESOURCE_BARRIER` at ACTHD waited for it. Nothing
+  in it named 0x210000000.
+- Userptr pages: no wired page diverged from what its task maps; unwires happened only after their records went.
+- The fault register (`XEHP_RING_FAULT_REG`) was "not valid" every time: the TLB data registers only latched an
+  address. Their 0x210000000 was not a fault address.
+
+### The evidence (uptrdiag v4)
+- Every `MEMORY_CAT_ERROR` dump since uptrdiag v1 showed the last TLB invalidation "0 ms ago", nearly always still
+  pending, with 3 deferred frees: churnmtl's unbind (its BO and two table pages). One such invalidation happens every
+  16-20 ms and completes in well under a millisecond.
+- With the GuC opt-in `OPT_IN_FEATURE_EXT_CAT_ERR_TYPE` (which IntelXe never sent before; Linux does, `xe_guc.c
+  xe_guc_opt_in_features_enable`), every error reported **type 0x1**.
+- The new per-invalidation log put the error **27 us after a HEAVY page-selective invalidation of churnmtl's VM**
+  (`asid 24 (churnmtl) range 0x640000000+0x1000000 issued -27us done +25us`). Only one invalidation fell in the 5 ms
+  before the error.
+- A/B with `debug.intelxe.tlb_op`, 2 Geekbench runs each with churnmtl:
+
+  | operation | runs | CATs |
+  |---|---|---|
+  | HEAVY + FLUSH_CACHE (Linux's encoding) | 2 of 2 crashed | 9 |
+  | HEAVY, no FLUSH_CACHE | 1 of 2 crashed | 9 |
+  | LITE + FLUSH_CACHE | 0 of 2 | 0 |
+
+### Why
+`guc_actions_abi.h` (enum `xe_guc_tlb_inval_mode`): HEAVY "blocks the pipeline of the engine(s) for which the
+invalidation is targeted, and all the in-flight transactions are guaranteed to be Globally Observed before completing
+the TLB invalidation". LITE invalidates at once and "is to be used only when it can be guaranteed (by SW) that the
+address translations remain invariant for the in-flight transactions across the TLB invalidation". Xe2 has no
+context-selective invalidation (`has_ctx_tlb_inval` is not set for graphics_xe2; `has_range_tlb_inval` is), so a
+page-selective (ASID) or full invalidation targets every engine: a HEAVY invalidation for VM B's unbind blocks the
+engine VM A's compute walker is running on. On this setup that ends in a CAT error of type 1 on A's context. Linux
+sends HEAVY for every PPGTT invalidation too (`xe_guc_tlb_inval.c` `MAKE_INVAL_OP_FLUSH`, `send_tlb_inval_ppgtt`);
+why it does not fault there was not established. The H2G messages here are bit for bit Linux's, with the same GuC image
+(`bmg_guc_70.bin` 70.72.1; Linux requires 70.54 or later for BMG).
+
+### The fix
+- **LITE where the frees already wait for the VM's jobs** (`tlbLiteOk`): since rb8c, what an unbind removes (BO pages,
+  userptr pages, VRAM, page-table pages) is freed only once its invalidation has completed AND every job its VM had in
+  flight when the call was sealed has completed (a job's end includes its end-of-job flush), as TTM frees only once the
+  VM's dma-resv BOOKKEEP fences signal. That is the guarantee HEAVY gives. LITE is used for VM_BIND unbinds, BO remaps,
+  purges, migrate windows whose copies were waited for, and a dead VM's full invalidation. HEAVY stays for the
+  synchronous unbind (`unbind_async=0`), `defer_jobs=0`, LR VMs (their frees wait for a preemption cycle only when
+  busy), and GGTT invalidations. FLUSH_CACHE is kept.
+- Deviation from Linux, on purpose and only where the frees are ordered after the jobs. The visible difference: an
+  unbind's out-fence no longer waits until a still running job of the same VM has its in-flight transactions globally
+  observed; its memory is not freed before that job ends either way.
+- `debug.intelxe.tlb_op` (A/B only): bit 0 drops FLUSH_CACHE, bit 1 forces LITE everywhere, bit 2 forces HEAVY
+  everywhere (the old operation); 0 = the policy.
+- The GuC CAT error type opt-in, so the type shows in the existing "G2H MEMORY_CAT_ERROR" line.
+- With it, separately: a BO's VRAM goes back to the buddy only once its fresh-VRAM clear has landed (a deferred entry
+  waiting for the clear's fence), as TTM keeps a BO with unsignaled KERNEL fences. That was not this fault (the counter
+  stayed 0), but blocks freed under a pending MEM_SET could become page tables.
+
+### Results (B580, 16 Nov, the uptrfix2 build with the same policy)
+- churnmtl + Geekbench OpenCL, the first 2 runs after each of two fresh boots (where HEAVY failed most): 4 of 4 clean.
+- Safari open (the natural trigger): 3 of 3 clean. LITE overall: 17 of 17 runs, 0 CAT errors.
+- HEAVY (`tlb_op=4`) late in a boot: 5 runs clean, consistent with the failures clustering after boot.
+- `unbindfence`: pass (a reused range reads the stale 0). `bindstress` 10 min: pass, 2.98 M binds/unbinds, 1.78 M jobs,
+  0 mismatches, 0 CAT errors, 0 leaks.
+
+### Follow-up
+- Linux wraps the TLB invalidation seqno at 20 bits (`xe_tlb_inval_types.h` `TLB_INVALIDATION_SEQNO_MAX 0x100000`);
+  IntelXe uses the full 32 bits, and the done/issued comparisons (fences, deferred frees, the tlbinring TLB word) all
+  rely on that. The 10-minute bindstress (2.98 M binds and unbinds, so probably more than 2^20 invalidations; not
+  counted) passed without a stalled invalidation, which suggests the GuC echoes the 32-bit value, but neither that nor
+  the reason for Linux's limit is established. Left as is; to check: `debug.intelxe.stats` "TLB invalidations" past
+  1048576 with no "no TLB_INVALIDATION_DONE" line.

@@ -30,6 +30,7 @@
 #include <sys/proc.h>
 #include "IntelXeLink.h"
 #include "IntelXeEdid.h"
+#include "IntelXeEdidHpd.h"
 #include "IntelXeDisplayPlan.h"
 #include "../IntelXe/uapi/intelxe_bootargs.h"   // the boot-arg names before the rename, for one release
 #include "../IntelXe/uapi/intelxe_bootguard.h"  // the boot guard's rules (shared with IntelXe.kext and the host test)
@@ -237,6 +238,7 @@ int gHwCursor = 1;         // debug.intelxefb_hwcursor: 0 = decline the hardware
 int gDpms = 0;             // debug.intelxefb_dpms: display sleep powers the output down (see blank)
 int gVblPrecise = 1;       // debug.intelxefb_vbl_precise: wake in two legs (see early())
 int gPmGuard = 1;          // debug.intelxefb_pm_guard: after a resume, restore pagingState if IOGraphics' wake left it off (pmGuard)
+int gEdidDropDisplayId = 0;   // debug.intelxefb_edid_test_drop_displayid (test knob): EDID re-reads lose their DisplayID blocks
 // Pipe post-CSC gamma (stage 4: CoreDisplay's EOTF / system gamma in the display pipe instead of its GPU pass). Linux
 // intel_color_regs.h; pipes A/B/C 0x800 apart. Display 13+ (xe2_hpd_display: gamma_lut_size 1024) uses the 10-bit
 // mode, 1024 entries of 10:10:10 (icl_gamma_mode, bdw_load_lut_10, then ivb_load_lut_ext_max + glk_load_lut_ext2_max
@@ -392,6 +394,37 @@ class IntelXeFramebuffer : public IOFramebuffer {
 	bool hpdLinkOk(bool *checked);
 	int hpdRetrain(const char *why);
 	void hpdShortPulse();
+	// edidhpd: Linux's full detection for the panel's port (intel_dp_detect: DPCD, link state, EDID; IntelXeEdidHpd.h)
+	// after a long pulse, a short pulse that wants it, a polled replug, and its retries (intel_ddi_hotplug: 5 x 1 s on a
+	// TC port). A changed EDID (two complete identical reads that differ from the one in use) rebuilds the mode list,
+	// the EDID handed to IODisplay and IOFBTimingRange inside IOGraphics' gates, and raises the connect interrupt.
+	// fEdidLock serializes detections (the hotplug work, the retries, debug.intelxefb_edid_reprobe) and is held for the
+	// whole of one; order: fEdidLock -> IOGraphics' gates -> fDispLock.
+	IOLock *fEdidLock = nullptr;
+	thread_call_t fEdidRetryCall = nullptr;
+	volatile bool fEdidStopping = false;
+	volatile SInt32 fEdidRetriesLeft = 0, fEdidRetryNo = 0;
+	uint32_t fEdidChecks = 0, fEdidChanges = 0, fEdidFails = 0, fEdidUnstable = 0, fEdidNotifies = 0, fEdidD0Writes = 0;
+	char fEdidLast[200] = "none";
+	char fSinkLast[160] = "none";               // the sink's DPCD state at the last detection (black-panel diagnostic)
+	uint8_t fEdidRd1[kEdidMax], fEdidRd2[kEdidMax];   // the two re-reads (under fEdidLock)
+	struct SinkDiag { bool ok; uint8_t rev, dsp, bw, lanes, sinkCount, st[4], power; };
+	// edidhpd, late AUX: the monitor was off when the driver started (no AUX answered, the fixed mode table). The port's
+	// own AUX channel (fAuxPort, from TRANS_DDI_FUNC_CTL) is tried again at each detection until the sink answers.
+	int fAuxPort = -1;
+	uint32_t fAuxLateTries = 0;
+	int fVrrBoot = -1;               // boot-arg intelxefb_vrr at start (applied once VRR caps are known, also late)
+	bool auxLateLocked(const char *why);
+	void sinkDiagLocked(SinkDiag *d);
+	const char *detectSkip() const;
+	void detectLocked(const char *why, bool longPulse);
+	void hpdDetect(const char *why, bool longPulse);
+	static void edidRetryFire(thread_call_param_t p0, thread_call_param_t) { ((IntelXeFramebuffer *)p0)->edidRetry(); }
+	void edidRetry();
+	void edidRetriesArm(const char *why);
+	int edidRecheckLocked(const char *why);   // caller holds fEdidLock; returns an intelxehpd::Verdict, or -1 (not applied)
+	struct EdidApply { IntelXeFramebuffer *fb; const uint8_t *edid; uint32_t len; intelxeedid::Result *parse; bool done; };
+	static void edidApplyGated(IntelXeFramebuffer *me, intptr_t arg);
 	IOService *fIntelXe = nullptr;
 	volatile uint32_t fIrqVbl = 0, fIrqUnderruns = 0, fIrqHpd = 0, fIrqCalls = 0;   // written on IntelXe's interrupt thread
 	uint32_t fIrqVblLast = 0, fIrqMiss = 0;
@@ -912,6 +945,7 @@ private:
 		if (r && !me->fStopping) r = me->linkAction(2);
 		if (!r && !me->fStopping) me->reloadGamma();
 		FBLOG("hotplug: panel back, link %s (%d)", r ? "NOT restored" : "retrained", r);
+		if (!me->fStopping) me->hpdDetect("panel back (polled)", false);   // edidhpd: the EDID again, and the retries
 	}
 	uint64_t pte(uint32_t ggtt) const { return *(volatile uint64_t *)(fRegs + kGsm + (ggtt >> 12) * 8); }
 	bool adoptFirmwareMode(IOPhysicalAddress barBase, IOPhysicalLength barLen);
@@ -1456,12 +1490,16 @@ public:
 	int hpdInfo(char *b, int n) {
 		return snprintf(b, (size_t)n, "panel pin 0x%08x | interrupt %s (irq %d), storm-masked 0x%08x | interrupts %u: long %u short %u, "
 		                "storms %u | retrains %u failed %u (streak %u), sink IRQ vectors acked %u | SDEISR 0x%08x SDEIMR 0x%08x SDEIER 0x%08x "
-		                "SHOTPLUG_CTL_TC 0x%08x DDI 0x%08x SHPD_FILTER_CNT 0x%x (firmware 0x%x) | last: %s",
+		                "SHOTPLUG_CTL_TC 0x%08x DDI 0x%08x SHPD_FILTER_CNT 0x%x (firmware 0x%x) | last: %s | sink: %s",
 		                fHpdPin, hpdPolling() ? "polled" : "driven", (int)fIrqOn, fHpdStormMask, fIrqHpd, fHpdLongs, fHpdShorts,
 		                fHpdStorms, fHpdRetrains, fHpdRetrainFails, fHpdFailStreak, fHpdEsi, fRegs ? rd(SDEISR) : 0,
 		                fRegs ? rd(SDEIMR) : 0, fRegs ? rd(SDEIER) : 0, fRegs ? rd(SHOTPLUG_CTL_TC) : 0,
-		                fRegs ? rd(SHOTPLUG_CTL_DDI) : 0, fRegs ? rd(SHPD_FILTER_CNT) : 0, fShpdFilterBoot, fHpdLast);
+		                fRegs ? rd(SHOTPLUG_CTL_DDI) : 0, fRegs ? rd(SHPD_FILTER_CNT) : 0, fShpdFilterBoot, fHpdLast, fSinkLast);
 	}
+	// debug.intelxefb_edid_reprobe: the EDID re-read, compare, rebuild and connect interrupt of a detection, now (no
+	// settle time, no link check, no retries). 0 = unchanged or applied, EIO read failed, EAGAIN reads differ, EBUSY not applied.
+	int edidReprobe();
+	int edidInfo(char *b, int n);
 	IOReturn setAttribute(IOSelect attribute, uintptr_t value) override {
 		if (attribute == kIOWindowServerActiveAttribute) { if (value) fWsActive = true; return kIOReturnSuccess; }
 		if (attribute == kIOPowerAttribute || attribute == kIODriverPowerAttribute) {
@@ -1649,7 +1687,7 @@ private:
 	void connScan();
 	bool connMode(Conn &c, intelxeedid::Result *res);
 	void planLive(intelxeplan::LiveState *s, int pipeB) const;
-	bool readEdidInto(uint32_t ctl, uint8_t *edid, uint32_t *edidLen);
+	bool readEdidInto(uint32_t ctl, uint8_t *edid, uint32_t *edidLen, bool *complete = nullptr);
 	bool pipeBSurface(uint64_t bytes);
 	void pipeBSurfaceFree();
 	bool pmdemandProgram(uint32_t r0, uint32_t r1, const char *why);
@@ -1765,6 +1803,21 @@ SYSCTL_PROC(_debug, OID_AUTO, intelxefb_hpd, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_
 static int intelxefb_hpdinfo SYSCTL_HANDLER_ARGS;
 SYSCTL_PROC(_debug, OID_AUTO, intelxefb_hpdinfo, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, intelxefb_hpdinfo, "A",
             "hotplug: panel pin, interrupt/polling, pulses, storms, retrains, registers, last pulse handled");
+// edidhpd: the panel's EDID read again at every detection (long pulse + 1 s retries); a stable change rebuilds the mode
+// list and raises the connect interrupt. Test knobs (root only, for remote tests without a reboot or the monitor's buttons):
+// edid_reprobe runs the re-read/compare/rebuild/notify step now; edid_test_drop_displayid=1 makes every re-read lose its
+// DisplayID blocks (the Odyssey G5's standby EDID: no 180 Hz timing) until it is written 0 and the EDID re-read again.
+static int intelxefb_edid_reprobe SYSCTL_HANDLER_ARGS;
+SYSCTL_PROC(_debug, OID_AUTO, intelxefb_edid_reprobe, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, intelxefb_edid_reprobe, "I",
+            "test: write 1 = read the panel's EDID again now; rebuild the mode list and raise the connect interrupt if it changed "
+            "(0 ok, EIO read failed, EAGAIN two reads differ, EBUSY not applied; result in debug.intelxefb_edidinfo)");
+static int intelxefb_edid_test_drop_displayid SYSCTL_HANDLER_ARGS;
+SYSCTL_PROC(_debug, OID_AUTO, intelxefb_edid_test_drop_displayid, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0,
+            intelxefb_edid_test_drop_displayid, "I",
+            "test only: 1 = EDID re-reads drop their DisplayID blocks (the standby EDID), 0 = as read; takes effect at the next re-read");
+static int intelxefb_edidinfo SYSCTL_HANDLER_ARGS;
+SYSCTL_PROC(_debug, OID_AUTO, intelxefb_edidinfo, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, intelxefb_edidinfo, "A",
+            "EDID re-detection: the EDID in use, mode count, current mode, counters, last re-read, the sink's DPCD at the last detection");
 SYSCTL_PROC(_debug, OID_AUTO, intelxefb_pminfo, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, intelxefb_pminfo, "A",
             "framebuffer power state, pagingState, IOGraphics' power notifications, recoveries, last test");
 SYSCTL_INT(_debug, OID_AUTO, intelxefb_pm_guard, CTLFLAG_RW | CTLFLAG_LOCKED, &gPmGuard, 0,
@@ -2343,15 +2396,19 @@ void IntelXeFramebuffer::hpdShortPulse()
 	snprintf(fHpdLast, sizeof fHpdLast, "short: esi %02x %02x .. %02x, link %s%s", esi[0], esi[1], esi[3],
 	         !readOk ? "AUX did not answer" : !checked ? "status unreadable" : ok ? "ok" : "LOST", full ? ", full detect" : "");
 	FBLOG("hotplug: panel short pulse: %s", fHpdLast);
+	// intel_dp_short_pulse returning false (RX_CAP_CHANGED, a new sink count) sends the port to the full detection
+	// (intel_dp_hpd_pulse -> IRQ_NONE -> i915_hotplug_work_func): link state and EDID, with its retries (edidhpd)
+	if (readOk && full) { hpdDetect("short pulse wants a full detect", false); return; }
 	// a sink whose link cannot be trained keeps sending IRQ_HPD: after 3 failed retrains only a long pulse retries
-	if (readOk && (full || (checked && !ok)) && fHpdFailStreak < 3)
-		(void)hpdRetrain(full ? "short pulse wants a full detect" : "short pulse, link lost");
+	if (readOk && checked && !ok && fHpdFailStreak < 3)
+		(void)hpdRetrain("short pulse, link lost");
 }
 
 // i915_digport_work_func + intel_dp_hpd_pulse for the panel's port; other ports are reported only (lighting another
 // connector needs a modeset this driver does not do). Long pulse with the port live: the sink re-plugged or power
-// cycled; after 500 ms for its AUX (replugFire) the link is checked and retrained if needed (intel_dp_detect ->
-// intel_dp_check_link_state). Long pulse with the port down: unplugged, logged; its return is the next long pulse.
+// cycled; after 500 ms for its AUX the full detection runs (hpdDetect, intel_dp_detect: the sink's DPCD, the link
+// checked and retrained if needed, the EDID read again and the mode list rebuilt if it changed), then its retries.
+// Long pulse with the port down: unplugged, logged; its return is the next long pulse.
 void IntelXeFramebuffer::hpdWork()
 {
 	if (fStopping) return;
@@ -2364,7 +2421,9 @@ void IntelXeFramebuffer::hpdWork()
 	if (live != fHpd) { fHpd = live; setProperty("IntelXeFBHotplugLive", live, 32); }
 	if (fPipeBAllowed && fPipeBCall && ((longs | shorts) & kHpdPins & ~fHpdPin)) thread_call_enter(fPipeBCall);   // another connector
 	if (!fHpdPin || !((longs | shorts) & fHpdPin)) return;
-	if (hpdOutputDown() || !fAux) {   // resume and the DPMS wake do a full modeset anyway
+	// resume and the DPMS wake do a full modeset anyway; without an AUX channel only a long pulse is handled (the late
+	// AUX discovery: a monitor that was off at start)
+	if (hpdOutputDown() || (!fAux && !(longs & fHpdPin))) {
 		snprintf(fHpdLast, sizeof fHpdLast, "%s: not handled (%s)", (longs & fHpdPin) ? "long" : "short",
 		         fSysSuspended ? "system sleep" : !fAux ? "no AUX" : "output powered down");
 		FBLOG("hotplug: panel %s", fHpdLast);
@@ -2377,16 +2436,331 @@ void IntelXeFramebuffer::hpdWork()
 		return;
 	}
 	fHpdFailStreak = 0;   // a new detection may retrain again
-	IOSleep(500);   // the sink's AUX after its hotplug pulse
+	IOSleep(500);   // the sink's AUX after its hotplug pulse (also the EDID's settle time: a sink just awake answers late)
 	if (fStopping) return;
-	bool checked = false, ok;
+	hpdDetect("long pulse", true);
+}
+
+// ---- edidhpd: the full detection of the panel's port ----------------------------------------------------------------
+// Late AUX: no AUX channel answered at start (the monitor was off: "edid: no reply on any AUX channel", the fixed mode
+// table). The port's own channel (the one probeEdid tries first, from the pipe's DDI select) is asked for its DPCD
+// receiver caps, as probeEdid asks it for the EDID: with the AUX power request on for the transfer and put back after.
+// Once DPCD_REV answers, the channel is the panel's (fAux): the detection then reads the sink, wakes it (D0), checks
+// the link and retrains only if that check says so (the firmware trained it before the driver started), and the EDID
+// read that follows replaces the fixed table (a change from no EDID). Caller holds fEdidLock, not fDispLock.
+bool IntelXeFramebuffer::auxLateLocked(const char *why)
+{
+	if (fAux) return true;
+	if (fAuxPort < 0 || fAuxPort >= 6 || !fRegs || fStopping || fEdidStopping) return false;
+	const uint32_t ctl = kAuxCtl[fAuxPort];
+	uint8_t caps[3] = {};
 	dispLock();
-	fSinkCount = 0xFF;   // a new detection
-	ok = hpdLinkOk(&checked);
+	const uint32_t before = rd(ctl);
+	if (!(before & AUX_POWER_REQUEST)) { wr(ctl, before | AUX_POWER_REQUEST); IODelay(1200); }   // 600 us + margin
+	const bool ok = dpcdAt(ctl, 0x000, caps, 3, false) == 0 && caps[0] != 0;
+	if (!(before & AUX_POWER_REQUEST)) wr(ctl, rd(ctl) & ~AUX_POWER_REQUEST);
+	if (ok) fAux = ctl;
 	dispUnlock();
-	snprintf(fHpdLast, sizeof fHpdLast, "long: panel port live, link %s", !checked ? "status unreadable" : ok ? "ok" : "LOST");
+	fAuxLateTries++;
+	if (!ok) { FBLOG("hotplug: %s: AUX %s does not answer yet (try %u)", why, kAuxName[fAuxPort], fAuxLateTries); return false; }
+	setProperty("IntelXeFBEdidAux", kAuxName[fAuxPort]);
+	FBLOG("hotplug: %s: AUX %s answers now (DPCD rev %02x, max link rate %02x, lanes %02x): the panel's channel, found late",
+	      why, kAuxName[fAuxPort], caps[0], caps[1], caps[2]);
+	return true;
+}
+
+// Black-panel diagnostic: what intel_dp_detect reads of the sink, logged at every detection: DPCD_REV (0x000),
+// DOWN_STREAM_PORT_PRESENT (0x005), LINK_BW_SET / LANE_COUNT_SET (0x100-0x101: 0 once the sink lost its link
+// configuration, e.g. in its own power cycle), SINK_COUNT (0x200), lane/align/sink status (0x202-0x205), SET_POWER (0x600).
+// Caller holds fDispLock (the AUX channel).
+void IntelXeFramebuffer::sinkDiagLocked(SinkDiag *d)
+{
+	*d = {};
+	uint8_t ls[2] = {};
+	d->ok = dpcd(0x000, &d->rev, 1, false) == 0 && dpcd(0x005, &d->dsp, 1, false) == 0 && dpcd(0x100, ls, 2, false) == 0 &&
+	        dpcd(0x200, &d->sinkCount, 1, false) == 0 && dpcd(0x202, d->st, 4, false) == 0 && dpcd(0x600, &d->power, 1, false) == 0;
+	d->bw = ls[0]; d->lanes = ls[1];
+}
+
+// Caller holds fEdidLock. Why a detection cannot run now (nullptr: it can).
+const char *IntelXeFramebuffer::detectSkip() const
+{
+	if (fEdidStopping || fStopping) return "stopping";
+	if (hpdOutputDown()) return fSysSuspended ? "system sleep" : "output powered down";
+	if (!fHpdPin) return "no hotplug pin";
+	if (!fAux) return "no AUX channel answered (the sink is off or not awake yet)";
+	if (!(rd(SDEISR) & fHpdPin)) return "panel port not live";
+	return nullptr;
+}
+
+// Linux 7.4 intel_dp.c intel_dp_detect for the panel's (external DP) port, minus what this driver has not (MST, PSR,
+// DSC, tunnels): the sink's DPCD (intel_dp_detect_dpcd), the link state (intel_dp_check_link_state: a retrain when
+// channel EQ is lost), the EDID (intel_dp_set_edid). Caller holds fEdidLock; longPulse: the first detection after a
+// long pulse (a new sink count, the retrain fail streak ignored).
+void IntelXeFramebuffer::detectLocked(const char *why, bool longPulse)
+{
+	bool checked = false, ok;
+	SinkDiag sd;
+	dispLock();
+	if (longPulse) fSinkCount = 0xFF;   // a new detection
+	sinkDiagLocked(&sd);
+	ok = hpdLinkOk(&checked);
+	// ---- black panel after the monitor's own standby (a separate change from the EDID re-detection) ----
+	// Linux retrains with a full modeset (intel_dp_link_training.c intel_dp_retrain_link ->
+	// intel_modeset_commit_pipes_for_atomic_state), whose DDI enable puts the sink in D0 before training
+	// (intel_ddi.c -> intel_dp.c intel_dp_set_power(DP_SET_POWER_D0): 3 tries 1 ms apart). IntelXeLink's retrain keeps
+	// the PLL and skips the D0 write. A sink that answers but is not in D0 is put in D0 here and the link retrained.
+	bool d0 = false;
+	if (sd.ok && sd.rev >= 0x11 && (sd.power & 0x7) != 0x1) {
+		uint8_t on = 0x1, back = 0xFF;
+		int r = -1;
+		for (int i = 0; i < 3 && r; i++) { r = dpcd(0x600, &on, 1, true); if (r) IOSleep(1); }
+		(void)dpcd(0x600, &back, 1, false);
+		fEdidD0Writes++;
+		d0 = true;
+		FBLOG("hotplug: %s: sink power state 0x%02x is not D0: D0 written (%s, reads back 0x%02x), link retrained next", why, sd.power,
+		      r ? "write failed" : "ok", back);
+	}
+	dispUnlock();
+	snprintf(fSinkLast, sizeof fSinkLast, "%s: %s rev %02x dsp %02x bw/lanes %02x/%02x sink count %02x status %02x %02x %02x %02x "
+	         "power %02x%s", why, sd.ok ? "DPCD" : "DPCD not (fully) read:", sd.rev, sd.dsp, sd.bw, sd.lanes, sd.sinkCount, sd.st[0],
+	         sd.st[1], sd.st[2], sd.st[3], sd.power, d0 ? " -> D0" : "");
+	FBLOG("hotplug: sink %s", fSinkLast);
+	snprintf(fHpdLast, sizeof fHpdLast, "%s: panel port live, link %s%s", why, !checked ? "status unreadable" : ok ? "ok" : "LOST",
+	         d0 ? ", sink put in D0" : "");
 	FBLOG("hotplug: %s", fHpdLast);
-	if (!checked || !ok) (void)hpdRetrain("long pulse");
+	// a retry after 3 failed retrains in a row leaves the link alone (link.retrain_disabled) until the next long pulse
+	if ((!checked || !ok || d0) && (longPulse || fHpdFailStreak < 3)) (void)hpdRetrain(why);
+	// intel_dp_set_edid: the EDID again; a stable change rebuilds the mode list and tells IOGraphics
+	(void)edidRecheckLocked(why);
+}
+
+void IntelXeFramebuffer::hpdDetect(const char *why, bool longPulse)
+{
+	if (!fEdidLock || fEdidStopping || fStopping) return;
+	IOLockLock(fEdidLock);
+	(void)auxLateLocked(why);
+	if (const char *skip = detectSkip()) {
+		FBLOG("hotplug: %s: no detection (%s)", why, skip);
+		const bool waitAux = !fAux && !fEdidStopping && !fStopping && !hpdOutputDown() && fHpdPin && (rd(SDEISR) & fHpdPin);
+		IOLockUnlock(fEdidLock);
+		if (waitAux) edidRetriesArm(why);   // the sink may answer on its AUX a moment later
+		return;
+	}
+	detectLocked(why, longPulse);
+	IOLockUnlock(fEdidLock);
+	edidRetriesArm(why);
+}
+
+// intel_ddi_hotplug's retries (intel_hotplug.c HPD_RETRY_DELAY, 1 s): a TC port 5 times, a combo port once. Linux
+// retries only while nothing changed; these run their count whatever the result, since a sink waking from standby may
+// serve a partial EDID first (the G5: no DisplayID block) and the complete one a moment later. A new pulse starts over.
+void IntelXeFramebuffer::edidRetriesArm(const char *why)
+{
+	if (!fEdidRetryCall || fEdidStopping || fStopping) return;
+	const int n = intelxehpd::retriesFor(fHpdPin);
+	if (n <= 0) return;
+	fEdidRetriesLeft = n; fEdidRetryNo = 0;
+	uint64_t d; clock_interval_to_deadline(1000, kMillisecondScale, &d);
+	thread_call_enter_delayed(fEdidRetryCall, d);
+	FBLOG("hotplug: %s: %d more detections, 1 s apart (intel_ddi_hotplug's retries)", why, n);
+}
+
+void IntelXeFramebuffer::edidRetry()
+{
+	if (!fEdidLock || fEdidStopping || fStopping || fEdidRetriesLeft <= 0) return;
+	const int left = (int)OSDecrementAtomic(&fEdidRetriesLeft) - 1;
+	const int no = (int)OSIncrementAtomic(&fEdidRetryNo) + 1;
+	char why[24]; snprintf(why, sizeof why, "retry %d", no);
+	IOLockLock(fEdidLock);
+	(void)auxLateLocked(why);
+	if (const char *skip = detectSkip()) {
+		const bool waitAux = !fAux && !fEdidStopping && !fStopping && !hpdOutputDown() && fHpdPin && (rd(SDEISR) & fHpdPin);
+		FBLOG("hotplug: %s: no detection (%s)%s", why, skip, waitAux ? "" : ", no more retries");
+		if (!waitAux) { fEdidRetriesLeft = 0; IOLockUnlock(fEdidLock); return; }
+	} else detectLocked(why, false);
+	IOLockUnlock(fEdidLock);
+	if (left > 0 && fEdidRetriesLeft > 0 && !fEdidStopping && !fStopping) {
+		uint64_t d; clock_interval_to_deadline(1000, kMillisecondScale, &d);
+		thread_call_enter_delayed(fEdidRetryCall, d);
+	} else FBLOG("hotplug: detection retries done (%s)", why);
+}
+
+// intel_dp_set_edid for the panel: two complete reads 100 ms apart (after the caller's settle time), compared with each
+// other and with the EDID in use (intelxehpd::verdict). Changed: parsed, then applied inside IOGraphics' gates
+// (edidApplyGated: no mode set, mode-list query or EDID read by IODisplay runs meanwhile), then the connect interrupt
+// (IOFramebuffer::connectChangeInterrupt: IOGraphics processes a connection change, IODisplay is created again and reads
+// the EDID through getDDCBlock, WindowServer reads the mode list again and sets a mode). Anything else keeps the old
+// list. Caller holds fEdidLock.
+int IntelXeFramebuffer::edidRecheckLocked(const char *why)
+{
+	if (!fAux || fEdidStopping || fStopping) return -1;
+	fEdidChecks++;
+	uint32_t l1 = 0, l2 = 0;
+	bool c1 = false, c2 = false;
+	dispLock(); bool r1 = readEdidInto(fAux, fEdidRd1, &l1, &c1); dispUnlock();
+	IOSleep(100);
+	if (fEdidStopping || fStopping) return -1;
+	dispLock(); bool r2 = readEdidInto(fAux, fEdidRd2, &l2, &c2); dispUnlock();
+	const bool drop = gEdidDropDisplayId != 0;
+	if (drop) {   // test knob: the standby EDID, as if the sink served no DisplayID block
+		uint8_t *tmp = (uint8_t *)IOMalloc(kEdidMax);
+		if (tmp) {
+			if (r1) { l1 = intelxehpd::edidStripDisplayId(fEdidRd1, l1, tmp, kEdidMax); bcopy(tmp, fEdidRd1, l1); r1 = l1 != 0; }
+			if (r2) { l2 = intelxehpd::edidStripDisplayId(fEdidRd2, l2, tmp, kEdidMax); bcopy(tmp, fEdidRd2, l2); r2 = l2 != 0; }
+			IOFree(tmp, kEdidMax);
+		} else r1 = r2 = false;
+	}
+	const intelxehpd::Verdict v = intelxehpd::verdict(r1 && c1, r2 && c2, intelxehpd::edidSame(fEdidRd1, l1, fEdidRd2, l2),
+	                                                  intelxehpd::edidSame(fEdidRd1, l1, fEdid, fEdidLen));
+	if (v == intelxehpd::kReadFailed) fEdidFails++;
+	if (v == intelxehpd::kUnstable) fEdidUnstable++;
+	snprintf(fEdidLast, sizeof fEdidLast, "%s: %s (reads %u%s / %u%s bytes, in use %u%s%s)", why, intelxehpd::verdictName(v), l1,
+	         r1 ? (c1 ? "" : " partial") : " failed", l2, r2 ? (c2 ? "" : " partial") : " failed", fEdidLen,
+	         intelxehpd::hasDisplayIdBlock(fEdid, fEdidLen) ? " with DisplayID" : "", drop ? ", test: DisplayID dropped" : "");
+	FBLOG("edid: re-read %s", fEdidLast);
+	if (v != intelxehpd::kChanged) return v;
+	// a new EDID: parsed first (outside the gates; the parser's scratch is shared with connScan, fPipeBLock)
+	intelxeedid::Result *res = (intelxeedid::Result *)IOMallocZero(sizeof(intelxeedid::Result));
+	if (!res) { FBLOG("edid: no memory for the new parse: old mode list kept"); return -1; }
+	if (fPipeBLock) IOLockLock(fPipeBLock);
+	const bool parsed = intelxeedid::parse(fEdidRd1, l1, res);
+	if (fPipeBLock) IOLockUnlock(fPipeBLock);
+	if (!parsed) {
+		IOFree(res, sizeof(*res));
+		snprintf(fEdidLast, sizeof fEdidLast, "%s: new EDID (%u bytes) not usable (header, checksum or version): old mode list kept", why, l1);
+		FBLOG("edid: %s", fEdidLast);
+		return -1;
+	}
+	FBLOG("edid: new EDID 1.%d, %u valid blocks (%u dropped), CTA %d, DisplayID %d, monitor range %d-%d Hz, %d modes", res->revision,
+	      (unsigned)res->blocks, (unsigned)res->badBlocks, res->hasCta, res->hasDisplayId, res->minVfreq, res->maxVfreq, res->count);
+	const bool firstEdid = fEdidLen == 0;
+	EdidApply a = { this, fEdidRd1, l1, res, false };
+	const IOReturn g = withGates(&IntelXeFramebuffer::edidApplyGated, (intptr_t)&a, "edid: mode list rebuild");
+	if (!a.done) {   // the parse was not taken over
+		IOFree(res, sizeof(*res));
+		snprintf(fEdidLast, sizeof fEdidLast, "%s: changed, NOT applied (IOGraphics' gates: 0x%x): old mode list kept", why, (unsigned)g);
+		FBLOG("edid: %s", fEdidLast);
+		return -1;
+	}
+	fEdidChanges++;
+	if (firstEdid) {   // what start does after the EDID when the monitor answered then (the name, VRR by boot-arg)
+		char name[14] = "";
+		for (int d = 54; d <= 108; d += 18)
+			if (!fEdid[d] && !fEdid[d + 1] && fEdid[d + 3] == 0xFC) {
+				for (int i = 0; i < 13 && fEdid[d + 5 + i] != 0x0A; i++) name[i] = (char)fEdid[d + 5 + i];
+				break;
+			}
+		FBLOG("edid: the first EDID since start (the monitor was off then): monitor \"%s\", the fixed mode table replaced", name);
+		if (fVrrBoot == 1 && fVrrAllowed && fVrrCapable && vrrSet(1)) FBLOG("vrr: could not be enabled (intelxefb_vrr=1)");
+		else if (fVrrBoot == 0) (void)vrrSet(0);
+	}
+	// the connect interrupt IOFramebuffer registered at its open (registerForInterruptType(kIOFBConnectInterruptType)):
+	// IOFramebuffer::connectChangeInterrupt, as the second framebuffer reports a monitor (setConnected)
+	if (fConnect.proc) {
+		fEdidNotifies++;
+		fConnect.proc(fConnect.target, fConnect.ref);
+		FBLOG("edid: connect interrupt raised: IOGraphics reprocesses the connection, WindowServer reads the modes again");
+	} else FBLOG("edid: no connect interrupt registered yet (IOGraphics has not opened the framebuffer): read at its open");
+	snprintf(fEdidLast, sizeof fEdidLast, "%s: changed and applied: %u bytes%s, %d driver modes, current mode %d%s", why, fEdidLen,
+	         intelxehpd::hasDisplayIdBlock(fEdid, fEdidLen) ? " with DisplayID" : " without DisplayID", fNumModes, (int)fMode,
+	         fConnect.proc ? ", connect interrupt raised" : "");
+	return intelxehpd::kChanged;
+}
+
+// Inside IOGraphics' system and controller gates (withGates), then fDispLock: the new EDID, its parse, the VRR caps, the
+// mode list (buildModes), the current mode mapped onto it, the EDID for IODisplay and IOFBTimingRange (vrrModesInit).
+// The running timing stays valid: the same entry if the new list has it; else the firmware's timing at the same size,
+// programmed here as setDisplayMode would (M/N and vertical total, no plane change); else it is kept as an extra entry
+// (a size the new EDID lacks: WindowServer moves off it after the connect interrupt). A CoreDisplay timing
+// (programmable mode) stays current; CoreDisplay installs its timings again after the connection change.
+void IntelXeFramebuffer::edidApplyGated(IntelXeFramebuffer *me, intptr_t arg)
+{
+	EdidApply *a = (EdidApply *)arg;
+	if (me->fEdidStopping || me->fStopping || a->len > kEdidMax) return;
+	me->dispLock();
+	const IODisplayModeID oldMode = me->fMode;
+	const bool oldProg = me->progFind(oldMode) != nullptr;
+	uint32_t ow = 0, oh = 0, ovt = 0, oext = 0; uint64_t opclk = 0;
+	const bool had = me->modeLookup(oldMode, &ow, &oh, &ovt, &opclk, &oext);
+	const int oldCount = me->fNumModes;
+	bcopy(a->edid, me->fEdid, a->len);
+	me->fEdidLen = a->len;
+	if (me->fEdidParse) IOFree(me->fEdidParse, sizeof(*me->fEdidParse));
+	me->fEdidParse = a->parse;
+	a->done = true;
+	const bool vrrWas = me->fVrrCapable;
+	me->vrrProbeCaps();
+	if (me->fVrrOn && !me->fVrrCapable) me->vrrDisableLocked("EDID changed: no longer capable");
+	me->buildModes();   // sets fMode to the firmware's entry; the running mode is mapped below
+	const char *how = "";
+	if (oldProg) { me->fMode = oldMode; how = "a CoreDisplay timing, kept"; }
+	else if (had) {
+		const intelxehpd::MapResult m = intelxehpd::mapMode(me->fModes, me->fNumModes, ow, oh, ovt, opclk, me->fPclk);
+		if (m.index >= 0 && m.exact) { me->fMode = (IODisplayModeID)(m.index + 1); how = "the same timing in the new list"; }
+		else if (m.index >= 0) {
+			// the running rate is gone (the 179.95 Hz EDID timing without the DisplayID block): the firmware's timing at
+			// the same size, what setDisplayMode would program for that entry
+			const intelxeedid::DriverMode &d = me->fModes[m.index];
+			const uint64_t pclk = intelxehpd::modePclkHz(d, me->fPclk);
+			if (me->fVrrOn && (pclk != me->fPclkCur || d.vt != me->fModeVT)) me->vrrDisableLocked("EDID changed: mode change");
+			if (pclk != me->fPclkCur) me->programPixelClock(pclk);
+			if (d.vt != me->fModeVT) me->programVTotalFixed(d.vt);
+			me->fMode = (IODisplayModeID)(m.index + 1);
+			me->fVrrModeExt = 0; me->fVrrModeWants = false;
+			me->applyVrrLocked("EDID changed");
+			me->publishTiming();
+			how = "rate gone: the firmware's timing at the same size, programmed";
+		} else if (me->fNumModes < intelxeedid::kMaxDriverModes) {
+			intelxeedid::DriverMode &k = me->fModes[me->fNumModes++];
+			k = {};
+			k.w = (uint16_t)ow; k.h = (uint16_t)oh; k.vt = ovt; k.why = intelxeedid::kWhyEdid;
+			k.pclkKhz = opclk != me->fPclk ? (uint32_t)(opclk / 1000) : 0;
+			k.milliHz = k.nominalMilliHz = (me->fHT && ovt) ? (uint32_t)(opclk * 1000 / ((uint64_t)me->fHT * ovt)) : 0;
+			const uint64_t x = (uint64_t)ow * me->fHeight, y = (uint64_t)oh * me->fWidth;
+			k.stretched = (x > y ? x - y : y - x) * 100 > y;
+			me->fMode = (IODisplayModeID)me->fNumModes;
+			how = "size gone: the running timing kept as an extra entry";
+		} else how = "NOT in the new list and no room to keep it";
+	} else how = "the old current mode was not valid";
+	me->fEdidAug = false; me->fEdidOutLen = 0;   // vrrModesInit builds the EDID for IODisplay again
+	me->vrrModesInit();
+	me->dispUnlock();
+	FBLOG("edid: applied: %u bytes, VRR %s -> %s, %d -> %d driver modes, current mode %d -> %d (%s)", me->fEdidLen,
+	      vrrWas ? "capable" : "not capable", me->fVrrCapable ? "capable" : "not capable", oldCount, me->fNumModes, (int)oldMode,
+	      (int)me->fMode, how);
+}
+
+int IntelXeFramebuffer::edidReprobe()
+{
+	if (!fEdidLock) return ENODEV;
+	IOLockLock(fEdidLock);
+	if (fEdidStopping || fStopping) { IOLockUnlock(fEdidLock); return ENODEV; }
+	if (!auxLateLocked("debug.intelxefb_edid_reprobe")) {
+		snprintf(fEdidLast, sizeof fEdidLast, "debug.intelxefb_edid_reprobe: no AUX channel answers (the sink is off?)");
+		IOLockUnlock(fEdidLock);
+		return ENODEV;
+	}
+	const int v = edidRecheckLocked("debug.intelxefb_edid_reprobe");
+	IOLockUnlock(fEdidLock);
+	switch (v) {
+	case intelxehpd::kSame: case intelxehpd::kChanged: return 0;
+	case intelxehpd::kReadFailed: return EIO;
+	case intelxehpd::kUnstable: return EAGAIN;
+	default: return EBUSY;
+	}
+}
+
+int IntelXeFramebuffer::edidInfo(char *b, int n)
+{
+	return snprintf(b, (size_t)n, "AUX %s (late tries %u) | EDID in use %u bytes%s (handed to IODisplay: %u bytes%s) | %d driver modes, current %d | VRR %s | "
+	                "detections %u: changed %u, read failed %u, unstable %u; connect interrupts %u; sink D0 writes %u | retries left %d | "
+	                "test drop DisplayID %d | last: %s | sink: %s", fAux ? "found" : "NONE (the monitor was off at start)",
+	                fAuxLateTries, fEdidLen,
+	                intelxehpd::hasDisplayIdBlock(fEdid, fEdidLen) ? " with DisplayID" : " without DisplayID",
+	                fEdidAug ? fEdidOutLen : fEdidLen, fEdidAug ? ", augmented" : ", as read", fNumModes, (int)fMode,
+	                fVrrCapable ? "capable" : "not capable", fEdidChecks, fEdidChanges, fEdidFails, fEdidUnstable, fEdidNotifies,
+	                fEdidD0Writes, (int)fEdidRetriesLeft, gEdidDropDisplayId, fEdidLast, fSinkLast);
 }
 
 // Register with IntelXe.kext and unmask this pipe's vblank (and FIFO underrun, counted) and the TC hotplug pins whose
@@ -3734,6 +4108,8 @@ bool IntelXeFramebuffer::start(IOService *provider)
 	}
 	if (!fSurfMap) FBLOG("the surface would not map write-combined: no accelerated frames for this display");
 	armVbl();
+	fEdidLock = IOLockAlloc();                                         // edidhpd: before anything can start a detection
+	fEdidRetryCall = thread_call_allocate(edidRetryFire, this);
 	fHpdCall = thread_call_allocate(hpdFire, this);                    // before the hotplug interrupt is unmasked
 	fHpdReenableCall = thread_call_allocate(hpdReenableFire, this);
 	if (!intelxeBootArg("IntelXeFB", "-intelxefb_noirq", dummy, sizeof(dummy))) irqRegister(true);
@@ -3770,6 +4146,8 @@ bool IntelXeFramebuffer::start(IOService *provider)
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_register_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_register_oid(&sysctl__debug_intelxefb_dpms); sysctl_register_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_register_oid(&sysctl__debug_intelxefb_irq);
 	sysctl_register_oid(&sysctl__debug_intelxefb_pm); sysctl_register_oid(&sysctl__debug_intelxefb_pminfo); sysctl_register_oid(&sysctl__debug_intelxefb_pm_guard);
 	sysctl_register_oid(&sysctl__debug_intelxefb_hpd); sysctl_register_oid(&sysctl__debug_intelxefb_hpdinfo);
+	sysctl_register_oid(&sysctl__debug_intelxefb_edid_reprobe); sysctl_register_oid(&sysctl__debug_intelxefb_edid_test_drop_displayid);
+	sysctl_register_oid(&sysctl__debug_intelxefb_edidinfo);
 	sysctl_register_oid(&sysctl__debug_intelxefb_pipeb_mode); sysctl_register_oid(&sysctl__debug_intelxefb_pipeb_plan);   // read only
 	if (fPipeBAllowed) {   // the first connector scan (and the second pipe, if a sink is there) once this one is up
 		sysctl_register_oid(&sysctl__debug_intelxefb_pipeb);
@@ -3782,6 +4160,7 @@ bool IntelXeFramebuffer::start(IOService *provider)
 	}
 	FBLOG("framebuffer published (%ux%u)", fWidth, fHeight);
 	// VRR at start: forced only by boot-arg intelxefb_vrr=1/0 (gVrrDefault -1: follow the mode), never with -intelxefb_novrr
+	fVrrBoot = vrrBoot;
 	if (vrrBoot == 1 && fVrrAllowed && fVrrCapable && vrrSet(1)) FBLOG("vrr: could not be enabled at start");
 	else if (vrrBoot == 0) (void)vrrSet(0);
 	else FBLOG("vrr: follows the display mode (on for CoreDisplay's 'Variable' timings, off for fixed ones)");
@@ -3790,6 +4169,8 @@ bool IntelXeFramebuffer::start(IOService *provider)
 
 void IntelXeFramebuffer::stop(IOService *provider)
 {
+	fEdidStopping = true;   // edidhpd: no new detection or retry from here on; one in flight holds fEdidLock throughout:
+	if (fEdidLock) { IOLockLock(fEdidLock); IOLockUnlock(fEdidLock); }   // done before fPipeBLock and the rest go
 	if (fGuardCall) { thread_call_cancel(fGuardCall); while (!thread_call_free(fGuardCall)) { thread_call_cancel(fGuardCall); IOSleep(5); } fGuardCall = nullptr; }
 	if (fGuardStage) guardAbandon();   // unloaded on purpose: not a failed boot
 	fGuardStage = 0;
@@ -3810,6 +4191,8 @@ void IntelXeFramebuffer::stop(IOService *provider)
 	// no hotplug interrupt reaches hpdIrq after irqRegister(false) (IntelXe.kext: none in flight once unregistered)
 	if (fHpdCall) { thread_call_cancel(fHpdCall); while (!thread_call_free(fHpdCall)) { thread_call_cancel(fHpdCall); IOSleep(5); } fHpdCall = nullptr; }
 	if (fHpdReenableCall) { thread_call_cancel(fHpdReenableCall); while (!thread_call_free(fHpdReenableCall)) { thread_call_cancel(fHpdReenableCall); IOSleep(5); } fHpdReenableCall = nullptr; }
+	if (fEdidRetryCall) { thread_call_cancel(fEdidRetryCall); while (!thread_call_free(fEdidRetryCall)) { thread_call_cancel(fEdidRetryCall); IOSleep(5); } fEdidRetryCall = nullptr; }
+	if (fEdidLock) { IOLockLock(fEdidLock); IOLockUnlock(fEdidLock); }   // a detection in flight (it holds the lock throughout) is done
 	if (fRegs && fShpdFilterBoot != ~0u) wr(SHPD_FILTER_CNT, fShpdFilterBoot);   // the firmware's debounce back
 	if (fRegs && fPipe >= 0) { dispLock(); vrrDisableLocked("stop"); programPixelClock(fPclk); dispUnlock(); }   // fixed refresh at the firmware's clock
 	if (fCurReady) {   // cursor plane off (and its DDB/watermark back to the firmware's zero), then its GGTT window goes
@@ -3859,6 +4242,8 @@ void IntelXeFramebuffer::stop(IOService *provider)
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_unregister_oid(&sysctl__debug_intelxefb_dpms); sysctl_unregister_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_unregister_oid(&sysctl__debug_intelxefb_irq);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_pm); sysctl_unregister_oid(&sysctl__debug_intelxefb_pminfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_pm_guard);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_hpd); sysctl_unregister_oid(&sysctl__debug_intelxefb_hpdinfo);
+		sysctl_unregister_oid(&sysctl__debug_intelxefb_edid_reprobe); sysctl_unregister_oid(&sysctl__debug_intelxefb_edid_test_drop_displayid);
+		sysctl_unregister_oid(&sysctl__debug_intelxefb_edidinfo);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_pipeb_mode); sysctl_unregister_oid(&sysctl__debug_intelxefb_pipeb_plan);
 		if (fPipeBAllowed) sysctl_unregister_oid(&sysctl__debug_intelxefb_pipeb);
 		gThumbFB = nullptr;
@@ -3866,6 +4251,7 @@ void IntelXeFramebuffer::stop(IOService *provider)
 	// thread_call_cancel_wait is not exported to kexts: cancel and retry the free until the callback is out (NMIntelFB)
 	if (fVblTimer) { thread_call_cancel(fVblTimer); while (!thread_call_free(fVblTimer)) { thread_call_cancel(fVblTimer); IOSleep(5); } fVblTimer = nullptr; }
 	if (fReplug) { thread_call_cancel(fReplug); while (!thread_call_free(fReplug)) { thread_call_cancel(fReplug); IOSleep(5); } fReplug = nullptr; }
+	if (fEdidLock) { IOLockLock(fEdidLock); IOLockUnlock(fEdidLock); IOLockFree(fEdidLock); fEdidLock = nullptr; }
 	OSSafeReleaseNULL(fSurfMap); OSSafeReleaseNULL(fMMIO); fRegs = nullptr;
 	if (fDispLock) { IOLockFree(fDispLock); fDispLock = nullptr; }
 	if (fFlipLock) { IOSimpleLockFree(fFlipLock); fFlipLock = nullptr; }
@@ -3964,7 +4350,7 @@ bool IntelXeFramebuffer::readEdid(uint32_t ctl)
 }
 
 // the panel's EDID (readEdid) or another connector's (connScan): kEdidMax bytes at most
-bool IntelXeFramebuffer::readEdidInto(uint32_t ctl, uint8_t *edid, uint32_t *edidLen)
+bool IntelXeFramebuffer::readEdidInto(uint32_t ctl, uint8_t *edid, uint32_t *edidLen, bool *complete)
 {
 	static const uint8_t kHeader[8] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
 	uint32_t total = 128;
@@ -3991,6 +4377,8 @@ bool IntelXeFramebuffer::readEdidInto(uint32_t ctl, uint8_t *edid, uint32_t *edi
 		}
 		*edidLen = (blk + 1) * 128;
 	}
+	// complete: every block the base block announced was read (EDID re-detection acts on complete reads only)
+	if (complete) *complete = intelxehpd::edidComplete(total / 128, *edidLen);
 	// fewer blocks than the base block announces (an unreadable or third block): announce what was read, fix the checksum
 	if (*edidLen && edid[126] != *edidLen / 128 - 1) {
 		edid[126] = (uint8_t)(*edidLen / 128 - 1);
@@ -4006,9 +4394,10 @@ bool IntelXeFramebuffer::readEdidInto(uint32_t ctl, uint8_t *edid, uint32_t *edi
 void IntelXeFramebuffer::probeEdid()
 {
 	uint32_t port = (rd(TRANS_DDI_FUNC_CTL(fPipe)) >> 27) & 0xF;   // 1 + enum port (A 0, B 1, TC1 3 ...)
-	int first = port == 1 ? 0 : port == 2 ? 1 : (port >= 4 && port <= 7) ? (int)port - 2 : -1;
+	int first = intelxehpd::auxIndexForDdiSelect(port);
 	// the panel's HPD pin (encoder->hpd_pin, hpd_mtp): DDI A/B -> SDE 16/17, TC1-4 -> SDE 24-27
-	fHpdPin = port == 1 ? 1u << 16 : port == 2 ? 1u << 17 : (port >= 4 && port <= 7) ? 1u << (24 + port - 4) : 0;
+	fHpdPin = intelxehpd::hpdPinForDdiSelect(port);
+	fAuxPort = first;   // edidhpd: the port's own AUX channel, tried again at a hotplug if nothing answered now
 	for (int k = -1; k < 6; k++) {
 		int a = k < 0 ? first : k;
 		if (a < 0 || (k >= 0 && a == first)) continue;
@@ -5405,6 +5794,42 @@ static int intelxefb_hpdinfo SYSCTL_HANDLER_ARGS
 	char *b = (char *)IOMalloc(1024);
 	if (!b) return ENOMEM;
 	int n = gThumbFB->hpdInfo(b, 1024);
+	if (n < 0) n = 0; if (n > 1023) n = 1023;
+	int err = SYSCTL_OUT(req, b, (size_t)n + 1);
+	IOFree(b, 1024);
+	return err;
+}
+
+static int intelxefb_edid_reprobe SYSCTL_HANDLER_ARGS
+{
+	if (!rootOnly()) return EPERM;
+	if (!gThumbFB) return ENODEV;
+	int v = 0;
+	int err = sysctl_handle_int(oidp, &v, 0, req);
+	if (err || !req->newptr) return err;
+	if (v != 1) return EINVAL;
+	return gThumbFB->edidReprobe();
+}
+
+static int intelxefb_edid_test_drop_displayid SYSCTL_HANDLER_ARGS
+{
+	if (!rootOnly()) return EPERM;
+	int v = gEdidDropDisplayId;
+	int err = sysctl_handle_int(oidp, &v, 0, req);
+	if (err || !req->newptr) return err;
+	if (v != 0 && v != 1) return EINVAL;
+	gEdidDropDisplayId = v;
+	FBLOG("edid: test knob: re-reads %s", v ? "drop their DisplayID blocks" : "as read");
+	return 0;
+}
+
+static int intelxefb_edidinfo SYSCTL_HANDLER_ARGS
+{
+	if (!rootOnly()) return EPERM;
+	if (!gThumbFB) return ENODEV;
+	char *b = (char *)IOMalloc(1024);
+	if (!b) return ENOMEM;
+	int n = gThumbFB->edidInfo(b, 1024);
 	if (n < 0) n = 0; if (n > 1023) n = 1023;
 	int err = SYSCTL_OUT(req, b, (size_t)n + 1);
 	IOFree(b, 1024);

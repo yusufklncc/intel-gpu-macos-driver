@@ -147,6 +147,19 @@ Licence: `IntelXeFB.cpp` is derived from nullmoth's NMIntelFB/NVRMFB and is ther
 
 Host test of the second-pipe arithmetic: `cd kernel/IntelXeFB/tests && c++ -std=c++17 -Wall -Wextra -I.. -o plan_test plan_test.cpp ../IntelXeEdid.cpp && ./plan_test`.
 
+EDID re-detection on a DP hotplug (edidhpd, in this tree, untested on hardware): a long HPD pulse on the panel's port runs
+Linux's full detection (`intel_dp_detect`: the sink's DPCD, the link state with a retrain if needed, the EDID again),
+then `intel_ddi_hotplug`'s retries (5 x 1 s on a Type-C port). Two complete, identical EDID reads that differ from the one
+in use rebuild the mode list, the EDID handed to IODisplay and `IOFBTimingRange` inside IOGraphics' gates (the running
+timing stays valid) and raise the connect interrupt, so WindowServer reads the modes again (a monitor that was in standby
+at boot gets its 180 Hz mode back when it wakes). A sink found outside D0 (DPCD 0x600) is put in D0 before the retrain,
+as Linux's modeset does. A monitor that was off when the driver started (no AUX answered, the fixed mode table) is
+found at its long pulse: the port's own AUX channel is asked again, and the first EDID replaces the fixed table (the link
+the firmware trained is retrained only if its status says so). `sudo sysctl -n debug.intelxefb_edidinfo` shows the state; test knobs (root only):
+`debug.intelxefb_edid_reprobe=1` (re-read now) and `debug.intelxefb_edid_test_drop_displayid=1` (re-reads lose the
+DisplayID block, as the G5's standby EDID). Host test: `cd kernel/IntelXeFB/tests && c++ -std=c++17 -Wall -Wextra -I..
+-o edidhpd_test edidhpd_test.cpp ../IntelXeEdid.cpp && ./edidhpd_test`.
+
 ## HybridPM/ — CPU clocks for hybrid Intel CPUs (`io.github.yusufklncc.HybridPM`, HybridPM.kext)
 
 A Lilu plugin, separate from the GPU driver, for Alder Lake / Raptor Lake CPUs (12th to 14th generation Core with P- and

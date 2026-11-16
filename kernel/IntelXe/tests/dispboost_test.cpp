@@ -11,6 +11,23 @@
 //   7. slpc_max lowered during a lease: the floor follows it at once
 //   8. the timer late: a miss after the lease's end but before its timer ran starts a new streak, the old lease's time
 //      counted to its end; xeBoostNextNs names the earlier of the two leases' ends
+//  dispadapt (16 Nov 2026, the adaptive miss trigger: xeDispAdaptMiss, debug.intelxe.disp_boost_adapt 1):
+//   9. rules one by one: the grant at the lowest step and its base; settle; two misses within the window step up; the
+//      top step's verdicts (inconclusive with an unknown base, then ineffective) and the growing hold-off up to its
+//      maximum; misses in a hold-off start nothing and feed the next base; the quiet reset; the timer's step-downs and
+//      xeBoostNextNs; a lone miss proves nothing; mode 2 (one step); floors clamped to slpc_max
+//  10. switch-off, the adaptive trigger off, sleep: the adaptive lease ends at once, the floor goes back
+//  11-15. simulated workloads (1 ms ticks; the GT follows the GuC's minimum 10 ms later; misses per second from the
+//      clock, the B580 measurements of 16 Nov at 2560x1440 180 Hz; the timer runs at xeBoostNextNs):
+//      11. blur like cab12-web (1200: 80 misses/s = 100 fps, 1800: 45, 2000: 30, 2400 and up: none): ~180 fps after
+//          the first second, the clock never back at 1200, most time at 2400, none at RP0, no hold-off
+//      12. heavier blur that needs RP0, and lighter blur that 2000 MHz fixes: each held at the step it needs;
+//          12b: blur and video with Poisson misses (5 seeds), 1.5 stray misses/s at 2400: no hold-off, mostly 2400
+//      13. video (58 misses/s whatever the clock, the HEVC10 4K60 case): hold-offs that grow to 30 s, under 5% of the
+//          time boosted (the plain trigger of 14 Nov: all of it)
+//      14. idle desktop: no misses, no lease; a stray miss every 2.5 s: one short lease each, nothing held
+//      15. the idle-exit lease: its floor and length as before, misses under it start no adaptive lease, and a hold-off
+//          does not stop it
 // c++ -std=c++17 -Wall -Wextra -I.. -o dispboost_test dispboost_test.cpp && ./dispboost_test
 #include <stdio.h>
 #include "xe_slpcboost.h"
@@ -41,6 +58,350 @@ static XeSlpcBoost fresh(const XeSlpcBounds &bd) {
 static XeDispVerdict miss(XeSlpcBoost &b, uint64_t now, uint32_t misses = 2, uint32_t mhz = 0, XeDispGate g = kXeDispGateOk) {
 	xeBoostExpire(b, now);   // the glue (dispRun) runs the timer's work first
 	return xeDispMiss(b.disp, now, L, misses, mhz, g);
+}
+
+// ─── dispadapt ────────────────────────────────────────────────────────────────────────────────────────────────────────
+static XeDispAdaptCfg acfg(uint32_t nSteps = 3) {
+	XeDispAdaptCfg c = {};
+	if (nSteps == 1) {
+		c.steps[0] = 2850;
+	} else {
+		c.steps[0] = 2000;   // what xe_core.cpp dispAdaptCfg gives the B580 with RPe <= slpc_min 1200: (1200+2850)/2, (2000+2850)/2
+		c.steps[1] = 2400;
+		c.steps[2] = 2850;
+	}
+	c.nSteps = nSteps;
+	c.misses = 1;
+	c.pct = 50;
+	c.leaseNs = 200 * ms;
+	c.sustainNs = 500 * ms;
+	c.evalNs = 150 * ms;
+	c.downNs = 1000 * ms;
+	c.holdNs = 2000 * ms;
+	c.holdMaxNs = 30000 * ms;
+	return c;
+}
+static XeDispVerdict amiss(XeSlpcBoost &b, uint64_t now, const XeDispAdaptCfg &c, XeDispGate g = kXeDispGateOk) {
+	xeBoostExpire(b, now);
+	return xeDispAdaptMiss(b.disp, now, c, g);
+}
+
+// A workload: misses per second at a GT clock.
+typedef double (*RateFn)(uint32_t mhz);
+static double rateBlur(uint32_t m) { return m >= 2400 ? 0 : m >= 2000 ? 30 : m >= 1800 ? 45 : 80; }
+static double rateHeavy(uint32_t m) { return m >= 2850 ? 1 : m >= 2400 ? 25 : m >= 2000 ? 60 : 90; }
+static double rateLight(uint32_t m) { return m >= 2000 ? 0 : 60; }
+static double rateVideo(uint32_t) { return 58; }
+static double rateIdle(uint32_t) { return 0; }
+static double rateBlurNoisy(uint32_t m) { return m >= 2400 ? 1.5 : rateBlur(m); }   // a stray miss now and then at 2400
+
+// Poisson misses (seeded LCG) instead of evenly spaced ones: simulate(..., seed != 0).
+static uint64_t gRng;
+static double rnd() {
+	gRng = gRng * 6364136223846793005ull + 1442695040888963407ull;
+	return (double)(gRng >> 11) / 9007199254740992.0;
+}
+
+struct SimOut {
+	uint64_t misses, missesAfter1s;        // misses overall, after the first second
+	uint64_t floorMs[4];                   // ms with the GuC's minimum at 1200 / step 0 / 1 / 2
+	uint64_t lowAfter1s;                   // ms after the first second at the 1200 floor
+	double fpsAfter1s;                     // 180 - misses a second (each miss costs a refresh)
+};
+// secs of a workload, 1 ms ticks. adapt 0: the plain trigger (xeDispMiss, 200 ms lease at RP0) for comparison.
+static SimOut simulate(XeSlpcBoost &b, const XeSlpcBounds &bd, RateFn rate, uint64_t t0, uint64_t secs,
+                       const XeDispAdaptCfg &c, int adapt = 1, uint64_t seed = 0) {
+	SimOut o = {};
+	gRng = seed;
+	uint64_t timerAt = 0;
+	double phase = 0.5;
+	uint32_t hist[16];   // the GuC's minimum over the last 16 ms (the clock follows it 10 ms later)
+	for (uint32_t &h : hist) h = b.sentMhz;
+	for (uint64_t i = 0; i < secs * 1000; i++) {
+		const uint64_t now = t0 + i * ms;
+		if (timerAt && now >= timerAt) {   // gBoostCall
+			xeBoostExpire(b, now);
+			sync(b, bd, now);
+			timerAt = xeBoostNextNs(b, bd, now);
+		}
+		const uint32_t clk = hist[(i + 16 - 10) % 16];
+		bool hit;
+		if (seed) {
+			hit = rnd() < rate(clk) / 1000.0;
+		} else {
+			phase += rate(clk) / 1000.0;
+			hit = phase >= 1.0;
+			if (hit) phase -= 1.0;
+		}
+		if (hit) {
+			o.misses++;
+			if (i >= 1000) o.missesAfter1s++;
+			xeBoostExpire(b, now);
+			if (adapt) xeDispAdaptMiss(b.disp, now, c, kXeDispGateOk);
+			else xeDispMiss(b.disp, now, 200 * ms, 1, 0, kXeDispGateOk);
+			sync(b, bd, now);
+			timerAt = xeBoostNextNs(b, bd, now);
+		}
+		const uint32_t m = b.sentMhz;
+		hist[i % 16] = m;
+		const int k = m >= 2850 ? 3 : m >= 2400 ? 2 : m >= 2000 ? 1 : 0;
+		o.floorMs[k]++;
+		if (i >= 1000 && !k) o.lowAfter1s++;
+	}
+	o.fpsAfter1s = secs > 1 ? 180.0 - (double)o.missesAfter1s / (double)(secs - 1) : 0;
+	return o;
+}
+
+static void adaptTests() {
+	const XeSlpcBounds def = {400, 2850, 0, 0};
+	const XeDispAdaptCfg c = acfg();
+	const uint64_t t = 7 * s, E = 150 * ms;
+
+	// 9. the rules
+	{
+		XeSlpcBoost b = fresh(def);
+		CHECK(amiss(b, t, c) == kXeDispGranted && b.disp.a.mhz == 2000 && b.disp.a.base == 1, "first miss: lease at step 0, base 1");
+		CHECK(sync(b, def, t) == 2000 && !xeDispActive(b.disp, t), "the GuC gets 2000; the plain lease untouched");
+		CHECK(xeBoostNextNs(b, def, t) == t + 200 * ms, "unproven: ends after disp_boost_ms");
+		CHECK(amiss(b, t + 10 * ms, c) == kXeDispRenewed && b.disp.a.settling == 1, "a miss in the settle time: not judged");
+		CHECK(amiss(b, t + 30 * ms, c) == kXeDispRenewed && amiss(b, t + 60 * ms, c) == kXeDispStepUp && b.disp.a.mhz == 2400,
+			"two judged misses within the window: step up to 2400");
+		CHECK(sync(b, def, t + 60 * ms) == 2400 && xeBoostNextNs(b, def, t + 60 * ms) == t + 60 * ms + 1000 * ms, "above the lowest step: the timer at the step-down");
+		amiss(b, t + 90 * ms, c);
+		CHECK(amiss(b, t + 120 * ms, c) == kXeDispStepUp && b.disp.a.step == 2 && sync(b, def, t + 120 * ms) == 2850,
+			"and to the top");
+		// at the top: base 1 -> thr 2; unknown base: inconclusive, a 2-window measuring hold-off
+		CHECK(amiss(b, t + 150 * ms, c) == kXeDispRenewed, "first judged miss at the top");
+		CHECK(amiss(b, t + 160 * ms, c) == kXeDispIneffective && b.disp.a.inconclusive == 1 && !b.disp.a.ineffective,
+			"second: inconclusive (base unknown)");
+		CHECK(!b.disp.a.mhz && b.disp.a.holdUntilNs == t + 160 * ms + 2 * E && sync(b, def, t + 160 * ms) == 1200,
+			"lease ended, 300 ms hold-off, floor back");
+		uint64_t now = t + 160 * ms;
+		for (int i = 0; i < 17; i++) {   // the hold-off: misses every 17 ms are counted and feed the base
+			now += 17 * ms;
+			CHECK(amiss(b, now, c) == kXeDispHeldOff, "held (%d)", i);
+		}
+		CHECK(b.disp.a.held == 17 && b.disp.a.grants == 1, "nothing started");
+		now = t + 160 * ms + 2 * E + 1 * ms;
+		CHECK(amiss(b, now, c) == kXeDispGranted && b.disp.a.base >= 8 && b.disp.a.base <= 10,
+			"after it: a lease with the measured base (%u)", b.disp.a.base);
+		CHECK(xeDispAdaptThr(b.disp.a) == (b.disp.a.base + 1) / 2, "thr = 50%% of the base, rounded up");
+		// misses go on at 17 ms through every step; at the top 5 judged in a window: ineffective, 2 s
+		XeDispVerdict v = kXeDispRenewed;
+		for (int i = 0; i < 40 && v != kXeDispIneffective; i++) {
+			now += 17 * ms;
+			v = amiss(b, now, c);
+		}
+		CHECK(v == kXeDispIneffective && b.disp.a.ineffective == 1 && b.disp.a.holdFails == 1 &&
+			b.disp.a.holdUntilNs == now + 2000 * ms, "ineffective: 2 s hold-off");
+		const uint64_t h[] = {4000, 8000, 16000, 30000, 30000};
+		for (uint64_t want : h) {   // misses go on through the hold-off; each lease fails the same way: 4, 8, 16, 30, 30 s
+			while (now + 17 * ms < b.disp.a.holdUntilNs) {
+				now += 17 * ms;
+				CHECK(amiss(b, now, c) == kXeDispHeldOff, "held");
+			}
+			v = kXeDispRenewed;
+			for (int i = 0; i < 60 && v != kXeDispIneffective; i++) {
+				now += 17 * ms;
+				v = amiss(b, now, c);
+			}
+			CHECK(v == kXeDispIneffective && b.disp.a.holdUntilNs == now + want * ms, "hold-off %llu ms",
+				(unsigned long long)want);
+		}
+		CHECK(b.disp.a.inconclusive == 1, "inconclusive only once");
+		// quiet: no misses for 5 s forgets it all
+		now = b.disp.a.holdUntilNs - 20000 * ms;
+		const uint64_t lastMiss = b.disp.a.lastMissNs;
+		CHECK(now > lastMiss + kXeDispQuietNs && amiss(b, now, c) == kXeDispGranted && b.disp.a.quietResets == 1 &&
+			b.disp.a.holdFails == 0, "5 s quiet: the hold-off forgotten, a new lease");
+	}
+	{   // step-downs by the timer, the end at the lowest step, a lone miss proves nothing
+		XeSlpcBoost b = fresh(def);
+		amiss(b, t, c);
+		amiss(b, t + 30 * ms, c);
+		amiss(b, t + 40 * ms, c);   // step 1 at 40 ms
+		CHECK(b.disp.a.step == 1 && b.disp.a.downAtNs == t + 1040 * ms, "step 1, step-down due a second later");
+		xeBoostExpire(b, t + 400 * ms);
+		CHECK(b.disp.a.proven && b.disp.a.effective == 1, "a window without misses: proven");
+		CHECK(xeBoostExpire(b, t + 1040 * ms) && b.disp.a.step == 0 && b.disp.a.stepDowns == 1, "stepped down");
+		CHECK(sync(b, def, t + 1040 * ms) == 2000 && b.disp.a.untilNs == t + 1540 * ms && xeBoostNextNs(b, def, t + 1040 * ms) == t + 1540 * ms,
+			"proven: the end sustain_ms later");
+		CHECK(xeBoostExpire(b, t + 1540 * ms) && !b.disp.a.mhz && b.disp.a.expiries == 1, "ended");
+		CHECK(xeDispAdaptStepNs(b.disp.a, 0, t + 2 * s) == 40 * ms + 500 * ms &&
+			xeDispAdaptStepNs(b.disp.a, 1, t + 2 * s) == 1000 * ms, "time at each step");
+		// misses come back right away: the proven lease is carried, its end waits twice as long
+		CHECK(amiss(b, t + 1560 * ms, c) == kXeDispGranted && b.disp.a.carried == 1 && b.disp.a.proven &&
+			b.disp.a.shift[0] == 1 && b.disp.a.untilNs == t + 1560 * ms + 1000 * ms, "carried: proven, 1 s");
+
+		XeSlpcBoost l = fresh(def);
+		amiss(l, t, c);
+		xeBoostExpire(l, t + 199 * ms);
+		CHECK(!l.disp.a.proven && l.disp.a.mhz, "a lone miss: not proven");
+		CHECK(xeBoostExpire(l, t + 200 * ms) && !l.disp.a.mhz && xeDispAdaptBoostedNs(l.disp.a, t + s) == 200 * ms,
+			"its lease ends after 200 ms");
+	}
+	{   // mode 2: the top only; floors clamped to slpc_max
+		XeSlpcBoost b = fresh(def);
+		const XeDispAdaptCfg one = acfg(1);
+		amiss(b, t, one);
+		CHECK(sync(b, def, t) == 2850 && b.disp.a.step == 0, "one step: the top at once");
+		const XeSlpcBounds capped = {400, 2850, 0, 2400};
+		XeSlpcBoost k = fresh(capped);
+		amiss(k, t, c);
+		amiss(k, t + 30 * ms, c);
+		amiss(k, t + 40 * ms, c);
+		amiss(k, t + 70 * ms, c);
+		amiss(k, t + 80 * ms, c);
+		CHECK(k.disp.a.step == 2 && xeBoostEffectiveMin(k, capped, t + 80 * ms) == 2400, "never above slpc_max");
+		XeSlpcBoost g = fresh(def);
+		CHECK(amiss(g, t, c, kXeDispGateManual) == kXeDispIgnored && !g.disp.a.grants && g.disp.manual == 1, "gates as before");
+		XeSlpcBoost r = fresh(def);   // the rate limit, shared with the plain lease
+		XeDispAdaptCfg shortc = acfg();
+		shortc.leaseNs = 50 * ms;
+		uint64_t now = t;
+		for (int i = 0; i < 5; i++) {
+			CHECK(amiss(r, now, shortc) == kXeDispGranted, "lease %d", i);
+			now += 51 * ms;
+			xeBoostExpire(r, now);
+			r.disp.a.endNs = 0;   // as if long ago (no carry)
+			now += 20 * ms;
+		}
+		CHECK(now < t + s && amiss(r, now, shortc) == kXeDispRateLimited, "the sixth in a second refused");
+	}
+	// 10.
+	{
+		XeSlpcBoost b = fresh(def);
+		amiss(b, t, c);
+		sync(b, def, t);
+		CHECK(xeDispSwitchOff(b.disp, t + 50 * ms) && !b.disp.a.mhz && b.disp.a.knobEnds == 1 && sync(b, def, t + 50 * ms) == 1200,
+			"disp_boost 0: the adaptive lease ends");
+		XeSlpcBoost o = fresh(def);
+		amiss(o, t, c);
+		sync(o, def, t);
+		o.disp.a.holdUntilNs = t + 9 * s;
+		CHECK(xeDispAdaptOff(o.disp, t + 60 * ms) && !o.disp.a.mhz && !o.disp.a.holdUntilNs && sync(o, def, t + 60 * ms) == 1200,
+			"adaptive off: lease and hold-off gone");
+		XeSlpcBoost z = fresh(def);
+		amiss(z, t, c);
+		xeBoostSleep(z, t + 70 * ms);
+		CHECK(!z.disp.a.mhz && z.disp.a.sleepEnds == 1 && xeDispAdaptBoostedNs(z.disp.a, t + s) == 70 * ms &&
+			xeBoostNextNs(z, def, t + 71 * ms) == 0, "sleep ends it");
+	}
+	// 11. blur like cab12-web
+	{
+		XeSlpcBoost b = fresh(def);
+		const SimOut o = simulate(b, def, rateBlur, t, 20, c);
+		const XeDispAdapt &a = b.disp.a;
+		printf("  blur 20 s: misses %llu (after 1 s %llu, %.1f fps), floor ms 1200/2000/2400/2850 %llu/%llu/%llu/%llu, "
+			"grants %llu stepups %llu stepdowns %llu downfails %llu shift %u/%u/%u effective %llu ineffective %llu\n",
+			(unsigned long long)o.misses, (unsigned long long)o.missesAfter1s, o.fpsAfter1s, (unsigned long long)o.floorMs[0],
+			(unsigned long long)o.floorMs[1], (unsigned long long)o.floorMs[2], (unsigned long long)o.floorMs[3],
+			(unsigned long long)a.grants, (unsigned long long)a.stepUps, (unsigned long long)a.stepDowns,
+			(unsigned long long)a.downFails, a.shift[0], a.shift[1], a.shift[2], (unsigned long long)a.effective, (unsigned long long)a.ineffective);
+		CHECK(o.fpsAfter1s >= 179.0, "blur: ~180 fps after the first second (%.1f)", o.fpsAfter1s);
+		CHECK(o.lowAfter1s == 0, "sustained: the floor never back at 1200 (%llu ms)", (unsigned long long)o.lowAfter1s);
+		CHECK(o.floorMs[3] == 0, "never RP0: 2400 is enough");
+		CHECK(o.floorMs[2] > 15000, "most of the time at 2400 (%llu ms)", (unsigned long long)o.floorMs[2]);
+		CHECK(!a.ineffective && !a.inconclusive && !a.held && a.effective >= 1, "effective, no hold-off");
+		CHECK(a.shift[1] == kXeDispDownShiftMax && !a.shift[2], "failed step-downs from 2400: that wait at its longest");
+		XeSlpcBoost p = fresh(def);   // the plain trigger of 14 Nov for comparison
+		const SimOut q = simulate(p, def, rateBlur, t, 20, c, 0);
+		printf("  blur, plain trigger: %.1f fps, floor ms 1200/2850 %llu/%llu\n", q.fpsAfter1s,
+			(unsigned long long)q.floorMs[0], (unsigned long long)q.floorMs[3]);
+		CHECK(o.floorMs[3] < q.floorMs[3] && o.fpsAfter1s > q.fpsAfter1s, "better than the plain trigger, at a lower clock");
+	}
+	// 12.
+	{
+		XeSlpcBoost h = fresh(def);
+		const SimOut o = simulate(h, def, rateHeavy, t, 20, c);
+		printf("  heavy blur 20 s: %.1f fps, floor ms 1200/2000/2400/2850 %llu/%llu/%llu/%llu, ineffective %llu\n",
+			o.fpsAfter1s, (unsigned long long)o.floorMs[0], (unsigned long long)o.floorMs[1],
+			(unsigned long long)o.floorMs[2], (unsigned long long)o.floorMs[3], (unsigned long long)h.disp.a.ineffective);
+		CHECK(o.floorMs[3] > 17000 && !h.disp.a.ineffective && !h.disp.a.held && o.fpsAfter1s >= 177.0,
+			"heavy blur: held at RP0 (%.1f fps)", o.fpsAfter1s);
+		XeSlpcBoost l = fresh(def);
+		const SimOut q = simulate(l, def, rateLight, t, 20, c);
+		printf("  light blur 20 s: %.1f fps, floor ms 1200/2000/2400/2850 %llu/%llu/%llu/%llu, grants %llu carried %llu\n",
+			q.fpsAfter1s, (unsigned long long)q.floorMs[0], (unsigned long long)q.floorMs[1],
+			(unsigned long long)q.floorMs[2], (unsigned long long)q.floorMs[3], (unsigned long long)l.disp.a.grants,
+			(unsigned long long)l.disp.a.carried);
+		CHECK(!q.floorMs[2] && !q.floorMs[3] && q.fpsAfter1s >= 179.0 && !l.disp.a.held, "light blur: 2000 only (%.1f fps)",
+			q.fpsAfter1s);
+	}
+	// 12b. the same with Poisson misses (several seeds), stray misses at 2400 too
+	for (uint64_t seed = 1; seed <= 5; seed++) {
+		XeSlpcBoost b = fresh(def);
+		const SimOut o = simulate(b, def, rateBlurNoisy, t, 30, c, 1, seed);
+		const XeDispAdapt &a = b.disp.a;
+		printf("  noisy blur seed %llu: %.1f fps, floor ms 1200/2000/2400/2850 %llu/%llu/%llu/%llu, ineffective %llu "
+			"inconclusive %llu held %llu\n", (unsigned long long)seed, o.fpsAfter1s, (unsigned long long)o.floorMs[0],
+			(unsigned long long)o.floorMs[1], (unsigned long long)o.floorMs[2], (unsigned long long)o.floorMs[3],
+			(unsigned long long)a.ineffective, (unsigned long long)a.inconclusive, (unsigned long long)a.held);
+		CHECK(o.fpsAfter1s >= 177.0 && !a.ineffective && o.lowAfter1s < 300, "noisy blur %llu: sustained, no hold-off (%.1f fps)",
+			(unsigned long long)seed, o.fpsAfter1s);
+		CHECK(o.floorMs[2] > 2 * o.floorMs[3], "noisy blur %llu: mostly at 2400, stray misses do not keep it at RP0",
+			(unsigned long long)seed);
+		XeSlpcBoost v = fresh(def);
+		const SimOut q = simulate(v, def, rateVideo, t, 60, c, 1, seed);
+		const uint64_t boosted = q.floorMs[1] + q.floorMs[2] + q.floorMs[3];
+		printf("  noisy video seed %llu: boosted %llu ms of 60000, ineffective %llu effective %llu holdfails %u\n",
+			(unsigned long long)seed, (unsigned long long)boosted, (unsigned long long)v.disp.a.ineffective,
+			(unsigned long long)v.disp.a.effective, v.disp.a.holdFails);
+		CHECK(boosted < 3000, "noisy video %llu: under 5%% boosted (%llu ms)", (unsigned long long)seed, (unsigned long long)boosted);
+	}
+	// 13. video
+	{
+		XeSlpcBoost v = fresh(def);
+		const SimOut o = simulate(v, def, rateVideo, t, 60, c);
+		const XeDispAdapt &a = v.disp.a;
+		const uint64_t boosted = o.floorMs[1] + o.floorMs[2] + o.floorMs[3];
+		printf("  video 60 s: misses %llu, boosted %llu ms (2000/2400/2850 %llu/%llu/%llu), grants %llu inconclusive %llu "
+			"ineffective %llu held %llu holdfails %u hold_total %llu ms\n", (unsigned long long)o.misses,
+			(unsigned long long)boosted, (unsigned long long)o.floorMs[1], (unsigned long long)o.floorMs[2],
+			(unsigned long long)o.floorMs[3], (unsigned long long)a.grants, (unsigned long long)a.inconclusive,
+			(unsigned long long)a.ineffective, (unsigned long long)a.held, a.holdFails,
+			(unsigned long long)(a.holdTotalNs / ms));
+		CHECK(boosted < 3000, "video: under 5%% of 60 s boosted (%llu ms)", (unsigned long long)boosted);
+		CHECK(a.ineffective >= 4 && a.holdFails >= 4 && a.held > o.misses * 9 / 10, "hold-offs grow, most misses held");
+		XeSlpcBoost p = fresh(def);
+		const SimOut q = simulate(p, def, rateVideo, t, 60, c, 0);
+		printf("  video, plain trigger: boosted %llu ms of 60000\n", (unsigned long long)q.floorMs[3]);
+		CHECK(q.floorMs[3] > 59000, "the plain trigger: boosted all the time (the 14 Nov measurement)");
+	}
+	// 14. idle desktop
+	{
+		XeSlpcBoost b = fresh(def);
+		const SimOut o = simulate(b, def, rateIdle, t, 10, c);
+		CHECK(!o.misses && !b.disp.a.grants && o.floorMs[0] == 10000 && !b.sends, "idle: no misses, no lease, nothing sent");
+		XeSlpcBoost r = fresh(def);
+		uint64_t now = t;
+		uint32_t n = 0;
+		for (; now < t + 30 * s; now += 2500 * ms, n++) {   // a stray miss every 2.5 s
+			amiss(r, now, c);
+			sync(r, def, now);
+		}
+		xeBoostExpire(r, now);
+		CHECK(r.disp.a.grants == n && !r.disp.a.held && !r.disp.a.ineffective && !r.disp.a.effective &&
+			xeDispAdaptBoostedNs(r.disp.a, now) == n * 200 * ms, "stray misses: %u leases of 200 ms at 2000, nothing held", n);
+	}
+	// 15. the idle-exit lease
+	{
+		XeSlpcBoost b = fresh(def);
+		CHECK(xeDispMiss(b.disp, t, 400 * ms, 1, 0, kXeDispGateOk) == kXeDispGranted && sync(b, def, t) == 2850,
+			"idle exit: RP0 for 400 ms");
+		for (uint64_t i = 1; i < 40; i++)
+			CHECK(amiss(b, t + i * 10 * ms, c) == kXeDispIdleLease, "a miss under it (%llu)", (unsigned long long)i);
+		CHECK(!b.disp.a.grants && b.disp.a.idleMisses == 39 && !b.disp.renewals && b.disp.untilNs == t + 400 * ms,
+			"no adaptive lease, the idle lease not renewed");
+		CHECK(xeBoostNextNs(b, def, t + 395 * ms) == t + 400 * ms && xeBoostExpire(b, t + 400 * ms) &&
+			sync(b, def, t + 400 * ms) == 1200, "it ends at 400 ms as before");
+		CHECK(amiss(b, t + 410 * ms, c) == kXeDispGranted && sync(b, def, t + 410 * ms) == 2000, "then the adaptive trigger");
+		XeSlpcBoost h = fresh(def);
+		h.disp.a.holdUntilNs = t + 30 * s;   // a hold-off running (video)
+		CHECK(amiss(h, t, c) == kXeDispHeldOff, "held off");
+		CHECK(xeDispMiss(h.disp, t + 1 * ms, 400 * ms, 1, 0, kXeDispGateOk) == kXeDispGranted && sync(h, def, t + 1 * ms) == 2850,
+			"the idle exit still boosts");
+	}
 }
 
 int main() {
@@ -177,6 +538,7 @@ int main() {
 		CHECK(xeDispMiss(b.disp, late + 4 * ms, L, 2, 0, kXeDispGateOk) == kXeDispGranted, "and the next starts a lease");
 	}
 
+	adaptTests();
 	printf("dispboost_test: %d checks, %d failed\n", checks, fails);
 	return fails != 0;
 }

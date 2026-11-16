@@ -717,6 +717,10 @@ SYSCTL_PROC(_debug_intelxe, OID_AUTO, slpc_boost_ms, CTLTYPE_INT | CTLFLAG_RD | 
 // disp_boost_ms on the GT's minimum clock (disp_boost_mhz, 0 = RP0 or slpc_max), renewed by each further miss, at most 5
 // new leases a second; never above slpc_max, never with freq_manual or the power-saving profile; sleep or writing 0 ends
 // it. Root writes the knobs; anyone reads disp_boost_stats. Boot-arg -intelxe_nodispboost: 0 from the start.
+// dispadapt (16 Nov): with disp_boost_adapt 1 (default) or 2 the misses go through the adaptive rules instead
+// (xe_slpcboost.h XeDispAdapt: stepped floor, effectiveness check and hold-off, sustained lease; disp_boost_eff_pct,
+// _eval_ms, _sustain_ms, _down_ms, _hold_ms, _hold_max_ms, _step0_mhz, _step1_mhz); disp_boost_ms is then the length of
+// a lease not yet proven, disp_boost_mhz the top step. The idle-exit lease (disp_boost_idle_ms) is the same either way.
 static int dispBoostHandler SYSCTL_HANDLER_ARGS {
 	int v = gDispBoost, err = sysctl_handle_int(oidp, &v, 0, req);
 	if (err || !req->newptr) return err;
@@ -731,18 +735,55 @@ static int dispBoostRangeHandler SYSCTL_HANDLER_ARGS {   // arg1 the knob, arg2 
 	const int lo = k == &gDispBoostMs || k == &gDispBoostIdleMs ? 10 : 0;   // disp_boost_misses 0: the miss trigger off
 	if (v < lo || v > arg2) return EINVAL;
 	*k = v;
+	if (k == &gDispBoostMisses) xeDispBoostKnob();   // 0: the adaptive lease ends now
 	return 0;
+}
+// dispadapt (16 Nov): the miss trigger's adaptive rules (xe_slpcboost.h XeDispAdapt). arg1 the knob; its range here.
+static int dispAdaptKnobHandler SYSCTL_HANDLER_ARGS {
+	int *k = static_cast<int *>(arg1);
+	int v = *k, err = sysctl_handle_int(oidp, &v, 0, req);
+	if (err || !req->newptr) return err;
+	struct R { const int *k; int lo, hi; };
+	static const R r[] = {{&gDispBoostAdapt, 0, 2}, {&gDispBoostEffPct, 1, 100}, {&gDispBoostEvalMs, 50, 1000},
+		{&gDispBoostSustainMs, 10, 5000}, {&gDispBoostDownMs, 50, 10000}, {&gDispBoostHoldMs, 100, 60000},
+		{&gDispBoostHoldMaxMs, 100, 600000}, {&gDispBoostStep0Mhz, 0, 4000}, {&gDispBoostStep1Mhz, 0, 4000}};
+	for (const R &e : r)
+		if (e.k == k) {
+			if (v < e.lo || v > e.hi) return EINVAL;
+			*k = v;
+			if (k == &gDispBoostAdapt) xeDispBoostKnob();   // 0: the adaptive lease ends now
+			return 0;
+		}
+	return EINVAL;
 }
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_ms, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostMs, 200, dispBoostRangeHandler, "I",
 	"display boost lease length, ms (10-200; default 200): it ends this long after the last missed vblank");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_misses, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostMisses, 8, dispBoostRangeHandler, "I",
-	"missed vblanks, each less than a lease length after the last, that start a display boost (1-8; 0 = the miss trigger off, the default)");
+	"missed vblanks, each less than a lease length after the last, that start a display boost (1-8, default 1; 0 = the miss trigger off)");
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_adapt, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostAdapt, 0, dispAdaptKnobHandler, "I",
+	"miss trigger rules: 1 = adaptive, stepped floor (default), 2 = adaptive, top step only, 0 = plain lease (disp_boost_ms at disp_boost_mhz)");
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_eff_pct, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostEffPct, 0, dispAdaptKnobHandler, "I",
+	"adaptive: misses at the top step in a window >= this % of the pre-boost ones = ineffective, hold-off (1-100, default 50)");
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_eval_ms, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostEvalMs, 0, dispAdaptKnobHandler, "I",
+	"adaptive: the effectiveness window and the pre-boost window, ms (50-1000, default 150)");
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_sustain_ms, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostSustainMs, 0, dispAdaptKnobHandler, "I",
+	"adaptive: a proven lease at the lowest step lasts this long after the last miss, ms (10-5000, default 500)");
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_down_ms, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostDownMs, 0, dispAdaptKnobHandler, "I",
+	"adaptive: no miss this long above the lowest step = one step down (doubles after a failed step-down, up to 8x), ms (50-10000, default 1000)");
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_hold_ms, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostHoldMs, 0, dispAdaptKnobHandler, "I",
+	"adaptive: the first hold-off after an ineffective boost, doubling per failure, ms (100-60000, default 2000)");
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_hold_max_ms, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostHoldMaxMs, 0, dispAdaptKnobHandler, "I",
+	"adaptive: the longest hold-off, ms (100-600000, default 30000)");
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_step0_mhz, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostStep0Mhz, 0, dispAdaptKnobHandler, "I",
+	"adaptive: the lowest step, MHz (0 = the midpoint of max(RPe, slpc_min) and the top, default)");
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_step1_mhz, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostStep1Mhz, 0, dispAdaptKnobHandler, "I",
+	"adaptive: the middle step, MHz (0 = the midpoint of step0 and the top, default)");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_idle_ms, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostIdleMs, 1000, dispBoostRangeHandler, "I",
 	"display boost lease for the first frame after a quiet display (NMXAccel debug.nmxaccel_idle_boost_ms), ms (10-1000; default 400)");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_mhz, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostMhz, 4000, dispBoostRangeHandler, "I",
 	"display boost floor, MHz (0 = RP0, or slpc_max when lower; clamped to [RPn, slpc_max])");
 static int dispBoostStatsHandler SYSCTL_HANDLER_ARGS {
-	char buf[512];
+	char buf[1536];
 	const int n = xeDispBoostStats(buf, sizeof buf);
 	return SYSCTL_OUT(req, buf, (size_t)(n > 0 ? (n < (int)sizeof buf ? n : (int)sizeof buf - 1) : 0) + 1);
 }
@@ -828,9 +869,8 @@ static int dumpHandler SYSCTL_HANDLER_ARGS {
 		dumpf(b, kLen, &n, "slpc_boost = %d\nslpc_boost_ms = %d\n", boostMhz, boostMs);
 	}
 	{
-		char db[512];
-		const int k = xeDispBoostStats(db, sizeof db);
-		dumpText(b, kLen, &n, "disp_boost", db, k > 0 ? (size_t)(k < (int)sizeof db ? k : (int)sizeof db - 1) : 0);
+		const int k = xeDispBoostStats(t, 16384);   // t: free until the stats below
+		dumpText(b, kLen, &n, "disp_boost", t, k > 0 ? (size_t)(k < 16383 ? k : 16383) : 0);
 	}
 	IOLockLock(gSayLock);
 	dumpText(b, kLen, &n, "state", gState, strnlen(gState, sizeof(gState)));
@@ -854,7 +894,9 @@ SYSCTL_PROC(_debug_intelxe, OID_AUTO, dump, CTLTYPE_STRING | CTLFLAG_RD | CTLFLA
 	"all read-only state in one call (tools/report)");
 #define INTELXE_PM_OIDS(X) X(slpc_min) X(slpc_max) X(slpc_ignore_eff) X(slpc_strategy) X(slpc_profile) X(slpc_param_id) \
 	X(slpc_param_val) X(gucrc) X(rc6) X(mmio_addr) X(fw_hold) X(slpc_boost) X(slpc_boost_ms) X(disp_boost) X(disp_boost_ms) \
-	X(disp_boost_misses) X(disp_boost_mhz) X(disp_boost_idle_ms) X(disp_boost_stats)
+	X(disp_boost_misses) X(disp_boost_mhz) X(disp_boost_idle_ms) X(disp_boost_stats) X(disp_boost_adapt) \
+	X(disp_boost_eff_pct) X(disp_boost_eval_ms) X(disp_boost_sustain_ms) X(disp_boost_down_ms) X(disp_boost_hold_ms) \
+	X(disp_boost_hold_max_ms) X(disp_boost_step0_mhz) X(disp_boost_step1_mhz)
 #define INTELXE_REG_OID(n) sysctl_register_oid(&sysctl__debug_intelxe_##n);
 #define INTELXE_UNREG_OID(n) sysctl_unregister_oid(&sysctl__debug_intelxe_##n);
 

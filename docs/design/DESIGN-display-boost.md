@@ -1,7 +1,8 @@
 # Display boost: the GT clock while frames miss their vblank
 
 > Design note with its date (2026-11-14, branch `dispboost`): it records the plan and the state of that day, not the
-> current status. Default on while it is measured on the B580; the measurement decides the default.
+> current status. Default on while it is measured on the B580; the measurement decides the default. The last section
+> (2026-11-16, branch `dispadapt`) adds the adaptive miss trigger.
 
 ## 1. The problem (B580, macOS 26, 180 Hz, HiDPI 4096x2304 backing, 14 Nov)
 
@@ -143,6 +144,9 @@ noise.
 
 ## 7. Files
 
+(16 Nov: the adaptive trigger, `XeDispAdapt` and its functions in `xe_slpcboost.h`, `dispAdaptCfg` /
+`xeDispBoostKnob` / `dispAdaptStats` in `xe_core.cpp`, the knobs in `IntelXe.cpp`; see the last section.)
+
 - `kernel/IntelXe/xe_slpcboost.h`: `XeDispLease`, `xeDispMiss`, `xeDispEnd`, `xeDispSwitchOff`, and the display lease in
   `xeBoostEffectiveMin` / `xeBoostExpire` / `xeBoostSleep` / `xeBoostNextNs`.
 - `kernel/IntelXe/xe_core.cpp`: `dispRun`, `xeDispBoostMiss`, `xeDispBoostSet`, `xeDispBoostStats`, `gDispCall`.
@@ -194,3 +198,98 @@ not through the miss streak), and `debug.intelxe.disp_boost_misses` 0 switches t
 
 Video with the default: H.264 4K60 56.0 W, HEVC10 4K60 51.6 W, no lease taken (a playing video never leaves the display
 quiet for 250 ms). The miss trigger stays available (`disp_boost_misses` 1-8) for experiments.
+
+## Adaptive miss trigger (16 Nov 2026, branch `dispadapt`)
+
+### Why
+
+Backdrop blur in WindowServer (`blurbench cab12-web`, B580 at 2560x1440 180 Hz) keeps the GPU about half busy, so SLPC
+holds the GT at its 1200 MHz floor, but each composite then takes more than one 5.55 ms refresh: frames miss their
+vblank and the desktop runs at ~100 fps. Measured on the B580 on 16 Nov:
+
+| Setting | cab12-web fps | vev12-shad fps | card W (cab12) |
+|---|---|---|---|
+| default (`slpc_min` 1200, miss trigger off) | 100 | 146 | 48.5 |
+| `slpc_min` 1800 | 135 | 180 | 53.5 |
+| `slpc_min` 2400 | 179 | 180 | 64.5 |
+| miss trigger on (`disp_boost_misses=1`), floor RP0 2850, 200 ms lease | 170 | 179 | 68 |
+| miss trigger on, `disp_boost_mhz=2400` | 170 | 179 | 61.7 |
+
+The plain miss trigger of 14 Nov helps, with two faults: it reaches ~170 fps, not 180 (the lease ends 200 ms after the
+last miss, the clock drops, frames miss again, a new lease), and it costs power where boosting does not help: in 4K60
+video (AVPlayer, 1280x720 window) misses came at ~58/s whether boosted or not, so the lease ran 54-100% of the time for
++8-10 W (section "Final defaults" above). 2400 MHz is as good as RP0 for this blur at 7 W less.
+
+### Design (`xe_slpcboost.h` `XeDispAdapt`, `xeDispAdaptMiss`, `xeDispAdaptTick`; `xe_core.cpp` `dispAdaptCfg`)
+
+The adaptive trigger has its own lease next to the existing one; the GuC gets the highest of `slpc_min`, a
+`slpc_boost` lease, the idle-exit lease and the adaptive lease, clamped to [RPn, `slpc_max`] as before. The idle-exit
+trigger keeps the existing lease and is unchanged; misses while it runs are only counted (`idle_misses`).
+
+- **Stepped floor.** Steps: `step0` (0 = the midpoint of max(RPe, `slpc_min`) and the top, rounded down to 50 MHz:
+  2000 on the B580 when RPe is at or below 1200), `step1` (0 = the midpoint of step0 and the top: 2400), the top
+  (`disp_boost_mhz`, 0 = RP0 or `slpc_max`); steps at or below `slpc_min`, or not below the top, are dropped.
+  `disp_boost_adapt 2` uses the top only. A lease starts at step0 (the streak, the 5-a-second rate limit, the gates as
+  before). Two judged misses less than a window (`disp_boost_eval_ms`, 150) apart below the top: one step up. Misses in
+  the first 20 ms after a step change are frames already running at the old clock: they renew the lease, are not
+  judged.
+- **Effectiveness.** base = the misses in the window before the lease while nothing was boosted (a ring of the last 32
+  such miss times), at least the one that started it. At the top step, `max(2, eff_pct% of base)` misses in one window
+  (`disp_boost_eff_pct`, 50) = ineffective: the lease ends and a hold-off starts, `disp_boost_hold_ms` (2 s) doubling per
+  failure up to `disp_boost_hold_max_ms` (30 s). Misses in a hold-off start nothing; they feed the next base. A window
+  that closes with at most half of that (none, with a small base) proves the lease (`effective`): the failures are
+  forgotten. Base below 3 (the first misses of a burst: the pre-boost rate is not known) makes the first failing verdict
+  `inconclusive`: a 300 ms hold-off that measures the unboosted rate, no failure counted. A proven lease of unknown base
+  is ineffective only at 40 misses/s, so stray misses at the top step do not undo it. A lone miss proves nothing: its
+  lease ends after `disp_boost_ms` (200) as before. No misses for 5 s: the hold-off and its failures are forgotten.
+- **Sustain and step down.** A proven lease at the lowest step lasts `disp_boost_sustain_ms` (500) after its last miss;
+  above the lowest step it never ends by itself: after `disp_boost_down_ms` (1 s) without a pair of misses it steps down
+  one step. A step-down followed within 2 windows by the step-up back to it failed: that step's wait doubles (up to 8x;
+  one step back per step-down that held); the same for the lowest step's end (a new lease that soon after the last one
+  ended is proven, with the old base and a longer sustain). So a load that needs 2400 probes 2000 after 1, 2, 4, then
+  every 8 s, a few frames each time, and one that needs RP0 stays there while its misses come in pairs.
+- **Switches.** `disp_boost=0` (or `-intelxe_nodispboost`) ends both leases at once; `disp_boost_misses=0` or
+  `disp_boost_adapt=0` ends the adaptive lease and its hold-off at once (`xeDispBoostKnob`). `disp_boost_adapt=0` is the
+  plain miss trigger of 14 Nov, `disp_boost_misses=0` the 14-16 Nov default (idle exit only). Sleep ends the lease.
+- NMXAccel is unchanged: the miss detection, the idle-exit trigger and the calls are the same.
+
+### Knobs (root writes; defaults)
+
+| Name | What |
+|---|---|
+| `debug.intelxe.disp_boost_misses` | 1 (was 0): the miss trigger on |
+| `debug.intelxe.disp_boost_adapt` | 1 adaptive, stepped (default); 2 adaptive, the top only; 0 the plain lease |
+| `debug.intelxe.disp_boost_ms` | 200: a lease not proven yet (adaptive), the lease (plain) |
+| `debug.intelxe.disp_boost_mhz` | 0 = RP0 / `slpc_max`: the top step (adaptive), the floor (plain and idle exit) |
+| `debug.intelxe.disp_boost_step0_mhz`, `_step1_mhz` | 0 = the midpoints above |
+| `debug.intelxe.disp_boost_eff_pct` | 50 (1-100) |
+| `debug.intelxe.disp_boost_eval_ms` | 150 (50-1000) |
+| `debug.intelxe.disp_boost_sustain_ms` | 500 (10-5000) |
+| `debug.intelxe.disp_boost_down_ms` | 1000 (50-10000) |
+| `debug.intelxe.disp_boost_hold_ms`, `_hold_max_ms` | 2000 (100-60000), 30000 (100-600000) |
+
+`debug.intelxe.disp_boost_stats` keeps its pairs and adds, on the same line: `adapt`, `steps` (the floors now,
+`a/b/c` MHz, 0 = no such step), `a_active step a_floor_mhz proven base thr`, `a_grants a_renewals a_settle carried`,
+`stepups stepdowns downfails downshift` (per step), `effective ineffective inconclusive held hold_left_ms holdfails
+hold_total_ms`, `idle_misses a_expiries a_sleepends a_switchoffs quiet_resets`, `step0_ms step1_ms step2_ms
+a_boosted_ms` (time at each step) and the knobs. `boosted_ms` stays the idle-exit (or plain) lease's time.
+
+### Host test (`kernel/IntelXe/tests/dispboost_test.cpp`, sections 9-15)
+
+The rules one by one, then workloads simulated in 1 ms ticks: the GT follows the GuC's minimum 10 ms later, misses per
+second from the clock modelled on the measurements above (cab12-web: 80/s at 1200, 45 at 1800, 30 at 2000, none from
+2400), the timer run at `xeBoostNextNs`. Results (16 Nov):
+
+| Workload | adaptive | plain trigger (RP0, 200 ms) |
+|---|---|---|
+| blur like cab12-web, 20 s | 179.6 fps, 19.6 s at 2400, 0 at RP0, no hold-off | 175.3 fps, 18.8 s at RP0 |
+| heavier blur (needs RP0) | 178.6 fps, held at RP0 | |
+| lighter blur (2000 is enough) | 179.7 fps, only 2000 | |
+| blur, Poisson misses + 1.5/s stray at 2400 (5 seeds) | 177.9-178.5 fps, ~75% at 2400, ~20% at RP0, no hold-off | |
+| video, 58 misses/s whatever the clock, 60 s | 1.0-1.4 s boosted (6 leases, hold-offs 0.3, 2, 4, 8, 16, 30 s) | 60 s boosted |
+| idle desktop | no lease, nothing sent | |
+| a stray miss every 2.5 s | one 200 ms lease at 2000 each, nothing held | |
+| idle-exit lease | RP0 for 400 ms as before; misses under it start nothing; a hold-off does not stop it | |
+
+The model's fps is 180 minus the misses a second; the B580 decides (test plan in the stage README:
+`~/hackintosh/work/dispadapt-stage`).

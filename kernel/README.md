@@ -53,7 +53,10 @@ follows Linux `drivers/gpu/drm/xe` closely.
   NMXAccel presents after 250 ms of a quiet display (`debug.nmxaccel_idle_boost_ms`) asks for a lease on the GT's minimum
   clock (`debug.intelxe.disp_boost_idle_ms`, 400 ms), so a window started after idle does not wait for SLPC's ramp. The
   miss trigger (a lease while frames are still running at the vblank they were due at, as i915 boosts after a missed
-  vblank) is off by default (`debug.intelxe.disp_boost_misses` 0; it cost 8-10 W in 4K60 video); counters in
+  vblank) is on with adaptive rules (`debug.intelxe.disp_boost_misses` 1, `disp_boost_adapt` 1, since 16 Nov): it
+  starts at a mid floor and steps up only while misses go on, keeps the lease while it works, steps down after a quiet
+  second, and backs off (2 s, doubling to 30 s) where boosting does not reduce the misses, as in video
+  (`disp_boost_adapt` 0: the plain lease of 14 Nov; `disp_boost_misses` 0: no miss trigger); counters in
   `debug.intelxe.disp_boost_stats` ([design](../docs/design/DESIGN-display-boost.md)).
 - **PCIe ASPM (experimental, untested, off unless written):** `xe_aspm.cpp`, the checks in `xe_aspm.h`.
   - `sysctl debug.intelxe.aspm` (anyone): every link between the GPU function and its root port (on the B580: the
@@ -190,5 +193,6 @@ byte for byte the text before it existed (against a copy of the old code, every 
 GuC engine activity arithmetic (`xe_engact.h`) against a transcription of Linux `xe_guc_engine_activity.c`; `slpcboost_test`
 checks the `slpc_boost` lease and the live `slpc_min`/`slpc_max` rules; `dispboost_test` checks the display boost lease
 (`debug.intelxe.disp_boost`, [DESIGN-display-boost.md](../docs/design/DESIGN-display-boost.md): the miss streak, the floor,
-renewal and expiry, the rate limit, the gates, sleep and switch-off); `aspm_test` checks the ASPM path logic (latency decoding against Linux aspm.c, which links may take L1, the call
+renewal and expiry, the rate limit, the gates, sleep and switch-off; the adaptive miss trigger's rules one by one and
+in simulated blur, video and idle workloads); `aspm_test` checks the ASPM path logic (latency decoding against Linux aspm.c, which links may take L1, the call
 order for enabling and disabling, the report text). The GPU test for user fences is `user/tests/kernel/ufence.c`.

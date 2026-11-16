@@ -161,9 +161,10 @@ db_quiet() {
 	c1=$(db_counters); e1=$(db_energy); t1=$(db_now)
 	mean=$(awk '$2 ~ /^[0-9]+$/ { s += $2; k++ } END { print (k ? int(s / k) : "?") }' "$S" 2>/dev/null)
 	pw=$(awk -v a="$e0" -v b="$e1" -v t="$t0" -v u="$t1" 'BEGIN { if (a != "" && b != "" && u > t && b >= a) printf "%.2f", (b - a) / (u - t); else print "n/a" }')
-	printf '%-6s b%s %5.1f s | vbl_miss %s misses %s grants %s renewals %s ratelimited %s boosted_ms %s | act mean %s MHz | card %s W\n' \
+	printf '%-6s b%s %5.1f s | vbl_miss %s misses %s grants %s renewals %s ratelimited %s boosted_ms %s | adaptive grants %s boosted_ms %s held %s ineffective %s | act mean %s MHz | card %s W\n' \
 		"$tag" "$v" "$(awk -v t="$t0" -v u="$t1" 'BEGIN { print u - t }')" "$(db_d "$c0" "$c1" vbl_miss)" "$(db_d "$c0" "$c1" misses)" \
 		"$(db_d "$c0" "$c1" grants)" "$(db_d "$c0" "$c1" renewals)" "$(db_d "$c0" "$c1" ratelimited)" "$(db_d "$c0" "$c1" boosted_ms)" \
+		"$(db_d "$c0" "$c1" a_grants)" "$(db_d "$c0" "$c1" a_boosted_ms)" "$(db_d "$c0" "$c1" held)" "$(db_d "$c0" "$c1" ineffective)" \
 		"$mean" "$pw" >> "$O/dispboost-quiet.txt"
 	say "DISPBOOST $(tail -1 "$O/dispboost-quiet.txt")"
 }

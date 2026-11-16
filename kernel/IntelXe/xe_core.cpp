@@ -1361,10 +1361,24 @@ static void boostSleep() {
 // intel_rps_boost -> queue_work(slpc->boost_work) -> slpc_force_min_freq(boost_freq)); xe has no such boost.
 int gDispBoost = 1;          // debug.intelxe.disp_boost: 1 on (default), 0 off (-intelxe_nodispboost at boot)
 int gDispBoostMs = 200;      // debug.intelxe.disp_boost_ms: the lease length, 10..200 (B580: 50 ms was too short to cover SLPC's ~370 ms ramp)
-int gDispBoostMisses = 0;    // debug.intelxe.disp_boost_misses: misses (each < a lease length apart) that start a lease, 1..8;
-                             // 0 (default): the miss trigger is off. B580: it fixed nothing the idle-exit lease did not, and
-                             // during 4K60 video it held the clock up 50-100% of the time (+8-10 W card power)
-int gDispBoostMhz;           // debug.intelxe.disp_boost_mhz: the floor (0 = the ceiling: RP0, or slpc_max)
+int gDispBoostMisses = 1;    // debug.intelxe.disp_boost_misses: misses (each < a lease length apart) that start a lease, 1..8;
+                             // 0: the miss trigger is off (the default 14-16 Nov: without the adaptive rules it held the
+                             // clock up 50-100% of the time in 4K60 video, +8-10 W card power, for nothing)
+int gDispBoostMhz;           // debug.intelxe.disp_boost_mhz: the floor (0 = the ceiling: RP0, or slpc_max); the adaptive top step
+// dispadapt (16 Nov, xe_slpcboost.h XeDispAdapt): the miss trigger's adaptive rules. disp_boost_adapt 1 (default): stepped
+// floor (step0, step1, the top), effectiveness check with hold-off, sustained lease; 2: the same with the top step only;
+// 0: misses take the plain lease (disp_boost_ms at disp_boost_mhz, renewed by each miss), as before.
+int gDispBoostAdapt = 1;
+int gDispBoostEffPct = 50;      // debug.intelxe.disp_boost_eff_pct: misses at the top step >= this % of the pre-boost
+                                // ones in a window: ineffective (1..100)
+int gDispBoostEvalMs = 150;     // debug.intelxe.disp_boost_eval_ms: the window (50..1000)
+int gDispBoostSustainMs = 500;  // debug.intelxe.disp_boost_sustain_ms: a proven lease at the lowest step (10..5000)
+int gDispBoostDownMs = 1000;    // debug.intelxe.disp_boost_down_ms: no miss this long above the lowest step: down (50..10000)
+int gDispBoostHoldMs = 2000;    // debug.intelxe.disp_boost_hold_ms: the first hold-off, doubling per failure (100..60000)
+int gDispBoostHoldMaxMs = 30000;   // debug.intelxe.disp_boost_hold_max_ms: its longest (100..600000)
+int gDispBoostStep0Mhz;         // debug.intelxe.disp_boost_step0_mhz: the lowest step (0 = the midpoint of max(RPe, slpc_min)
+                                // and the top, rounded down to 50 MHz)
+int gDispBoostStep1Mhz;         // debug.intelxe.disp_boost_step1_mhz: the middle step (0 = the midpoint of step0 and the top)
 // debug.intelxe.disp_boost_idle_ms: the lease the first frame after a quiet display gets at once (NMXAccel's idle-exit
 // trigger, "intelxeDispBoostIdle"), 10..1000; it does not go through the miss streak. SLPC needs ~370 ms from idle.
 int gDispBoostIdleMs = 400;
@@ -1381,6 +1395,40 @@ static XeDispGate dispGate() {
 	return kXeDispGateOk;
 }
 
+static int dispClamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// The adaptive trigger's knobs and floors for the bounds b (RPe rpe). Steps: step0 and step1 (their knobs, or the
+// midpoints), each kept only when above the administrator's floor, above the one before and below the top, then the top
+// (disp_boost_mhz or the ceiling, clamped to [RPn, the ceiling]); mode 2: the top only. Before SLPC's first start
+// (no RP0): the top as kXeDispCeiling, clamped when used.
+static XeDispAdaptCfg dispAdaptCfg(const XeSlpcBounds &b, uint32_t rpe) {
+	XeDispAdaptCfg c = {};
+	const uint32_t want = gDispBoostMhz > 0 ? (uint32_t)gDispBoostMhz : kXeDispCeiling;
+	if (!b.rp0) {
+		c.steps[0] = want;
+		c.nSteps = 1;
+	} else {
+		const uint32_t top = xeBoostClamp(want, b), user = xeSlpcUserFloor(b), lo = rpe > user ? rpe : user;
+		const uint32_t s0 = gDispBoostStep0Mhz > 0 ? xeBoostClamp((uint32_t)gDispBoostStep0Mhz, b) : (lo + top) / 2 / 50 * 50;
+		const uint32_t s1 = gDispBoostStep1Mhz > 0 ? xeBoostClamp((uint32_t)gDispBoostStep1Mhz, b) : (s0 + top) / 2 / 50 * 50;
+		const uint32_t mid[2] = {s0, s1};
+		if (gDispBoostAdapt != 2)
+			for (uint32_t v : mid)
+				if (v > user && v < top && (!c.nSteps || v > c.steps[c.nSteps - 1])) c.steps[c.nSteps++] = v;
+		c.steps[c.nSteps++] = top;
+	}
+	c.misses = (uint32_t)dispClamp(gDispBoostMisses, 1, 8);
+	c.pct = (uint32_t)dispClamp(gDispBoostEffPct, 1, 100);
+	c.leaseNs = (uint64_t)dispClamp(gDispBoostMs, 10, 200) * 1000000ull;
+	c.sustainNs = (uint64_t)dispClamp(gDispBoostSustainMs, 10, 5000) * 1000000ull;
+	c.evalNs = (uint64_t)dispClamp(gDispBoostEvalMs, 50, 1000) * 1000000ull;
+	c.downNs = (uint64_t)dispClamp(gDispBoostDownMs, 50, 10000) * 1000000ull;
+	c.holdNs = (uint64_t)dispClamp(gDispBoostHoldMs, 100, 60000) * 1000000ull;
+	c.holdMaxNs = (uint64_t)dispClamp(gDispBoostHoldMaxMs, 100, 600000) * 1000000ull;
+	if (c.holdMaxNs < c.holdNs) c.holdMaxNs = c.holdNs;
+	return c;
+}
+
 static void dispRun(thread_call_param_t, thread_call_param_t) {
 	const uint32_t n = __atomic_exchange_n(&gDispPending, 0u, __ATOMIC_ACQ_REL);
 	const uint32_t idle = __atomic_exchange_n(&gDispIdlePending, 0u, __ATOMIC_ACQ_REL);
@@ -1392,8 +1440,13 @@ static void dispRun(thread_call_param_t, thread_call_param_t) {
 	const int ms = gDispBoostMs < 10 ? 10 : gDispBoostMs > 200 ? 200 : gDispBoostMs;
 	const int misses = gDispBoostMisses > 8 ? 8 : gDispBoostMisses;   // 0: the miss trigger is off
 	const uint32_t mhz = gDispBoostMhz > 0 ? (uint32_t)gDispBoostMhz : 0;
-	if (misses > 0)
+	if (misses > 0 && gDispBoostAdapt) {   // dispadapt
+		const XeDispAdaptCfg c = dispAdaptCfg(slpcBounds(), gSlpcRpe);
+		for (uint32_t i = 0; i < n; i++) xeDispAdaptMiss(gBoost.disp, now, c, g);
+	} else if (misses > 0) {
 		for (uint32_t i = 0; i < n; i++) xeDispMiss(gBoost.disp, now, (uint64_t)ms * 1000000ull, (uint32_t)misses, mhz, g);
+	}
+	if (misses <= 0 || !gDispBoostAdapt) xeDispAdaptOff(gBoost.disp, now);   // switched off since: its lease ends
 	if (idle) {   // idle exit: a lease at once, as one miss with a streak of one
 		const int ims = gDispBoostIdleMs < 10 ? 10 : gDispBoostIdleMs > 1000 ? 1000 : gDispBoostIdleMs;
 		xeDispMiss(gBoost.disp, now, (uint64_t)ims * 1000000ull, 1, mhz, g);
@@ -1436,23 +1489,71 @@ int xeDispBoostSet(int on) {
 	return 0;
 }
 
+// debug.intelxe.disp_boost_misses / disp_boost_adapt written (root, the value already stored): the adaptive lease ends
+// at once when the trigger or its rules were switched off (the GuC gets the floor back); a mode change takes effect at
+// the next miss.
+void xeDispBoostKnob() {
+	if (!gDevLock) return;
+	IOLockLock(gDevLock);
+	const uint64_t now = nowNs();
+	xeBoostExpire(gBoost, now);
+	if (gDispBoostMisses <= 0 || !gDispBoostAdapt) xeDispAdaptOff(gBoost.disp, now);
+	boostSync(now);
+	slpcPublish();
+	IOLockUnlock(gDevLock);
+}
+
 // debug.intelxe.disp_boost_stats: one line of "name value" pairs (the B580 test, user/tests/wsi/night-dispboost.sh,
 // takes differences of them). From the snapshot: a read never waits for a bring-up.
+static int dispAdaptStats(char *out, size_t len, const XeSlpcSnap &x, uint64_t now);
 int xeDispBoostStats(char *out, size_t len) {
 	const uint64_t now = nowNs();
 	const XeSlpcSnap x = slpcSnapshot();
 	const XeDispLease &d = x.boost.disp;
 	const uint32_t floor = x.bounds.rp0 ? xeBoostClamp(gDispBoostMhz > 0 ? (uint32_t)gDispBoostMhz : kXeDispCeiling, x.bounds) : 0;
 	const uint64_t left = xeDispActive(d, now) ? (d.untilNs - now + 999999) / 1000000 : 0;
-	return snprintf(out, len, "disp_boost %d lease_ms %d misses_needed %d floor_mhz %u active %d left_ms %llu misses %llu "
+	const int n = snprintf(out, len, "disp_boost %d lease_ms %d misses_needed %d floor_mhz %u active %d left_ms %llu misses %llu "
 		"grants %llu renewals %llu streak %llu ratelimited %llu off %llu manual %llu powersave %llu notready %llu "
-		"expiries %llu sleepends %llu switchoffs %llu boosted_ms %llu idle_ms %d idle_calls %llu\n", gDispBoost, gDispBoostMs, gDispBoostMisses, floor,
+		"expiries %llu sleepends %llu switchoffs %llu boosted_ms %llu idle_ms %d idle_calls %llu ", gDispBoost, gDispBoostMs, gDispBoostMisses, floor,
 		xeDispActive(d, now) ? 1 : 0, (unsigned long long)left, (unsigned long long)d.misses, (unsigned long long)d.grants,
 		(unsigned long long)d.renewals, (unsigned long long)d.streakMisses, (unsigned long long)d.rateLimited,
 		(unsigned long long)d.off, (unsigned long long)d.manual, (unsigned long long)d.powerSaving, (unsigned long long)d.notReady,
 		(unsigned long long)d.expiries, (unsigned long long)d.sleepEnds, (unsigned long long)d.knobEnds,
 		(unsigned long long)(xeDispBoostedNs(d, now) / 1000000), gDispBoostIdleMs,
 		(unsigned long long)__atomic_load_n(&gDispIdleCalls, __ATOMIC_RELAXED));
+	if (n < 0 || (size_t)n >= len) return n;
+	const int m = dispAdaptStats(out + n, len - (size_t)n, x, now);   // the same line: the adaptive trigger's pairs
+	return m < 0 ? n : n + m;
+}
+
+// The adaptive trigger's part (dispadapt): knobs, the floors, the running lease, the decisions, time at each step.
+static int dispAdaptStats(char *out, size_t len, const XeSlpcSnap &x, uint64_t now) {
+	const XeDispAdapt &a = x.boost.disp.a;
+	const XeDispAdaptCfg c = dispAdaptCfg(x.bounds, x.rpe);
+	uint32_t f[kXeDispMaxSteps] = {};
+	for (uint32_t i = 0; i < c.nSteps && i < kXeDispMaxSteps; i++) f[i] = x.bounds.rp0 ? xeBoostClamp(c.steps[i], x.bounds) : 0;
+	const bool on = xeDispAdaptActive(a, now);
+	const uint64_t holdLeft = a.holdUntilNs > now ? (a.holdUntilNs - now + 999999) / 1000000 : 0;
+	const uint64_t ms = 1000000ull;
+	return snprintf(out, len, "adapt %d steps %u/%u/%u a_active %d step %u a_floor_mhz %u proven %d base %u thr %u "
+		"a_grants %llu a_renewals %llu a_settle %llu carried %llu stepups %llu stepdowns %llu downfails %llu downshift %u/%u/%u "
+		"effective %llu ineffective %llu inconclusive %llu held %llu hold_left_ms %llu holdfails %u hold_total_ms %llu "
+		"idle_misses %llu a_expiries %llu a_sleepends %llu a_switchoffs %llu quiet_resets %llu "
+		"step0_ms %llu step1_ms %llu step2_ms %llu a_boosted_ms %llu "
+		"eff_pct %d eval_ms %d sustain_ms %d down_ms %d hold_ms %d hold_max_ms %d step0_mhz %d step1_mhz %d\n",
+		gDispBoostAdapt, f[0], f[1], f[2], on ? 1 : 0, on ? a.step : 0, on && x.bounds.rp0 ? xeBoostClamp(a.mhz, x.bounds) : 0,
+		on && a.proven ? 1 : 0, on ? a.base : 0, on ? xeDispAdaptThr(a) : 0,
+		(unsigned long long)a.grants, (unsigned long long)a.renewals, (unsigned long long)a.settling,
+		(unsigned long long)a.carried, (unsigned long long)a.stepUps, (unsigned long long)a.stepDowns,
+		(unsigned long long)a.downFails, on ? a.shift[0] : 0, on ? a.shift[1] : 0, on ? a.shift[2] : 0,
+		(unsigned long long)a.effective, (unsigned long long)a.ineffective, (unsigned long long)a.inconclusive,
+		(unsigned long long)a.held, (unsigned long long)holdLeft, a.holdFails, (unsigned long long)(a.holdTotalNs / ms),
+		(unsigned long long)a.idleMisses, (unsigned long long)a.expiries, (unsigned long long)a.sleepEnds,
+		(unsigned long long)a.knobEnds, (unsigned long long)a.quietResets,
+		(unsigned long long)(xeDispAdaptStepNs(a, 0, now) / ms), (unsigned long long)(xeDispAdaptStepNs(a, 1, now) / ms),
+		(unsigned long long)(xeDispAdaptStepNs(a, 2, now) / ms), (unsigned long long)(xeDispAdaptBoostedNs(a, now) / ms),
+		gDispBoostEffPct, gDispBoostEvalMs, gDispBoostSustainMs, gDispBoostDownMs, gDispBoostHoldMs, gDispBoostHoldMaxMs,
+		gDispBoostStep0Mhz, gDispBoostStep1Mhz);
 }
 
 // ─── engact: the GuC's engine activity statistics (xe_engact.h; sensors_raw v2, Level Zero zesEngineGetActivity) ────

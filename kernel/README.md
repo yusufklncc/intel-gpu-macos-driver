@@ -153,7 +153,9 @@ then `intel_ddi_hotplug`'s retries (5 x 1 s on a Type-C port). Two complete, ide
 in use rebuild the mode list, the EDID handed to IODisplay and `IOFBTimingRange` inside IOGraphics' gates (the running
 timing stays valid) and raise the connect interrupt, so WindowServer reads the modes again (a monitor that was in standby
 at boot gets its 180 Hz mode back when it wakes). A sink found outside D0 (DPCD 0x600) is put in D0 before the retrain,
-as Linux's modeset does. `sudo sysctl -n debug.intelxefb_edidinfo` shows the state; test knobs (root only):
+as Linux's modeset does. A monitor that was off when the driver started (no AUX answered, the fixed mode table) is
+found at its long pulse: the port's own AUX channel is asked again, and the first EDID replaces the fixed table (the link
+the firmware trained is retrained only if its status says so). `sudo sysctl -n debug.intelxefb_edidinfo` shows the state; test knobs (root only):
 `debug.intelxefb_edid_reprobe=1` (re-read now) and `debug.intelxefb_edid_test_drop_displayid=1` (re-reads lose the
 DisplayID block, as the G5's standby EDID). Host test: `cd kernel/IntelXeFB/tests && c++ -std=c++17 -Wall -Wextra -I..
 -o edidhpd_test edidhpd_test.cpp ../IntelXeEdid.cpp && ./edidhpd_test`.

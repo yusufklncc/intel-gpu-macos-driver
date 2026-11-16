@@ -409,6 +409,12 @@ class IntelXeFramebuffer : public IOFramebuffer {
 	char fSinkLast[160] = "none";               // the sink's DPCD state at the last detection (black-panel diagnostic)
 	uint8_t fEdidRd1[kEdidMax], fEdidRd2[kEdidMax];   // the two re-reads (under fEdidLock)
 	struct SinkDiag { bool ok; uint8_t rev, dsp, bw, lanes, sinkCount, st[4], power; };
+	// edidhpd, late AUX: the monitor was off when the driver started (no AUX answered, the fixed mode table). The port's
+	// own AUX channel (fAuxPort, from TRANS_DDI_FUNC_CTL) is tried again at each detection until the sink answers.
+	int fAuxPort = -1;
+	uint32_t fAuxLateTries = 0;
+	int fVrrBoot = -1;               // boot-arg intelxefb_vrr at start (applied once VRR caps are known, also late)
+	bool auxLateLocked(const char *why);
 	void sinkDiagLocked(SinkDiag *d);
 	const char *detectSkip() const;
 	void detectLocked(const char *why, bool longPulse);
@@ -2415,7 +2421,9 @@ void IntelXeFramebuffer::hpdWork()
 	if (live != fHpd) { fHpd = live; setProperty("IntelXeFBHotplugLive", live, 32); }
 	if (fPipeBAllowed && fPipeBCall && ((longs | shorts) & kHpdPins & ~fHpdPin)) thread_call_enter(fPipeBCall);   // another connector
 	if (!fHpdPin || !((longs | shorts) & fHpdPin)) return;
-	if (hpdOutputDown() || !fAux) {   // resume and the DPMS wake do a full modeset anyway
+	// resume and the DPMS wake do a full modeset anyway; without an AUX channel only a long pulse is handled (the late
+	// AUX discovery: a monitor that was off at start)
+	if (hpdOutputDown() || (!fAux && !(longs & fHpdPin))) {
 		snprintf(fHpdLast, sizeof fHpdLast, "%s: not handled (%s)", (longs & fHpdPin) ? "long" : "short",
 		         fSysSuspended ? "system sleep" : !fAux ? "no AUX" : "output powered down");
 		FBLOG("hotplug: panel %s", fHpdLast);
@@ -2434,6 +2442,33 @@ void IntelXeFramebuffer::hpdWork()
 }
 
 // ---- edidhpd: the full detection of the panel's port ----------------------------------------------------------------
+// Late AUX: no AUX channel answered at start (the monitor was off: "edid: no reply on any AUX channel", the fixed mode
+// table). The port's own channel (the one probeEdid tries first, from the pipe's DDI select) is asked for its DPCD
+// receiver caps, as probeEdid asks it for the EDID: with the AUX power request on for the transfer and put back after.
+// Once DPCD_REV answers, the channel is the panel's (fAux): the detection then reads the sink, wakes it (D0), checks
+// the link and retrains only if that check says so (the firmware trained it before the driver started), and the EDID
+// read that follows replaces the fixed table (a change from no EDID). Caller holds fEdidLock, not fDispLock.
+bool IntelXeFramebuffer::auxLateLocked(const char *why)
+{
+	if (fAux) return true;
+	if (fAuxPort < 0 || fAuxPort >= 6 || !fRegs || fStopping || fEdidStopping) return false;
+	const uint32_t ctl = kAuxCtl[fAuxPort];
+	uint8_t caps[3] = {};
+	dispLock();
+	const uint32_t before = rd(ctl);
+	if (!(before & AUX_POWER_REQUEST)) { wr(ctl, before | AUX_POWER_REQUEST); IODelay(1200); }   // 600 us + margin
+	const bool ok = dpcdAt(ctl, 0x000, caps, 3, false) == 0 && caps[0] != 0;
+	if (!(before & AUX_POWER_REQUEST)) wr(ctl, rd(ctl) & ~AUX_POWER_REQUEST);
+	if (ok) fAux = ctl;
+	dispUnlock();
+	fAuxLateTries++;
+	if (!ok) { FBLOG("hotplug: %s: AUX %s does not answer yet (try %u)", why, kAuxName[fAuxPort], fAuxLateTries); return false; }
+	setProperty("IntelXeFBEdidAux", kAuxName[fAuxPort]);
+	FBLOG("hotplug: %s: AUX %s answers now (DPCD rev %02x, max link rate %02x, lanes %02x): the panel's channel, found late",
+	      why, kAuxName[fAuxPort], caps[0], caps[1], caps[2]);
+	return true;
+}
+
 // Black-panel diagnostic: what intel_dp_detect reads of the sink, logged at every detection: DPCD_REV (0x000),
 // DOWN_STREAM_PORT_PRESENT (0x005), LINK_BW_SET / LANE_COUNT_SET (0x100-0x101: 0 once the sink lost its link
 // configuration, e.g. in its own power cycle), SINK_COUNT (0x200), lane/align/sink status (0x202-0x205), SET_POWER (0x600).
@@ -2452,7 +2487,8 @@ const char *IntelXeFramebuffer::detectSkip() const
 {
 	if (fEdidStopping || fStopping) return "stopping";
 	if (hpdOutputDown()) return fSysSuspended ? "system sleep" : "output powered down";
-	if (!fAux || !fHpdPin) return "no AUX channel or hotplug pin";
+	if (!fHpdPin) return "no hotplug pin";
+	if (!fAux) return "no AUX channel answered (the sink is off or not awake yet)";
 	if (!(rd(SDEISR) & fHpdPin)) return "panel port not live";
 	return nullptr;
 }
@@ -2503,9 +2539,12 @@ void IntelXeFramebuffer::hpdDetect(const char *why, bool longPulse)
 {
 	if (!fEdidLock || fEdidStopping || fStopping) return;
 	IOLockLock(fEdidLock);
+	(void)auxLateLocked(why);
 	if (const char *skip = detectSkip()) {
 		FBLOG("hotplug: %s: no detection (%s)", why, skip);
+		const bool waitAux = !fAux && !fEdidStopping && !fStopping && !hpdOutputDown() && fHpdPin && (rd(SDEISR) & fHpdPin);
 		IOLockUnlock(fEdidLock);
+		if (waitAux) edidRetriesArm(why);   // the sink may answer on its AUX a moment later
 		return;
 	}
 	detectLocked(why, longPulse);
@@ -2534,13 +2573,12 @@ void IntelXeFramebuffer::edidRetry()
 	const int no = (int)OSIncrementAtomic(&fEdidRetryNo) + 1;
 	char why[24]; snprintf(why, sizeof why, "retry %d", no);
 	IOLockLock(fEdidLock);
+	(void)auxLateLocked(why);
 	if (const char *skip = detectSkip()) {
-		FBLOG("hotplug: %s: no detection (%s), no more retries", why, skip);
-		fEdidRetriesLeft = 0;
-		IOLockUnlock(fEdidLock);
-		return;
-	}
-	detectLocked(why, false);
+		const bool waitAux = !fAux && !fEdidStopping && !fStopping && !hpdOutputDown() && fHpdPin && (rd(SDEISR) & fHpdPin);
+		FBLOG("hotplug: %s: no detection (%s)%s", why, skip, waitAux ? "" : ", no more retries");
+		if (!waitAux) { fEdidRetriesLeft = 0; IOLockUnlock(fEdidLock); return; }
+	} else detectLocked(why, false);
 	IOLockUnlock(fEdidLock);
 	if (left > 0 && fEdidRetriesLeft > 0 && !fEdidStopping && !fStopping) {
 		uint64_t d; clock_interval_to_deadline(1000, kMillisecondScale, &d);
@@ -2596,6 +2634,7 @@ int IntelXeFramebuffer::edidRecheckLocked(const char *why)
 	}
 	FBLOG("edid: new EDID 1.%d, %u valid blocks (%u dropped), CTA %d, DisplayID %d, monitor range %d-%d Hz, %d modes", res->revision,
 	      (unsigned)res->blocks, (unsigned)res->badBlocks, res->hasCta, res->hasDisplayId, res->minVfreq, res->maxVfreq, res->count);
+	const bool firstEdid = fEdidLen == 0;
 	EdidApply a = { this, fEdidRd1, l1, res, false };
 	const IOReturn g = withGates(&IntelXeFramebuffer::edidApplyGated, (intptr_t)&a, "edid: mode list rebuild");
 	if (!a.done) {   // the parse was not taken over
@@ -2605,6 +2644,17 @@ int IntelXeFramebuffer::edidRecheckLocked(const char *why)
 		return -1;
 	}
 	fEdidChanges++;
+	if (firstEdid) {   // what start does after the EDID when the monitor answered then (the name, VRR by boot-arg)
+		char name[14] = "";
+		for (int d = 54; d <= 108; d += 18)
+			if (!fEdid[d] && !fEdid[d + 1] && fEdid[d + 3] == 0xFC) {
+				for (int i = 0; i < 13 && fEdid[d + 5 + i] != 0x0A; i++) name[i] = (char)fEdid[d + 5 + i];
+				break;
+			}
+		FBLOG("edid: the first EDID since start (the monitor was off then): monitor \"%s\", the fixed mode table replaced", name);
+		if (fVrrBoot == 1 && fVrrAllowed && fVrrCapable && vrrSet(1)) FBLOG("vrr: could not be enabled (intelxefb_vrr=1)");
+		else if (fVrrBoot == 0) (void)vrrSet(0);
+	}
 	// the connect interrupt IOFramebuffer registered at its open (registerForInterruptType(kIOFBConnectInterruptType)):
 	// IOFramebuffer::connectChangeInterrupt, as the second framebuffer reports a monitor (setConnected)
 	if (fConnect.proc) {
@@ -2683,9 +2733,14 @@ void IntelXeFramebuffer::edidApplyGated(IntelXeFramebuffer *me, intptr_t arg)
 
 int IntelXeFramebuffer::edidReprobe()
 {
-	if (!fEdidLock || !fAux) return ENODEV;
+	if (!fEdidLock) return ENODEV;
 	IOLockLock(fEdidLock);
 	if (fEdidStopping || fStopping) { IOLockUnlock(fEdidLock); return ENODEV; }
+	if (!auxLateLocked("debug.intelxefb_edid_reprobe")) {
+		snprintf(fEdidLast, sizeof fEdidLast, "debug.intelxefb_edid_reprobe: no AUX channel answers (the sink is off?)");
+		IOLockUnlock(fEdidLock);
+		return ENODEV;
+	}
 	const int v = edidRecheckLocked("debug.intelxefb_edid_reprobe");
 	IOLockUnlock(fEdidLock);
 	switch (v) {
@@ -2698,9 +2753,10 @@ int IntelXeFramebuffer::edidReprobe()
 
 int IntelXeFramebuffer::edidInfo(char *b, int n)
 {
-	return snprintf(b, (size_t)n, "EDID in use %u bytes%s (handed to IODisplay: %u bytes%s) | %d driver modes, current %d | VRR %s | "
+	return snprintf(b, (size_t)n, "AUX %s (late tries %u) | EDID in use %u bytes%s (handed to IODisplay: %u bytes%s) | %d driver modes, current %d | VRR %s | "
 	                "detections %u: changed %u, read failed %u, unstable %u; connect interrupts %u; sink D0 writes %u | retries left %d | "
-	                "test drop DisplayID %d | last: %s | sink: %s", fEdidLen,
+	                "test drop DisplayID %d | last: %s | sink: %s", fAux ? "found" : "NONE (the monitor was off at start)",
+	                fAuxLateTries, fEdidLen,
 	                intelxehpd::hasDisplayIdBlock(fEdid, fEdidLen) ? " with DisplayID" : " without DisplayID",
 	                fEdidAug ? fEdidOutLen : fEdidLen, fEdidAug ? ", augmented" : ", as read", fNumModes, (int)fMode,
 	                fVrrCapable ? "capable" : "not capable", fEdidChecks, fEdidChanges, fEdidFails, fEdidUnstable, fEdidNotifies,
@@ -4104,6 +4160,7 @@ bool IntelXeFramebuffer::start(IOService *provider)
 	}
 	FBLOG("framebuffer published (%ux%u)", fWidth, fHeight);
 	// VRR at start: forced only by boot-arg intelxefb_vrr=1/0 (gVrrDefault -1: follow the mode), never with -intelxefb_novrr
+	fVrrBoot = vrrBoot;
 	if (vrrBoot == 1 && fVrrAllowed && fVrrCapable && vrrSet(1)) FBLOG("vrr: could not be enabled at start");
 	else if (vrrBoot == 0) (void)vrrSet(0);
 	else FBLOG("vrr: follows the display mode (on for CoreDisplay's 'Variable' timings, off for fixed ones)");
@@ -4337,9 +4394,10 @@ bool IntelXeFramebuffer::readEdidInto(uint32_t ctl, uint8_t *edid, uint32_t *edi
 void IntelXeFramebuffer::probeEdid()
 {
 	uint32_t port = (rd(TRANS_DDI_FUNC_CTL(fPipe)) >> 27) & 0xF;   // 1 + enum port (A 0, B 1, TC1 3 ...)
-	int first = port == 1 ? 0 : port == 2 ? 1 : (port >= 4 && port <= 7) ? (int)port - 2 : -1;
+	int first = intelxehpd::auxIndexForDdiSelect(port);
 	// the panel's HPD pin (encoder->hpd_pin, hpd_mtp): DDI A/B -> SDE 16/17, TC1-4 -> SDE 24-27
-	fHpdPin = port == 1 ? 1u << 16 : port == 2 ? 1u << 17 : (port >= 4 && port <= 7) ? 1u << (24 + port - 4) : 0;
+	fHpdPin = intelxehpd::hpdPinForDdiSelect(port);
+	fAuxPort = first;   // edidhpd: the port's own AUX channel, tried again at a hotplug if nothing answered now
 	for (int k = -1; k < 6; k++) {
 		int a = k < 0 ? first : k;
 		if (a < 0 || (k >= 0 && a == first)) continue;

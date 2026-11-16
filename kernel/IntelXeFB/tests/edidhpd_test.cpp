@@ -182,8 +182,41 @@ static void testModes()
 	printf("awake EDID: %d driver modes, standby EDID: %d\n", nf, ns);
 }
 
+// The monitor was off at start: no AUX, no EDID, the fixed table (fallbackDriverModes). At the late detection the first
+// EDID is a change (nothing in use), and the running firmware timing maps exactly onto the EDID's list.
+static void testLateAux()
+{
+	EQ(auxIndexForDdiSelect(5), 3);   // DDI select 5 = TC2 -> kAuxCtl[3] = USBC2 (the G5's port)
+	EQ(auxIndexForDdiSelect(1), 0); EQ(auxIndexForDdiSelect(2), 1); EQ(auxIndexForDdiSelect(4), 2); EQ(auxIndexForDdiSelect(7), 5);
+	EQ(auxIndexForDdiSelect(0), -1); EQ(auxIndexForDdiSelect(3), -1); EQ(auxIndexForDdiSelect(8), -1);
+	EQ(hpdPinForDdiSelect(5), 1u << 25);   // the panel pin 0x02000000 of the B580 log
+	EQ(hpdPinForDdiSelect(1), 1u << 16); EQ(hpdPinForDdiSelect(2), 1u << 17); EQ(hpdPinForDdiSelect(3), 0);
+	static uint8_t e[512];
+	const uint32_t len = makeEdid(e);
+	EQ(verdict(true, true, edidSame(e, len, e, len), edidSame(e, len, e, 0)), kChanged);   // nothing in use before
+	static intelxeedid::Result rf;
+	static intelxeedid::DriverMode fixed[intelxeedid::kMaxDriverModes], mf[intelxeedid::kMaxDriverModes];
+	intelxeedid::Panel pn = {};
+	pn.width = kW; pn.height = kH; pn.htotal = kHT; pn.vtotal = kVT; pn.pclkHz = (uint64_t)kClk165 * 10000;
+	pn.hsyncStart = kW + kHso; pn.hsyncEnd = kW + kHso + kHsw; pn.vsyncStart = kH + kVso; pn.vsyncEnd = kH + kVso + kVsw;
+	pn.scaling = true; pn.rates = true; pn.maxVtotal = 8192;
+	const int nfix = intelxeedid::fallbackDriverModes(pn, fixed, intelxeedid::kMaxDriverModes);
+	EQ(nfix, 25);   // the "fixed table: 25 modes" of the B580 log
+	int cur = -1;
+	for (int i = 0; i < nfix; i++) if (fixed[i].why == intelxeedid::kWhyFirmware && fixed[i].w == kW && fixed[i].h == kH) { cur = i; break; }
+	CHECK(cur >= 0, "the fixed table has the firmware's timing");
+	const int nf = buildModes(e, len, &rf, mf);
+	const uint64_t fw = (uint64_t)kClk165 * 10000;
+	if (cur >= 0) {
+		const MapResult m = mapMode(mf, nf, fixed[cur].w, fixed[cur].h, fixed[cur].vt, modePclkHz(fixed[cur], fw), fw);
+		CHECK(m.exact && mf[m.index].why == intelxeedid::kWhyFirmware, "fixed-table firmware mode -> the EDID list's (%d %d)", m.index, (int)m.exact);
+	}
+	CHECK(find180(mf, nf) >= 0, "the 180 Hz entry after the late EDID");
+}
+
 int main()
 {
+	testLateAux();
 	testStrip();
 	testVerdict();
 	testModes();

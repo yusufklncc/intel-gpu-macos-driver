@@ -87,6 +87,18 @@ inline const char *verdictName(int v)
 	}
 }
 
+// The AUX channel of the DDI that feeds the pipe, from TRANS_DDI_FUNC_CTL's DDI select (bits 30:27, 1 + enum port):
+// an index into IntelXeFB's kAuxCtl (A, B, USBC1-4), -1 for a port BMG has not. Select 5 (TC2) is USBC2, index 3.
+inline int auxIndexForDdiSelect(uint32_t sel)
+{
+	return sel == 1 ? 0 : sel == 2 ? 1 : (sel >= 4 && sel <= 7) ? (int)sel - 2 : -1;
+}
+// The panel's HPD pin for the same select (encoder->hpd_pin, hpd_mtp): DDI A/B -> SDE 16/17, TC1-4 -> SDE 24-27
+inline uint32_t hpdPinForDdiSelect(uint32_t sel)
+{
+	return sel == 1 ? 1u << 16 : sel == 2 ? 1u << 17 : (sel >= 4 && sel <= 7) ? 1u << (24 + sel - 4) : 0;
+}
+
 // Detection retries after a long pulse: intel_ddi_hotplug retries an unchanged detection up to 5 times on a Type-C port
 // (the B580's DP outputs are TC ports in DP mode: SDE pins 27:24), once on a combo port (DDI A/B, pins 17:16).
 inline int retriesFor(uint32_t hpdPin) { return (hpdPin & (0xFu << 24)) ? 5 : (hpdPin ? 1 : 0); }

@@ -398,6 +398,11 @@ int xeSlpcKnobWrite(bool isMax, int mhz);
 // dispboost (xe_core.cpp, xe_slpcboost.h, docs/design/DESIGN-display-boost.md): a short floor lease while frames miss their
 // vblank on the GPU. NMXAccel reports each miss ("intelxeDispBoost" -> xeDispBoostMiss, never blocks).
 extern int gDispBoost, gDispBoostMs, gDispBoostMisses, gDispBoostMhz, gDispBoostIdleMs;
+// dispadapt: the miss trigger's adaptive rules (xe_slpcboost.h XeDispAdapt; docs/design/DESIGN-display-boost.md).
+extern int gDispBoostAdapt, gDispBoostEffPct, gDispBoostEvalMs, gDispBoostSustainMs, gDispBoostDownMs, gDispBoostHoldMs,
+	gDispBoostHoldMaxMs, gDispBoostStep0Mhz, gDispBoostStep1Mhz;
+// disp_boost_misses / disp_boost_adapt written: ends the adaptive lease when switched off.
+void xeDispBoostKnob();
 extern int gFreqKeepManual;   // debug.intelxe.freq_manual (IntelXe.cpp): no display boost while it is set
 void xeDispBoostMiss();
 // NMXAccel: the first frame after a quiet display ("intelxeDispBoostIdle"): a lease of disp_boost_idle_ms at once.

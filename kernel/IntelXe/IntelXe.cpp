@@ -270,6 +270,7 @@ int gDeferAsync = 1;
 SYSCTL_INT(_debug_intelxe, OID_AUTO, unbind_async, CTLFLAG_RW, &gDeferAsync, 0, "VM_BIND: unbinds free their pages after an asynchronous TLB invalidation; 0 = wait in the ioctl");
 SYSCTL_INT(_debug_intelxe, OID_AUTO, hugepages, CTLFLAG_RW, &gHugePages, 0, "new binds: 2 MB / 1 GB leaves and PS64 (0 = 4 KB only; boot-arg -intelxe_nohugepages)");
 SYSCTL_INT(_debug_intelxe, OID_AUTO, range_inval, CTLFLAG_RW, &gRangeInval, 0, "unbinds: ranged per-ASID TLB invalidation; 0 = full");
+SYSCTL_INT(_debug_intelxe, OID_AUTO, tlb_op, CTLFLAG_RW, &gTlbOp, 0, "A/B test only: PPGTT TLB invalidations bit 0 = without FLUSH_CACHE, bit 1 = LITE everywhere, bit 2 = HEAVY everywhere (Linux's, before tlblite); 0 = default: LITE where the frees wait for the VM's jobs, else HEAVY");
 SYSCTL_INT(_debug_intelxe, OID_AUTO, bind_async, CTLFLAG_RW, &gBindAsync, 0, "rb8f: 1 = a VM_BIND with in-fences pending is queued on its bind queue and applied when they signal (xe_pt_update_ops_run via a job); 0 = waited for in the ioctl (default)");
 // rb8cost: bind_tlb_fence 0 (the VM_BIND out-fence without the invalidation of what it unbound, rb8b) is unsafe: on the
 // B580 (13 Nov) its first Geekbench run had 3 GuC context resets and a GT reset, for no speed. A write of 0 is refused
@@ -796,7 +797,7 @@ static int dumpHandler SYSCTL_HANDLER_ARGS {
 	// SYSCTL_INT/UINT oids: oid_arg1 points at the value (the same thing sysctl_handle_int reads)
 	static struct sysctl_oid *const kInts[] = {
 		&sysctl__debug_intelxe_irq, &sysctl__debug_intelxe_unbind_async, &sysctl__debug_intelxe_bind_async, &sysctl__debug_intelxe_hugepages,
-		&sysctl__debug_intelxe_range_inval, &sysctl__debug_intelxe_ctx_policies, &sysctl__debug_intelxe_rc_yield, &sysctl__debug_intelxe_lrc_vram, &sysctl__debug_intelxe_usm,
+		&sysctl__debug_intelxe_range_inval, &sysctl__debug_intelxe_tlb_op, &sysctl__debug_intelxe_ctx_policies, &sysctl__debug_intelxe_rc_yield, &sysctl__debug_intelxe_lrc_vram, &sysctl__debug_intelxe_usm,
 		&sysctl__debug_intelxe_job_timeout_ms, &sysctl__debug_intelxe_video, &sysctl__debug_intelxe_media_slpc, &sysctl__debug_intelxe_vcs_single,
 		&sysctl__debug_intelxe_nonpriv, &sysctl__debug_intelxe_direct_idle_us,
 		&sysctl__debug_intelxe_surfvram, &sysctl__debug_intelxe_surfvram_mb, &sysctl__debug_intelxe_surfvram_wsfull, &sysctl__debug_intelxe_display_irqs,
@@ -1001,6 +1002,7 @@ bool IntelXe::start(IOService *provider) {
 #endif
 	sysctl_register_oid(&sysctl__debug_intelxe_unbind_async);
 	sysctl_register_oid(&sysctl__debug_intelxe_range_inval);
+	sysctl_register_oid(&sysctl__debug_intelxe_tlb_op);   // tlblite
 	sysctl_register_oid(&sysctl__debug_intelxe_tlb_every_batch);
 	sysctl_register_oid(&sysctl__debug_intelxe_bind_async);
 	// rb8cost knobs (DESIGN-rb8-cost.md); WAS defined but never registered, so `sysctl debug.intelxe.exec_tlb_dep` etc.
@@ -1180,6 +1182,7 @@ void IntelXe::stop(IOService *provider) {
 	sysctl_unregister_oid(&sysctl__debug_intelxe_ggtt_inval_wait);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_tlb_inring);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_range_inval);
+	sysctl_unregister_oid(&sysctl__debug_intelxe_tlb_op);   // tlblite
 	sysctl_unregister_oid(&sysctl__debug_intelxe_hugepages);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_ctx_policies);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_rc_yield);

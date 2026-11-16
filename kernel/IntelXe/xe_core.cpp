@@ -686,8 +686,28 @@ static bool vramAllocBo(XeBo *bo, uint64_t size, bool visible, bool contiguous =
 	return true;
 }
 
+static bool vramDeferUntil(VBlock *blocks, bool hi, const XeFence &f);   // after deferAdd
+static uint32_t gVramClearHeld;   // BOs whose VRAM was kept until its clear landed (gResLock)
+// tlblite: a BO's blocks go back to the buddy only once the copy-engine clear of its fresh VRAM (bo->clear, queued at
+// GEM_CREATE on the migrate queue) has landed: until then they become a deferred kDefVram entry that waits for that
+// fence (vramDeferUntil). Linux: the clear is a KERNEL fence on the BO's dma-resv (xe_bo_move -> xe_migrate_clear) and
+// ttm_bo_release keeps a BO whose resv has unsignaled fences for its delayed delete. WAS freed at once: blocks a BO
+// closed before its clear ran could become a page-table slab, an LRC or another BO, written through BAR2 and then
+// zeroed by the late MEM_SET (a zeroed table page is "not present" to the walker). Every path that frees a BO's VRAM
+// comes here (GEM_CLOSE, the deferred free of an unbind, a client's close, a surfvram backing whose clear timed out).
 static void vramFree(XeBo *bo) {
 	uint64_t total = 0;
+	if (bo->blocks && !fenceSignaled(bo->clear)) {
+		const bool deferred = vramDeferUntil(bo->blocks, bo->hi, bo->clear);
+		IOLockLock(gResLock);
+		const uint32_t n = ++gVramClearHeld;
+		IOLockUnlock(gResLock);
+		if (n <= 4)
+			g2hLog("BO of %llu KB freed with its VRAM clear pending: VRAM %s (%u so far)\n", bo->size >> 10,
+				deferred ? "kept until the clear lands" : "kept (leaked)", n);
+		bo->blocks = nullptr;
+		return;
+	}
 	IOLockLock(gResLock);
 	for (VBlock *b = bo->blocks; b; b = b->link) total += vblockSize(b);
 	buddyFree(bo->hi ? &gHi : &gVis, bo->blocks);
@@ -1690,7 +1710,23 @@ uint64_t IntelXe::vramUsableEnd() {
 // the GuC prefers RCS whenever RCS and CCS hold work of different address spaces, and a compute job can wait behind a
 // busy render engine without bound (the job watchdog would then see a job the GuC never started). debug.intelxe.rc_yield.
 int gRcYield = 1;
+// tlblite: xe_guc_opt_in_features_enable (xe_guc.c, after each GuC load): OPT_IN_FEATURE_KLV (0x550E) {KLV buffer GGTT
+// address, its length in dwords} with OPT_IN_FEATURE_EXT_CAT_ERR_TYPE (key 0x4001, no value; GuC submission version
+// 1.7.0 and up), which "adds an extra dword to the XE_GUC_ACTION_NOTIFY_MEMORY_CAT_ERROR G2H containing the type of the
+// CAT error" (abi/guc_klvs_abi.h; 0xdeadbeef where the HW cannot report it). WAS never sent, so every MEMORY_CAT_ERROR
+// came without its type. Linux's two other opt-ins are left out: UNCORRECTABLE_LOCAL_ERROR_NOTIFICATION needs
+// has_uncorrectable_error_reporting, which graphics_xe2 does not set, and DYNAMIC_INHIBIT_CONTEXT_SWITCH changes
+// scheduling. The KLV lives in the misc buffer's free page at 0x7000 (HWSPs end at 0x7000, the golden contexts start at
+// 0x8000). Primary GuC only.
+static constexpr uint32_t kOptInKlvOff = 0x7000;
 void IntelXe::schedPolicyInit() {
+	if (miscMem && xeGucSubmitVersion() >= (1u << 16 | 7u << 8)) {
+		auto *klv = reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(miscMem->getBytesNoCopy()) + kOptInKlvOff);
+		klv[0] = 0x4001u << 16;   // PREP_GUC_KLV_TAG(OPT_IN_FEATURE_EXT_CAT_ERR_TYPE): key 31:16, length 0
+		flushRange(const_cast<uint32_t *>(klv), 4);
+		uint32_t o[4] = {0x550e, miscG + kOptInKlvOff, 0, 1};
+		ctSend(o, 4, 0, true);
+	}
 	if (!gRcYield) return;
 	uint32_t a[4] = {0x509, 0x1001u << 16 | 2, 80, 20};
 	ctSend(a, 4, 0, true);
@@ -2007,13 +2043,46 @@ static void costTlbDone(uint32_t seq) {
 	costAdd(gCostSt.tlbUs, us);
 	costMax(gCostSt.tlbMaxUs, us);
 }
-static uint32_t tlbInvalidateIssue() {
+// tlblite: the invalidation mode. guc_actions_abi.h (enum xe_guc_tlb_inval_mode): HEAVY (0) blocks the pipeline of
+// every engine the invalidation targets until all in-flight transactions are globally observed; LITE (1) invalidates the
+// TLBs at once, and "is to be used only when it can be guaranteed (by SW) that the address translations remain invariant
+// for the in-flight transactions across the TLB invalidation", i.e. to clear stale translations no longer in use. Xe2
+// has no context-selective invalidation (xe_pci.c: has_ctx_tlb_inval is not set for graphics_xe2), so a page-selective
+// (by ASID) or full invalidation targets every engine, and a HEAVY one for one VM's unbind stalls the engines other VMs'
+// contexts run on.
+// Measured on the B580 (16 Nov, docs/design/DESIGN-cat-fault.md "tlblite"): with another process binding and unbinding
+// a 4 MB userptr every 16 ms (user/tests/metal/churnmtl.m) or Safari's WebKit GPU process open, Geekbench 7 OpenCL's
+// compute context got GuC MEMORY_CAT_ERRORs (type 0x1) about 27 us after the other VM's HEAVY page-selective
+// invalidation and crashed in most runs; with LITE, 0 errors in 17 runs (churnmtl and Safari), bindstress 10 min and
+// unbindfence clean.
+// Why LITE is correct here: what an unbind removes (BO pages, userptr pages, VRAM, page-table pages) is freed only once
+// its invalidation has completed AND every job its VM had in flight when the bind was sealed has completed (deferSeal,
+// rb8c; a job's end includes its end-of-job flush), as Linux's TTM frees only once the VM's dma-resv BOOKKEEP fences
+// have signaled. That ordering is the guarantee HEAVY gives, so an invalidation whose frees wait for the VM's jobs may be
+// LITE (tlbLiteOk). HEAVY stays where nothing waits for the jobs: the synchronous unbind (debug.intelxe.unbind_async=0),
+// debug.intelxe.defer_jobs=0, an LR VM (its frees wait for a preemption cycle only when it is busy); GGTT invalidations
+// are not changed. Deviation from Linux, on purpose: xe sends HEAVY for every PPGTT invalidation (xe_guc_tlb_inval.c
+// MAKE_INVAL_OP_FLUSH); here only where the frees are not already ordered after the jobs. FLUSH_CACHE is kept
+// (send_tlb_inval_ppgtt's need_flush). The visible difference: an unbind's out-fence no longer waits until a still
+// running job of the same VM has its in-flight transactions globally observed; its memory is not freed before that job
+// ends either way.
+// debug.intelxe.tlb_op (A/B test only): bit 0 drops FLUSH_CACHE, bit 1 forces LITE everywhere, bit 2 forces HEAVY
+// everywhere (Linux's operation, and this driver's before tlblite); 0 (default) = the policy above.
+int gTlbOp = 0;
+static uint32_t tlbOpBits(bool lite) {
+	const int v = gTlbOp;
+	const bool useLite = (v & 4) ? false : (v & 2) ? true : lite;
+	return ((v & 1) ? 0u : 1u << 31) | (useLite ? 1u << 8 : 0u);
+}
+static bool tlbLiteOk(const XeVm *vm) { return gDeferJobs && gDeferAsync && vm && !vm->lr; }
+// lite: the caller's frees wait for the VM's jobs (tlbLiteOk)
+static uint32_t tlbInvalidateIssue(bool lite = false) {
 	gTlbIssueNs = nowNs();
 	IOLockLock(gTlbLock);
 	const uint32_t seq = ++gTlbSeq;
 	gDev->tlbSeqno = seq;
 	gTlbIssueAt[seq & 63] = gTlbIssueNs;
-	uint32_t a[3] = {0x7000, seq, 0x80000000u};   // XE_GUC_TLB_INVAL_FULL, heavy, flush cache
+	uint32_t a[3] = {0x7000, seq, tlbOpBits(lite)};   // XE_GUC_TLB_INVAL_FULL | mode << 8 | FLUSH_CACHE
 	// A primary GT reset empties its TLBs and counts each invalidation issued meanwhile as done; the media GT is not
 	// reset with it, so its TLBs are still invalidated.
 	if (!gResetting) gDev->guc(a, 3);
@@ -2031,15 +2100,16 @@ int gRangeInval = 1;
 // does for a VM with scratch pages (xe_vm.c: vm->batch_invalidate_tlb for XE_VM_FLAG_SCRATCH_PAGE; xe_sched_job_arm hands it
 // to the ring ops). 0 (default): only the first batch of a queue after the VM's page tables changed (rb7j and before).
 int gTlbEveryBatch = 0;
-static uint32_t tlbInvalidateRange(uint32_t asid, uint64_t start, uint64_t end) {
+static uint32_t tlbInvalidateRange(uint32_t asid, uint64_t start, uint64_t end, bool lite = false) {
 	uint32_t lg = 0;
-	if (!gRangeInval || !xeTlbInvalRange(start, end, &start, &lg)) return tlbInvalidateIssue();   // xe_tlbinval.h
+	if (!gRangeInval || !xeTlbInvalRange(start, end, &start, &lg)) return tlbInvalidateIssue(lite);   // xe_tlbinval.h
 	gTlbIssueNs = nowNs();
 	IOLockLock(gTlbLock);
 	const uint32_t seq = ++gTlbSeq;
 	gDev->tlbSeqno = seq;
 	gTlbIssueAt[seq & 63] = gTlbIssueNs;
-	uint32_t a[7] = {0x7000, seq, 1u | 1u << 31, asid, (uint32_t)start, (uint32_t)(start >> 32), lg - 12};
+	// XE_GUC_TLB_INVAL_PAGE_SELECTIVE | mode << 8 | FLUSH_CACHE
+	uint32_t a[7] = {0x7000, seq, 1u | tlbOpBits(lite), asid, (uint32_t)start, (uint32_t)(start >> 32), lg - 12};
 	if (!gResetting) gDev->guc(a, 7);   // as tlbInvalidateIssue
 	if (gDev->mediaOn()) gDev->guc(a, 7, MEDIA_GT_GSI_OFFSET);
 	IOLockUnlock(gTlbLock);
@@ -2185,7 +2255,8 @@ static void sysListFree(SysList *l) {
 struct DeferJobs { uint32_t refs, n, cap; bool done; XeVm *lrVm; uint32_t lrTo; XeFence f[1]; };
 static size_t deferJobsSize(uint32_t cap) { return sizeof(DeferJobs) + (cap - 1) * sizeof(XeFence); }
 // heldBy: the entry's invalidation had completed while its jobs had not (counted once per entry: gStats.deferJobHeld)
-struct XeDeferred { void *obj; uint32_t seq; uint8_t kind; bool heldBy; const void *owner; DeferJobs *jobs; };
+// noTlb (tlblite): the entry waits for its jobs (fences) alone, no TLB invalidation (VRAM whose clear has not landed)
+struct XeDeferred { void *obj; uint32_t seq; uint8_t kind; bool heldBy; const void *owner; DeferJobs *jobs; bool noTlb; };
 static XeDeferred *gDef;
 static uint32_t gNDef, gCapDef;
 static void vmFreeNow(XeVm *vm);
@@ -2211,8 +2282,52 @@ static bool deferAdd(void *obj, uint8_t kind, uint32_t seq, const void *owner) {
 		gDef = n;
 		gCapDef = nc;
 	}
-	gDef[gNDef++] = {obj, seq, kind, false, owner, nullptr};
+	gDef[gNDef++] = {obj, seq, kind, false, owner, nullptr, false};
 	IOLockUnlock(gResLock);
+	return true;
+}
+
+// tlblite: VRAM blocks back to the buddy once fence f has signaled (a BO freed before the clear of its fresh VRAM landed;
+// see vramFree). Without memory for the record: waited for here (2 s), else the blocks are leaked rather than reused
+// under the clear. False: leaked.
+static void vramBlocksFree(VBlock *bl, bool hi);
+static bool vramDeferUntil(VBlock *blocks, bool hi, const XeFence &f) {
+	auto *l = static_cast<VramList *>(IOMalloc(sizeof(VramList)));
+	auto *dj = static_cast<DeferJobs *>(IOMalloc(deferJobsSize(1)));
+	if (l && dj) {
+		*l = {blocks, hi};
+		*dj = {};
+		dj->refs = 1;
+		dj->n = 1;
+		dj->cap = 1;
+		dj->f[0] = f;
+		bool added = false;
+		IOLockLock(gResLock);
+		if (gNDef < gCapDef) {
+			gDef[gNDef++] = {l, 0, kDefVram, false, nullptr, dj, true};
+			added = true;
+		}
+		IOLockUnlock(gResLock);
+		// no room: deferAdd grows the list; the entry is added unsealed (owner l) so that no reaper frees it before it has
+		// its fence, then sealed here
+		if (!added && deferAdd(l, kDefVram, 0, l)) {
+			IOLockLock(gResLock);
+			for (uint32_t i = gNDef; i-- > 0;)
+				if (gDef[i].obj == l) {
+					gDef[i].jobs = dj;
+					gDef[i].noTlb = true;
+					gDef[i].owner = nullptr;
+					added = true;
+					break;
+				}
+			IOLockUnlock(gResLock);
+		}
+		if (added) return true;
+	}
+	if (l) IOFree(l, sizeof(*l));
+	if (dj) IOFree(dj, deferJobsSize(1));
+	if (waitUntil(nullptr, (int64_t)(nowNs() + 2000000000ull), kWaitKernel, [&] { return fenceSignaled(f); })) return false;
+	vramBlocksFree(blocks, hi);
 	return true;
 }
 
@@ -2404,7 +2519,7 @@ static void deferReap() {
 		uint32_t nDrop = 0;
 		for (uint32_t i = 0; i < gNDef; i++) {
 			XeDeferred &d = gDef[i];
-			const bool tlb = !d.owner && tlbSeqDone(d.seq), jobs = tlb && deferJobsDone(d.jobs);
+			const bool tlb = !d.owner && (d.noTlb || tlbSeqDone(d.seq)), jobs = tlb && deferJobsDone(d.jobs);
 			if (n < 32 && xeDeferReady(!d.owner, tlb, jobs)) {
 				ready[n++] = d;
 				if (d.jobs && !--d.jobs->refs) drop[nDrop++] = d.jobs;
@@ -3046,7 +3161,7 @@ static void vmGet(XeVm *vm) { OSIncrementAtomic(&vm->refs); }
 // hold its translations, so its page tables and pages go once an invalidation issued now has completed.
 static void vmPut(XeVm *vm) {
 	if (OSDecrementAtomic(&vm->refs) != 1) return;
-	if (!deferAdd(vm, kDefVm, tlbInvalidateIssue(), nullptr)) {
+	if (!deferAdd(vm, kDefVm, tlbInvalidateIssue(true), nullptr)) {   // tlblite: no queue of it left, nothing in flight
 		tlbWait(nullptr, gTlbSeq);
 		vmFreeNow(vm);
 	}
@@ -5123,7 +5238,8 @@ static IOLock *gMoveLock;   // the migrate VM's kMoveVa window (boMoveSys)
 static uint32_t migWindowSeal(BindCtx *ctx, XeVm *jobsOf = nullptr) {
 	gDev->deviceWmb();
 	OSIncrementAtomic(reinterpret_cast<volatile SInt32 *>(&gMigVm->ptGen));
-	const uint32_t seq = ctx->unmapped ? tlbInvalidateRange(gMigVm->asid, ctx->lo, ctx->hi) : 0;
+	// tlblite: LITE only when the copies are waited for (jobsOf: every caller passes gMigVm)
+	const uint32_t seq = ctx->unmapped ? tlbInvalidateRange(gMigVm->asid, ctx->lo, ctx->hi, jobsOf && tlbLiteOk(gMigVm)) : 0;
 	deferSeal(ctx, seq ? seq : gTlbSeq, jobsOf);
 	return seq;
 }
@@ -5505,7 +5621,7 @@ static int boRemap(XeVm **vms, uint32_t nv, XeBo *bo) {
 		gDev->deviceWmb();   // rb8c: xe_device_wmb, as xe_migrate_update_pgtables_cpu after its PTE writes
 		OSIncrementAtomic(reinterpret_cast<volatile SInt32 *>(&vm->ptGen));
 		vm->remapNs = nowNs();
-		if (ctx.unmapped) deferSeal(&ctx, tlbInvalidateRange(vm->asid, ctx.lo, ctx.hi), vm);
+		if (ctx.unmapped) deferSeal(&ctx, tlbInvalidateRange(vm->asid, ctx.lo, ctx.hi, tlbLiteOk(vm)), vm);   // tlblite
 	}
 	return err;
 }
@@ -5886,7 +6002,7 @@ static int boPurge(XeClientState *c, XeBo *bo) {
 	for (uint32_t v = 0; v < nv; v++) {
 		OSIncrementAtomic(reinterpret_cast<volatile SInt32 *>(&vms[v]->ptGen));
 		if (ctx[v].unmapped || ctx[v].parked) {
-			const uint32_t seq = tlbInvalidateRange(vms[v]->asid, ctx[v].lo, ctx[v].hi);
+			const uint32_t seq = tlbInvalidateRange(vms[v]->asid, ctx[v].lo, ctx[v].hi, tlbLiteOk(vms[v]));   // tlblite
 			deferSeal(&ctx[v], seq, vms[v]);
 			vms[v]->unbindNs = nowNs();   // rb8b
 			vms[v]->unbinds++;
@@ -7637,7 +7753,7 @@ static int bindApply(XeClientState *c, XeVm *vm, XeBindTl *tl, const drm_xe_vm_b
 	const bool unbound = ctx.unmapped || ctx.parked;
 	uint32_t seq = 0;
 	if (unbound) {
-		seq = tlbInvalidateRange(vm->asid, ctx.lo, ctx.hi);
+		seq = tlbInvalidateRange(vm->asid, ctx.lo, ctx.hi, tlbLiteOk(vm));   // tlblite: its frees wait for the VM's jobs
 		deferSeal(&ctx, seq, vm);   // rb8c: and the VM's jobs of this moment
 		vm->unbindNs = nowNs();   // rb8b: engineDump
 		vm->unbinds++;

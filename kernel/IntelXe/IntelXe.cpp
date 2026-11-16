@@ -744,7 +744,7 @@ static int dispAdaptKnobHandler SYSCTL_HANDLER_ARGS {
 	int v = *k, err = sysctl_handle_int(oidp, &v, 0, req);
 	if (err || !req->newptr) return err;
 	struct R { const int *k; int lo, hi; };
-	static const R r[] = {{&gDispBoostAdapt, 0, 2}, {&gDispBoostEffPct, 1, 100}, {&gDispBoostEvalMs, 50, 1000},
+	static const R r[] = {{&gDispBoostAdapt, 0, 2}, {&gDispBoostEffPct, 1, 100}, {&gDispBoostEvalMs, 100, 5000},
 		{&gDispBoostSustainMs, 10, 5000}, {&gDispBoostDownMs, 50, 10000}, {&gDispBoostHoldMs, 100, 60000},
 		{&gDispBoostHoldMaxMs, 100, 600000}, {&gDispBoostStep0Mhz, 0, 4000}, {&gDispBoostStep1Mhz, 0, 4000}};
 	for (const R &e : r)
@@ -763,9 +763,9 @@ SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_misses, CTLTYPE_INT | CTLFLAG_R
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_adapt, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostAdapt, 0, dispAdaptKnobHandler, "I",
 	"miss trigger rules: 1 = adaptive, stepped floor (default), 2 = adaptive, top step only, 0 = plain lease (disp_boost_ms at disp_boost_mhz)");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_eff_pct, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostEffPct, 0, dispAdaptKnobHandler, "I",
-	"adaptive: misses at the top step in a window >= this % of the pre-boost ones = ineffective, hold-off (1-100, default 50)");
+	"adaptive: misses in an epoch >= this % of the pre-boost ones in the same time = ineffective, hold-off (1-100, default 50)");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_eval_ms, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostEvalMs, 0, dispAdaptKnobHandler, "I",
-	"adaptive: the effectiveness window and the pre-boost window, ms (50-1000, default 150)");
+	"adaptive: the epoch (boosted time per verdict) and the pre-boost window, ms (100-5000, default 1000)");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_sustain_ms, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostSustainMs, 0, dispAdaptKnobHandler, "I",
 	"adaptive: a proven lease at the lowest step lasts this long after the last miss, ms (10-5000, default 500)");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, disp_boost_down_ms, CTLTYPE_INT | CTLFLAG_RW, &gDispBoostDownMs, 0, dispAdaptKnobHandler, "I",

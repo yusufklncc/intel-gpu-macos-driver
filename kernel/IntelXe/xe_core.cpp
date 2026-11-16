@@ -1369,9 +1369,10 @@ int gDispBoostMhz;           // debug.intelxe.disp_boost_mhz: the floor (0 = the
 // floor (step0, step1, the top), effectiveness check with hold-off, sustained lease; 2: the same with the top step only;
 // 0: misses take the plain lease (disp_boost_ms at disp_boost_mhz, renewed by each miss), as before.
 int gDispBoostAdapt = 1;
-int gDispBoostEffPct = 50;      // debug.intelxe.disp_boost_eff_pct: misses at the top step >= this % of the pre-boost
-                                // ones in a window: ineffective (1..100)
-int gDispBoostEvalMs = 150;     // debug.intelxe.disp_boost_eval_ms: the window (50..1000)
+int gDispBoostEffPct = 50;      // debug.intelxe.disp_boost_eff_pct: misses in an epoch >= this % of the pre-boost ones in
+                                // the same time: ineffective (1..100)
+int gDispBoostEvalMs = 1000;    // debug.intelxe.disp_boost_eval_ms: the epoch (boosted time per verdict) and the pre-boost
+                                // window (100..5000)
 int gDispBoostSustainMs = 500;  // debug.intelxe.disp_boost_sustain_ms: a proven lease at the lowest step (10..5000)
 int gDispBoostDownMs = 1000;    // debug.intelxe.disp_boost_down_ms: no miss this long above the lowest step: down (50..10000)
 int gDispBoostHoldMs = 2000;    // debug.intelxe.disp_boost_hold_ms: the first hold-off, doubling per failure (100..60000)
@@ -1421,7 +1422,7 @@ static XeDispAdaptCfg dispAdaptCfg(const XeSlpcBounds &b, uint32_t rpe) {
 	c.pct = (uint32_t)dispClamp(gDispBoostEffPct, 1, 100);
 	c.leaseNs = (uint64_t)dispClamp(gDispBoostMs, 10, 200) * 1000000ull;
 	c.sustainNs = (uint64_t)dispClamp(gDispBoostSustainMs, 10, 5000) * 1000000ull;
-	c.evalNs = (uint64_t)dispClamp(gDispBoostEvalMs, 50, 1000) * 1000000ull;
+	c.evalNs = (uint64_t)dispClamp(gDispBoostEvalMs, 100, 5000) * 1000000ull;
 	c.downNs = (uint64_t)dispClamp(gDispBoostDownMs, 50, 10000) * 1000000ull;
 	c.holdNs = (uint64_t)dispClamp(gDispBoostHoldMs, 100, 60000) * 1000000ull;
 	c.holdMaxNs = (uint64_t)dispClamp(gDispBoostHoldMaxMs, 100, 600000) * 1000000ull;
@@ -1537,7 +1538,8 @@ static int dispAdaptStats(char *out, size_t len, const XeSlpcSnap &x, uint64_t n
 	const uint64_t ms = 1000000ull;
 	return snprintf(out, len, "adapt %d steps %u/%u/%u a_active %d step %u a_floor_mhz %u proven %d base %u thr %u "
 		"a_grants %llu a_renewals %llu a_settle %llu carried %llu stepups %llu stepdowns %llu downfails %llu downshift %u/%u/%u "
-		"effective %llu ineffective %llu inconclusive %llu held %llu hold_left_ms %llu holdfails %u hold_total_ms %llu "
+		"effective %llu partial %llu ineffective %llu inconclusive %llu tops %llu epoch_ms %llu epoch_misses %u "
+		"held %llu hold_left_ms %llu holdfails %u hold_total_ms %llu "
 		"idle_misses %llu a_expiries %llu a_sleepends %llu a_switchoffs %llu quiet_resets %llu "
 		"step0_ms %llu step1_ms %llu step2_ms %llu a_boosted_ms %llu "
 		"eff_pct %d eval_ms %d sustain_ms %d down_ms %d hold_ms %d hold_max_ms %d step0_mhz %d step1_mhz %d\n",
@@ -1546,7 +1548,9 @@ static int dispAdaptStats(char *out, size_t len, const XeSlpcSnap &x, uint64_t n
 		(unsigned long long)a.grants, (unsigned long long)a.renewals, (unsigned long long)a.settling,
 		(unsigned long long)a.carried, (unsigned long long)a.stepUps, (unsigned long long)a.stepDowns,
 		(unsigned long long)a.downFails, on ? a.shift[0] : 0, on ? a.shift[1] : 0, on ? a.shift[2] : 0,
-		(unsigned long long)a.effective, (unsigned long long)a.ineffective, (unsigned long long)a.inconclusive,
+		(unsigned long long)a.effective, (unsigned long long)a.partial, (unsigned long long)a.ineffective,
+		(unsigned long long)a.inconclusive, (unsigned long long)a.tops,
+		(unsigned long long)(on ? xeDispAdaptEpochNs(a, now) / ms : 0), on ? a.epochMisses : 0,
 		(unsigned long long)a.held, (unsigned long long)holdLeft, a.holdFails, (unsigned long long)(a.holdTotalNs / ms),
 		(unsigned long long)a.idleMisses, (unsigned long long)a.expiries, (unsigned long long)a.sleepEnds,
 		(unsigned long long)a.knobEnds, (unsigned long long)a.quietResets,

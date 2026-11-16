@@ -99,41 +99,54 @@ enum XeDispVerdict { kXeDispGranted, kXeDispRenewed, kXeDispStreak, kXeDispRateL
 // dispadapt (16 Nov 2026, docs/design/DESIGN-display-boost.md "Adaptive miss trigger"): the miss trigger with an
 // effectiveness check, a stepped floor and a sustained lease (debug.intelxe.disp_boost_adapt 1 or 2, 1 the default;
 // 0 = misses take the lease above, as before). Its lease (XeDispAdapt) is separate from the one above, which the
-// idle-exit trigger keeps using unchanged; the GuC gets the higher of the two. Rules:
+// idle-exit trigger keeps using unchanged; the GuC gets the higher of the two. Rules (second version, after the B580
+// run of 16 Nov evening: HEVC10 video missed ~4/s singly and the first version never judged it; cab12-web went to RP0
+// on stray pairs at 2400):
 //  - a lease starts as before (the streak; at most kXeDispGrantMax new leases a second, shared with the idle exits) at
-//    the lowest step, steps[0], unless a hold-off runs. base: the misses in the evalNs before it while nothing was
-//    boosted (the pre-boost rate), at least the one that started it;
+//    the lowest step, steps[0], unless a hold-off runs. base: the misses in the evalNs (W, 1 s) before it while nothing
+//    was boosted (a ring of the last kXeDispRing such miss times), at least the one that started it;
 //  - misses in the first kXeDispSettleNs after a step change are frames already running at the old clock: they renew
 //    the lease and are not judged;
-//  - two judged misses less than evalNs apart below the top step: one step up (the misses go on: the floor is too low);
-//  - at the top step, thr = max(2, pct% of base) misses in one evalNs window: the boost does not help (video: misses at
-//    the video's rate whatever the clock). The lease ends and a hold-off starts, holdNs << failures up to holdMaxNs, in
-//    which misses start nothing (they are counted and feed the next base). When base was below kXeDispMinBase (the
-//    first lease of a burst: the pre-boost rate is unknown) the first such verdict is "inconclusive": a hold-off of
-//    2 evalNs that measures the unboosted rate, no failure counted;
-//  - an evalNs window at any step that closes with at most half of that (misses * 200 <= pct * base; with a small base
-//    that is none) proves the lease effective: failures forgotten, the lease from then on lasts sustainNs (not leaseNs)
-//    after the last miss, and at the top step a lease proven on an unknown base (below kXeDispMinBase) is ineffective
-//    only at kXeDispUnknownRate. A lone miss (base 1, no miss under the lease) proves nothing: its lease ends after
-//    leaseNs as before;
-//  - step down after downNs at a step above the lowest without two misses less than evalNs apart (below the top such a
-//    pair steps up; a stray miss alone does not hold the clock up); the lease ends only at the lowest step, leaseNs
-//    (sustainNs once proven) after the last miss or step-down. A step-down (or the end of a proven lease) followed by
-//    misses that step up again (start a new lease) within 2 evalNs failed: that step's wait doubles (shift[step], at
-//    most 8x; one step back for each step-down from it that held; shift[0] is the lowest step's end). A new lease that soon after the last one ended (it ended for want of
-//    misses, and they came back at once) is proven: the old base, the longer wait;
+//  - the epoch: W of boosted time at the current step (from its settle on; a step change starts a new one). A lease that
+//    ends at the lowest step and is started again within W carries its epoch on (sparse misses, as in video, end a
+//    200 ms lease between them), so every stream of misses reaches a verdict after W boosted;
+//  - the verdict when an epoch is full (or as soon as its misses reach thr, when base >= kXeDispStrongBase), at any step,
+//    against thr = max(2, pct% of base):
+//      ineffective, misses >= thr (at least kXeDispMinBase while base is below it): the lease ends, hold-off holdNs << failures up to holdMaxNs (misses in it start
+//        nothing; they feed the next base). With base below kXeDispMinBase (not known: the first misses of a burst) the
+//        first such verdict is "inconclusive": a hold-off of W that measures the unboosted rate (it ends as soon as
+//        kXeDispMeasureMisses misses came: blur misses ~80/s, so ~100 ms; base is then their rate per W), no failure
+//        counted. With base below kXeDispStrongBase the counts are small and noisy: anything short of effective is
+//        ineffective;
+//        Below the top with at least kXeDispTryTopMisses misses: once per lease straight to the top for one epoch first;
+//      effective, misses * 200 <= pct * base: the lease is proven; with base >= kXeDispStrongBase the failures are
+//        forgotten;
+//      partial, in between: proven, and one step up when base >= kXeDispStrongBase (it helps, not enough);
+//    a lone miss (base 1, no other miss under the lease) proves nothing: its lease ends after leaseNs (a stream's lease,
+//    from its second miss on, lasts sustainNs after each miss);
+//  - fast step up: four judged misses within kXeDispPairNs below the top (a floor far too low: >= ~27 misses/s). Stray
+//    misses at a step that is enough (cab12-web at 2400: a pair now and then) do not step up, nor do chance bursts of
+//    sparse misses (video at ~3/s: four within 150 ms about once in 40 s);
+//  - a proven lease lasts sustainNs after its last miss at the lowest step; above it the lease never ends by itself: after
+//    downNs without a pair of misses (kXeDispPairNs) it steps down one step, never before the step's first epoch is full. A step-down undone within kXeDispFailNs (or
+//    a proven lease started again that soon after it ended) failed: that step's wait doubles (shift[step], at most 8x;
+//    one back for each step-down from it that held; shift[0] is the lowest step's end);
 //  - no misses for kXeDispQuietNs: the hold-off and its failures are forgotten (a new workload is probed afresh);
 //  - misses while the idle-exit lease runs (it holds its own floor) are counted and do nothing else.
 static constexpr uint32_t kXeDispMaxSteps = 3;
 static constexpr uint64_t kXeDispSettleNs = 20000000ull;        // 20 ms
+static constexpr uint64_t kXeDispPairNs = 150000000ull;         // 150 ms
+static constexpr uint64_t kXeDispFailNs = 300000000ull;         // 300 ms
 static constexpr uint32_t kXeDispMinBase = 3;
-static constexpr uint32_t kXeDispUnknownRate = 40;              // misses a second: ineffective for a proven lease of unknown base
+static constexpr uint32_t kXeDispStrongBase = 12;
+static constexpr uint32_t kXeDispMeasureMisses = 8;
+static constexpr uint32_t kXeDispTryTopMisses = 8;
 static constexpr uint64_t kXeDispQuietNs = 5000000000ull;       // 5 s
 static constexpr uint32_t kXeDispDownShiftMax = 3;              // the step-down wait at most 8x
 static constexpr uint32_t kXeDispHoldFailsMax = 16;
-static constexpr uint32_t kXeDispRing = 32;                     // unboosted miss times kept (180 Hz x the 150 ms window = 27)
+static constexpr uint32_t kXeDispRing = 64;                     // unboosted miss times kept (base saturates at 64 per W)
 
-// The knobs as the glue reads them, for one miss (the timer's step-downs use the last miss's).
+// The knobs as the glue reads them, for one miss (the timer uses the last miss's).
 struct XeDispAdaptCfg {
 	uint32_t steps[kXeDispMaxSteps];   // floors, ascending, MHz (kXeDispCeiling = the ceiling; clamped where used)
 	uint32_t nSteps;                   // 1..kXeDispMaxSteps
@@ -141,7 +154,7 @@ struct XeDispAdaptCfg {
 	uint32_t pct;                      // effectiveness threshold, % of base (debug.intelxe.disp_boost_eff_pct)
 	uint64_t leaseNs;                  // an unproven lease (debug.intelxe.disp_boost_ms)
 	uint64_t sustainNs;                // a proven lease (debug.intelxe.disp_boost_sustain_ms)
-	uint64_t evalNs;                   // the window (debug.intelxe.disp_boost_eval_ms)
+	uint64_t evalNs;                   // W: the epoch and the pre-boost window (debug.intelxe.disp_boost_eval_ms)
 	uint64_t downNs;                   // quiet time before a step down (debug.intelxe.disp_boost_down_ms)
 	uint64_t holdNs, holdMaxNs;        // hold-off (debug.intelxe.disp_boost_hold_ms, _hold_max_ms)
 };
@@ -153,30 +166,35 @@ struct XeDispAdapt {
 	uint64_t startNs, stepNs;   // the lease's start, the current step's start
 	uint64_t untilNs;           // the end at the lowest step (unless a miss renews it)
 	uint64_t downAtNs;          // the step-down above the lowest step
-	uint64_t winNs;             // the current window's start (stepNs + settle, then every evalNs)
-	uint32_t winMisses;
-	uint64_t lastNs;            // the last judged miss at this step (0: none yet)
+	uint64_t epochAcc;          // boosted time of the epoch in earlier (carried) leases
+	uint64_t epochStart;        // where its time in this lease counts from
+	uint32_t epochMisses;
+	uint64_t lastNs, prevNs, prev2Ns;   // the last three judged misses at this step (0: none)
 	uint32_t base;
-	uint32_t leaseMisses;       // misses under this lease (judged or settling): with base 1, proof needs one
-	bool proven;
+	uint32_t leaseMisses;       // misses under this lease (judged or settling): with base 1, a verdict needs one
+	bool proven, triedTop;
 	uint32_t shift[kXeDispMaxSteps];   // the step-down wait from each step (shift[0]: the end at the lowest), as a shift
 	bool downOpen;              // a step-down whose outcome is not known yet
 	uint32_t downFrom;          // the step it left
 	uint64_t downNs;            // when it happened
-	// between leases
-	uint64_t endNs;             // the last lease's end (0: none to remember)
-	bool endProven;
-	uint32_t endShift[kXeDispMaxSteps], endBase;
+	// between leases (a carry)
+	uint64_t endNs;             // the last lease's end (0: none to carry)
+	bool endProven, endTriedTop;
+	uint32_t endShift[kXeDispMaxSteps], endBase, endEpochMisses;
+	uint64_t endEpochNs;
 	uint64_t holdUntilNs;
 	uint32_t holdFails;
-	bool measured;              // the last verdict was inconclusive: the next one counts
+	bool measured;              // there was an inconclusive verdict: the next one counts (until quiet or a strong effective)
+	bool measuring;             // the hold-off running measures the unboosted rate (it ends at kXeDispStrongBase misses)
+	uint64_t holdStartNs;
 	uint64_t lastMissNs;        // any miss (the quiet reset)
 	uint32_t streak;
 	uint64_t streakNs;
 	uint64_t ring[kXeDispRing];
 	uint32_t ringPos;
 	// counters (debug.intelxe.disp_boost_stats: a_* and the decisions)
-	uint64_t grants, renewals, settling, carried, stepUps, stepDowns, downFails, effective, ineffective, inconclusive;
+	uint64_t grants, renewals, settling, carried, stepUps, stepDowns, downFails;
+	uint64_t effective, partial, ineffective, inconclusive, tops;   // verdicts (one per full epoch)
 	uint64_t held, idleMisses, expiries, sleepEnds, knobEnds, quietResets;
 	uint64_t holdTotalNs;       // hold-off time started (the sum)
 	uint64_t stepTimeNs[kXeDispMaxSteps];   // time at each step, the running one's part not included
@@ -317,34 +335,45 @@ static inline uint32_t xeDispRingCount(const XeDispAdapt &a, uint64_t from, uint
 		if (a.ring[i] && a.ring[i] >= from && a.ring[i] <= to) n++;
 	return n;
 }
-// Misses in one window at the top step that make the boost ineffective: pct% of base, at least 2. A proven lease whose
-// base was not known (below kXeDispMinBase: it began on the first misses of a burst) is held to kXeDispUnknownRate
-// instead, so that a few stray misses at the top step do not undo what the windows proved.
+// Misses in a full epoch that make the boost ineffective: pct% of base, at least 2; at least kXeDispMinBase while base is
+// not known (below it), so that a stray pair in a lease begun on the first miss of a burst does not end it.
 static inline uint32_t xeDispAdaptThr(const XeDispAdapt &a) {
-	uint32_t t = (a.cfg.pct * a.base + 99) / 100;
-	if (a.proven && a.base < kXeDispMinBase) {
-		const uint32_t u = (uint32_t)((uint64_t)kXeDispUnknownRate * a.cfg.evalNs / 1000000000ull);
-		if (u > t) t = u;
-	}
-	return t < 2 ? 2 : t;
+	const uint32_t t = (a.cfg.pct * a.base + 99) / 100, lo = a.base < kXeDispMinBase ? kXeDispMinBase : 2;
+	return t < lo ? lo : t;
 }
-// A window with this many misses proves the lease: none, or at most half of pct% of base.
-static inline bool xeDispAdaptGood(const XeDispAdapt &a, uint32_t m) {
-	return !m || (uint64_t)m * 200 <= (uint64_t)a.cfg.pct * a.base;
-}
-// The lease's length at the lowest step: leaseNs, or sustainNs (times the step-down back-off) once proven.
+// The lease's length at the lowest step: leaseNs for a lone miss, sustainNs once a second miss came (a stream: its
+// misses must fall under the lease to be judged), sustainNs times the back-off once proven.
 static inline uint64_t xeDispAdaptLen(const XeDispAdapt &a) {
-	return a.proven ? a.cfg.sustainNs << a.shift[0] : a.cfg.leaseNs;
+	return a.proven ? a.cfg.sustainNs << a.shift[0] : a.leaseMisses ? a.cfg.sustainNs : a.cfg.leaseNs;
 }
-static inline uint64_t xeDispAdaptFailNs(const XeDispAdapt &a) { return 2 * a.cfg.evalNs; }
+// Where the running lease's time stops counting by now: its end at the lowest step, else now.
+static inline uint64_t xeDispAdaptUpTo(const XeDispAdapt &a, uint64_t now) {
+	if (a.step == 0 && a.untilNs < now) return a.untilNs;
+	if (a.step > 0 && a.downAtNs < now) return a.downAtNs;
+	return now;
+}
+// The epoch's boosted time so far.
+static inline uint64_t xeDispAdaptEpochNs(const XeDispAdapt &a, uint64_t now) {
+	if (!a.mhz) return a.epochAcc;
+	const uint64_t end = xeDispAdaptUpTo(a, now);
+	return a.epochAcc + (end > a.epochStart ? end - a.epochStart : 0);
+}
+// When the epoch will be full (0: no lease).
+static inline uint64_t xeDispAdaptEpochEnd(const XeDispAdapt &a) {
+	if (!a.mhz) return 0;
+	return a.epochStart + (a.epochAcc < a.cfg.evalNs ? a.cfg.evalNs - a.epochAcc : 0);
+}
+static inline void xeDispAdaptEpochReset(XeDispAdapt &a, uint64_t from) {
+	a.epochAcc = 0;
+	a.epochStart = from;
+	a.epochMisses = 0;
+}
 
 // Time at step i so far, the running lease's part included.
 static inline uint64_t xeDispAdaptStepNs(const XeDispAdapt &a, uint32_t i, uint64_t now) {
 	uint64_t t = i < kXeDispMaxSteps ? a.stepTimeNs[i] : 0;
 	if (a.mhz && i == a.step) {
-		uint64_t end = now;
-		if (a.step == 0 && a.untilNs < end) end = a.untilNs;
-		if (a.step > 0 && a.downAtNs < end) end = a.downAtNs;
+		const uint64_t end = xeDispAdaptUpTo(a, now);
 		if (end > a.stepNs) t += end - a.stepNs;
 	}
 	return t;
@@ -355,12 +384,15 @@ static inline uint64_t xeDispAdaptBoostedNs(const XeDispAdapt &a, uint64_t now) 
 	return t;
 }
 
-// The lease ends at end (its step's time counted to then); what a new lease soon after needs is kept.
+// The lease ends at end (its step's time counted to then); what a lease started again soon after needs is kept.
 static inline bool xeDispAdaptStop(XeDispAdapt &a, uint64_t end) {
 	if (!a.mhz) return false;
 	if (end > a.stepNs && a.step < kXeDispMaxSteps) a.stepTimeNs[a.step] += end - a.stepNs;
+	a.endEpochNs = a.epochAcc + (end > a.epochStart ? end - a.epochStart : 0);
+	a.endEpochMisses = a.epochMisses;
 	a.endNs = end ? end : 1;
 	a.endProven = a.proven;
+	a.endTriedTop = a.triedTop;
 	for (uint32_t i = 0; i < kXeDispMaxSteps; i++) a.endShift[i] = a.shift[i];
 	a.endBase = a.base;
 	a.mhz = 0;
@@ -368,63 +400,130 @@ static inline bool xeDispAdaptStop(XeDispAdapt &a, uint64_t end) {
 	a.untilNs = a.downAtNs = 0;
 	a.downOpen = false;
 	a.streak = 0;
+	xeDispAdaptEpochReset(a, 0);
 	return true;
 }
 
-// Moves to step at time at: a new settle time and window; the step-down (above the lowest) or the end (at it) from then.
+// Moves to step at time at: a new settle time and epoch; the step-down (above the lowest) or the end (at it) from then.
 static inline void xeDispAdaptSetStep(XeDispAdapt &a, uint32_t step, uint64_t at) {
 	if (step >= a.cfg.nSteps) step = a.cfg.nSteps ? a.cfg.nSteps - 1 : 0;
 	if (at > a.stepNs && a.step < kXeDispMaxSteps) a.stepTimeNs[a.step] += at - a.stepNs;
 	a.step = step;
 	a.mhz = a.cfg.steps[step] ? a.cfg.steps[step] : kXeDispCeiling;
 	a.stepNs = at;
-	a.winNs = at + kXeDispSettleNs;
-	a.winMisses = 0;
-	a.lastNs = 0;
-	a.downAtNs = at + (a.cfg.downNs << a.shift[step]);
+	a.lastNs = a.prevNs = a.prev2Ns = 0;
+	uint64_t wait = a.cfg.downNs << a.shift[step];
+	if (wait < kXeDispSettleNs + a.cfg.evalNs) wait = kXeDispSettleNs + a.cfg.evalNs;   // not before its first verdict
+	a.downAtNs = at + wait;
 	a.untilNs = at + xeDispAdaptLen(a);
+	xeDispAdaptEpochReset(a, at + kXeDispSettleNs);
+}
+// One step (or more) up at at: a step-down just before that is undone failed.
+static inline void xeDispAdaptUp(XeDispAdapt &a, uint32_t step, uint64_t at) {
+	if (a.downOpen) {
+		uint32_t &sh = a.shift[a.downFrom < kXeDispMaxSteps ? a.downFrom : 0];
+		if (step >= a.downFrom && at - a.downNs < kXeDispFailNs) {   // straight back up: wait longer next time
+			if (sh < kXeDispDownShiftMax) sh++;
+			a.downFails++;
+		} else if (sh) {
+			sh--;
+		}
+		a.downOpen = false;
+	}
+	xeDispAdaptSetStep(a, step, at);
+	a.stepUps++;
 }
 
-// Closes the windows that ended by now: one with few misses proves the lease (a later one closed with none at all).
-static inline void xeDispAdaptRoll(XeDispAdapt &a, uint64_t now) {
-	const uint64_t E = a.cfg.evalNs ? a.cfg.evalNs : 1;
-	if (!a.mhz || now < a.winNs || now - a.winNs < E) return;
-	const uint64_t k = (now - a.winNs) / E;
-	if ((xeDispAdaptGood(a, a.winMisses) || k > 1) && (a.base > 1 || a.leaseMisses || a.proven)) {
+enum XeDispJudge { kXeDispJudgeNone, kXeDispJudgeKept, kXeDispJudgeStepped, kXeDispJudgeEnded };
+// The verdict on a full epoch, at now (rules above XeDispAdaptCfg); early: before it is full, when its misses already
+// reach thr against a well-known base (they only grow).
+static inline XeDispJudge xeDispAdaptJudge(XeDispAdapt &a, uint64_t now, bool early = false) {
+	if (!a.mhz) return kXeDispJudgeNone;
+	const uint32_t m = a.epochMisses;
+	if (xeDispAdaptEpochNs(a, now) < a.cfg.evalNs && !(early && a.base >= kXeDispStrongBase && m >= xeDispAdaptThr(a)))
+		return kXeDispJudgeNone;
+	const bool top = a.step + 1 >= a.cfg.nSteps;
+	const bool strong = (uint64_t)m * 200 <= (uint64_t)a.cfg.pct * a.base;
+	const bool evidence = a.base > 1 || a.leaseMisses;
+	// ineffective: thr reached; with a small base (few misses to count) anything short of a clear drop
+	if (m >= xeDispAdaptThr(a) || (evidence && !strong && a.base < kXeDispStrongBase)) {
+		if (!top && !a.triedTop && m >= kXeDispTryTopMisses) {   // much missed below the top: try the top once first
+			a.triedTop = true;
+			a.tops++;
+			xeDispAdaptUp(a, a.cfg.nSteps - 1, now);
+			return kXeDispJudgeStepped;
+		}
+		uint64_t hold;
+		if (a.base < kXeDispMinBase && !a.measured) {   // the pre-boost rate unknown: measure it
+			a.inconclusive++;
+			a.measured = true;
+			a.measuring = true;
+			hold = a.cfg.evalNs;
+		} else {
+			a.ineffective++;   // measured stays: one inconclusive verdict per burst (until quiet or a strong effective one)
+			a.measuring = false;
+			const uint32_t f = a.holdFails < kXeDispHoldFailsMax ? a.holdFails : kXeDispHoldFailsMax;
+			hold = a.cfg.holdNs << f;
+			if (hold > a.cfg.holdMaxNs || hold < a.cfg.holdNs) hold = a.cfg.holdMaxNs;
+			if (a.holdFails < kXeDispHoldFailsMax) a.holdFails++;
+		}
+		a.holdUntilNs = now + hold;
+		a.holdStartNs = now;
+		a.holdTotalNs += hold;
+		xeDispAdaptStop(a, now);
+		a.endNs = 0;   // a verdict is not carried
+		return kXeDispJudgeEnded;
+	}
+	if (evidence) {
 		if (!a.proven) {
 			a.proven = true;
-			a.effective++;
 			if (!a.step) {   // the lease at the lowest step now lasts sustainNs after its last event
 				const uint64_t from = a.lastNs > a.stepNs ? a.lastNs : a.stepNs;
 				if (from + xeDispAdaptLen(a) > a.untilNs) a.untilNs = from + xeDispAdaptLen(a);
 			}
 		}
-		a.holdFails = 0;
-		a.measured = false;
+		if (strong) {
+			a.effective++;
+			if (a.base >= kXeDispStrongBase) {
+				a.holdFails = 0;
+				a.measured = false;
+			}
+		} else {
+			a.partial++;
+			if (!top && a.base >= kXeDispStrongBase) {   // it helps, not enough: one step up
+				xeDispAdaptUp(a, a.step + 1, now);
+				return kXeDispJudgeStepped;
+			}
+		}
 	}
-	a.winNs += k * E;
-	a.winMisses = 0;
+	xeDispAdaptEpochReset(a, now);
+	return kXeDispJudgeKept;
 }
 
-// The timer's part: step-downs that are due, the end at the lowest step. True when the floor changed.
+// The timer's part, in time order: full epochs, step-downs that are due, the end at the lowest step. True when the
+// floor changed.
 static inline bool xeDispAdaptTick(XeDispAdapt &a, uint64_t now) {
-	if (!a.mhz) return false;
 	bool changed = false;
-	while (a.mhz && a.step > 0 && now >= a.downAtNs) {
-		const uint64_t at = a.downAtNs;
-		xeDispAdaptRoll(a, at);
-		if (a.downOpen && a.shift[a.downFrom]) a.shift[a.downFrom]--;   // the step-down before this one held
-		a.downOpen = true;
-		a.downFrom = a.step;
-		a.downNs = at;
-		xeDispAdaptSetStep(a, a.step - 1, at);
-		a.stepDowns++;
-		changed = true;
-	}
-	if (a.mhz) xeDispAdaptRoll(a, now < a.untilNs || a.step ? now : a.untilNs);
-	if (a.mhz && a.step == 0 && now >= a.untilNs) {
-		xeDispAdaptStop(a, a.untilNs);
-		a.expiries++;
+	for (int i = 0; i < 64 && a.mhz; i++) {
+		const uint64_t ep = xeDispAdaptEpochEnd(a), lim = a.step ? a.downAtNs : a.untilNs;
+		if (ep <= now && ep <= lim) {   // the epoch filled before the lease stepped down or ended
+			const XeDispJudge j = xeDispAdaptJudge(a, ep);
+			if (j == kXeDispJudgeStepped || j == kXeDispJudgeEnded) changed = true;
+			continue;
+		}
+		if (lim > now) break;
+		if (a.step) {
+			const uint64_t at = a.downAtNs;
+			if (a.downOpen && a.shift[a.downFrom]) a.shift[a.downFrom]--;   // the step-down before this one held
+			a.downOpen = true;
+			a.downFrom = a.step;
+			a.downNs = at;
+			xeDispAdaptSetStep(a, a.step - 1, at);
+			a.stepDowns++;
+		} else {
+			xeDispAdaptStop(a, a.untilNs);
+			a.expiries++;
+		}
 		changed = true;
 	}
 	return changed;
@@ -527,7 +626,7 @@ static inline bool xeDispAdaptOff(XeDispLease &d, uint64_t now) {
 	a.endNs = 0;
 	a.holdUntilNs = 0;
 	a.holdFails = 0;
-	a.measured = false;
+	a.measured = a.measuring = false;
 	a.streak = 0;
 	return ran;
 }
@@ -549,12 +648,12 @@ static inline XeDispVerdict xeDispAdaptMiss(XeDispLease &d, uint64_t now, const 
 	if (a.cfg.nSteps > kXeDispMaxSteps) a.cfg.nSteps = kXeDispMaxSteps;
 	if (!a.cfg.misses) a.cfg.misses = 1;
 	if (!a.cfg.evalNs) a.cfg.evalNs = 1;
-	const uint64_t E = a.cfg.evalNs;
+	const uint64_t W = a.cfg.evalNs;
 	if (a.lastMissNs && now >= a.lastMissNs && now - a.lastMissNs >= kXeDispQuietNs) {   // quiet: forget the history
 		if (a.holdFails || a.holdUntilNs > now || a.measured) a.quietResets++;
 		a.holdFails = 0;
 		a.holdUntilNs = 0;
-		a.measured = false;
+		a.measured = a.measuring = false;
 		a.endNs = 0;
 	}
 	a.lastMissNs = now;
@@ -563,8 +662,16 @@ static inline XeDispVerdict xeDispAdaptMiss(XeDispLease &d, uint64_t now, const 
 		a.idleMisses++;
 		return kXeDispIdleLease;
 	}
+	if (a.mhz && a.step >= a.cfg.nSteps) xeDispAdaptSetStep(a, a.cfg.nSteps - 1, now);   // fewer steps since (a knob)
+	if (a.mhz && xeDispAdaptJudge(a, now) == kXeDispJudgeEnded) {   // a full epoch: its verdict before this miss
+		xeDispRingAdd(a, now);
+		a.held++;
+		return kXeDispIneffective;
+	}
 	if (!a.mhz) {
 		xeDispRingAdd(a, now);
+		if (now < a.holdUntilNs && a.measuring && xeDispRingCount(a, a.holdStartNs, now) >= kXeDispMeasureMisses)
+			a.holdUntilNs = now;   // a measuring hold-off with enough misses: the rate is known, no need to wait
 		if (now < a.holdUntilNs) {
 			a.held++;
 			return kXeDispHeldOff;
@@ -585,83 +692,70 @@ static inline XeDispVerdict xeDispAdaptMiss(XeDispLease &d, uint64_t now, const 
 			return kXeDispRateLimited;
 		}
 		d.windowGrants++;
-		const bool soon = a.endNs && now >= a.endNs && now - a.endNs < xeDispAdaptFailNs(a);
-		if (soon) {   // the lease ended (no misses under it) and the misses came back at once: it worked, it ended too early
+		const bool soon = a.endNs && now >= a.endNs && now - a.endNs < W;
+		if (soon) {   // the misses came back: the same stream, its epoch goes on
 			a.base = a.endBase;
-			a.proven = true;
+			a.proven = a.endProven;
+			a.triedTop = a.endTriedTop;
 			for (uint32_t i = 0; i < kXeDispMaxSteps; i++) a.shift[i] = a.endShift[i];
-			if (a.shift[0] < kXeDispDownShiftMax) a.shift[0]++;
+			if (a.endProven && now - a.endNs < kXeDispFailNs) {   // a proven lease ended too early
+				if (a.shift[0] < kXeDispDownShiftMax) a.shift[0]++;
+				a.downFails++;
+			}
 			a.carried++;
-			a.downFails++;
+		} else if (a.measuring && now > a.holdStartNs) {   // after a measuring hold-off: its rate, per W
+			const uint64_t n = xeDispRingCount(a, a.holdStartNs, now), span = now - a.holdStartNs;
+			uint64_t r = span < W ? n * W / span : n;
+			if (r < n) r = n;
+			a.base = r > 0xffffu ? 0xffffu : r ? (uint32_t)r : 1;
+			a.proven = false;
+			a.triedTop = false;
+			for (uint32_t i = 0; i < kXeDispMaxSteps; i++) a.shift[i] = 0;
 		} else {
-			const uint32_t pre = xeDispRingCount(a, now > E ? now - E : 0, now);
+			const uint32_t pre = xeDispRingCount(a, now > W ? now - W : 0, now);
 			a.base = pre ? pre : 1;
 			a.proven = false;
+			a.triedTop = false;
 			const bool recent = a.endNs && now >= a.endNs && now - a.endNs < kXeDispQuietNs;
 			for (uint32_t i = 0; i < kXeDispMaxSteps; i++) a.shift[i] = recent && a.endShift[i] ? a.endShift[i] - 1 : 0;
 		}
+		a.measuring = false;
+		const uint64_t carryNs = soon ? a.endEpochNs : 0;
+		const uint32_t carryMisses = soon ? a.endEpochMisses : 0;
 		a.endNs = 0;
 		a.downOpen = false;
 		a.streak = 0;
-		a.leaseMisses = 0;
+		a.leaseMisses = soon ? 1 : 0;   // a stream, not a lone miss
 		a.startNs = a.stepNs = now;
 		a.step = 0;
 		xeDispAdaptSetStep(a, 0, now);
+		a.epochAcc = carryNs;
+		a.epochMisses = carryMisses;
 		a.grants++;
 		return kXeDispGranted;
 	}
 	// a lease runs
-	if (a.step >= a.cfg.nSteps) xeDispAdaptSetStep(a, a.cfg.nSteps - 1, now);   // fewer steps since (a knob)
 	a.mhz = a.cfg.steps[a.step] ? a.cfg.steps[a.step] : kXeDispCeiling;
-	const uint64_t len = xeDispAdaptLen(a);
 	a.leaseMisses++;
 	if (now < a.stepNs + kXeDispSettleNs) {   // a frame already running at the old clock: not judged
 		a.settling++;
-		if (now + len > a.untilNs) a.untilNs = now + len;
+		if (now + xeDispAdaptLen(a) > a.untilNs) a.untilNs = now + xeDispAdaptLen(a);
 		return kXeDispRenewed;
 	}
-	xeDispAdaptRoll(a, now);
-	a.winMisses++;
-	if (a.step + 1 >= a.cfg.nSteps) {   // the top step
-		if (a.winMisses >= xeDispAdaptThr(a)) {
-			uint64_t hold;
-			if (!a.proven && a.base < kXeDispMinBase && !a.measured) {   // the pre-boost rate unknown: measure it
-				a.inconclusive++;
-				a.measured = true;
-				hold = 2 * E;
-			} else {
-				a.ineffective++;
-				a.measured = false;
-				const uint32_t f = a.holdFails < kXeDispHoldFailsMax ? a.holdFails : kXeDispHoldFailsMax;
-				hold = a.cfg.holdNs << f;
-				if (hold > a.cfg.holdMaxNs || hold < a.cfg.holdNs) hold = a.cfg.holdMaxNs;
-				if (a.holdFails < kXeDispHoldFailsMax) a.holdFails++;
-			}
-			a.holdUntilNs = now + hold;
-			a.holdTotalNs += hold;
-			xeDispAdaptStop(a, now);
-			a.endNs = 0;   // no carrying over a verdict
-			return kXeDispIneffective;
-		}
-	} else if (a.lastNs && now - a.lastNs < E) {   // misses go on below the top: one step up
-		if (a.downOpen) {
-			uint32_t &sh = a.shift[a.downFrom < kXeDispMaxSteps ? a.downFrom : 0];
-			if (a.downFrom == a.step + 1 && now - a.downNs < xeDispAdaptFailNs(a)) {   // straight back up: wait longer next time
-				if (sh < kXeDispDownShiftMax) sh++;
-				a.downFails++;
-			} else if (sh) {
-				sh--;
-			}
-			a.downOpen = false;
-		}
-		xeDispAdaptSetStep(a, a.step + 1, now);
-		a.stepUps++;
+	a.epochMisses++;
+	if (a.step + 1 < a.cfg.nSteps && a.prev2Ns && now - a.prev2Ns < kXeDispPairNs) {   // four in 150 ms: far too low
+		xeDispAdaptUp(a, a.step + 1, now);
 		a.renewals++;
 		return kXeDispStepUp;
 	}
-	if (a.step && a.lastNs && now - a.lastNs < E) a.downAtNs = now + (a.cfg.downNs << a.shift[a.step]);   // a pair at the top
+	const XeDispJudge j = xeDispAdaptJudge(a, now, true);   // early: misses already at thr against a known base
+	if (j == kXeDispJudgeEnded) return kXeDispIneffective;
+	if (j == kXeDispJudgeStepped) return kXeDispStepUp;
+	if (a.step && a.lastNs && now - a.lastNs < kXeDispPairNs) a.downAtNs = now + (a.cfg.downNs << a.shift[a.step]);   // a pair
+	a.prev2Ns = a.prevNs;
+	a.prevNs = a.lastNs;
 	a.lastNs = now;
-	if (now + len > a.untilNs) a.untilNs = now + len;
+	if (now + xeDispAdaptLen(a) > a.untilNs) a.untilNs = now + xeDispAdaptLen(a);
 	a.renewals++;
 	return kXeDispRenewed;
 }
@@ -681,8 +775,10 @@ static inline uint64_t xeBoostNextNs(const XeSlpcBoost &s, const XeSlpcBounds &b
 	uint64_t next = s.askedMhz ? s.untilNs : 0;
 	if (s.disp.mhz && (!next || s.disp.untilNs < next)) next = s.disp.untilNs;
 	const XeDispAdapt &a = s.disp.a;
-	if (a.mhz) {   // the step-down above the lowest step, the end at it
-		const uint64_t t = a.step ? a.downAtNs : a.untilNs;
+	if (a.mhz) {   // the step-down above the lowest step or the end at it, and the epoch's verdict
+		uint64_t t = a.step ? a.downAtNs : a.untilNs;
+		const uint64_t ep = xeDispAdaptEpochEnd(a);
+		if (ep && ep < t) t = ep;
 		if (!next || t < next) next = t;
 	}
 	return next;

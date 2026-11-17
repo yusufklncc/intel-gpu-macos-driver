@@ -22,7 +22,7 @@ ancak bizim tarafımızda test edilmedi.
 | | Arc B580'de (macOS 26.7.1) |
 |---|---|
 | Masaüstü | GPU'da çiziliyor; 180 Hz monitörde pencere sürüklerken 165 fps, VRR, isteğe bağlı HiDPI modları |
-| Geekbench 7 | Metal **95,7k** · OpenCL **85,5k** (0.1.4; aynı kartın Windows'taki Vulkan / OpenCL skorlarının %86 / %79'u) |
+| Geekbench 7 | Metal **96,8k–99,5k** · OpenCL **87,1k–91,6k** (0.1.7, 16 Kasım; aynı kartın Windows'taki Vulkan / OpenCL skorlarının %87–90 / %80–84'ü) |
 | Video | H.264 / HEVC / AV1 / VP9 çözme bit bit doğru ve 4K'ya kadar Windows'tan hızlı; H.264 / HEVC / AV1 kodlama |
 | Vulkan uyumluluk testi | 3,15 milyon vaka, hiç takılmadan: 1,77 milyonu geçti, 84'ü başarısız |
 
@@ -37,7 +37,7 @@ ancak bizim tarafımızda test edilmedi.
 
 | | Desteklenen | Not |
 |---|---|---|
-| Ekran kartı | Intel Arc **B580** (8086:E20B); 0.1.4'ten beri Arc **B570** (8086:E20C); bir sonraki sürümden itibaren Arc **Pro B60** (8086:E211) ve **Pro B50** (8086:E212) | B570, Pro B60 ve Pro B50 test edilmedi, raporlarınızı bekliyoruz. Arc **Pro B70** (8086:E223, BMG-G31) yalnızca test boot-arg'ı `-intelxe_allow_g31` ile başlıyor. Diğer Intel kartları için [Projenin durumu](#projenin-durumu) bölümüne bakın; bir kart gerçekten çalışmadan onun için hiçbir şey iddia etmiyoruz. |
+| Ekran kartı | Intel Arc **B580** (8086:E20B); 0.1.4'ten beri Arc **B570** (8086:E20C); 0.1.5'ten beri Arc **Pro B60** (8086:E211) ve **Pro B50** (8086:E212) | B570, Pro B60 ve Pro B50 test edilmedi, raporlarınızı bekliyoruz. Arc **Pro B70** (8086:E223, BMG-G31) yalnızca test boot-arg'ı `-intelxe_allow_g31` ile başlıyor. Diğer Intel kartları için [Projenin durumu](#projenin-durumu) bölümüne bakın; bir kart gerçekten çalışmadan onun için hiçbir şey iddia etmiyoruz. |
 | macOS | **26 Tahoe** (26.7.1'de test edildi; bir test eden 0.1.4'ü 26.7.3'te kullanıyor, issue #3); 15 Sequoia (aynı kaynaktan derlendi, Tahoe'ya geçtikten sonra yeniden denenmedi) | Yalnızca x86_64 |
 | Bilgisayar | OpenCore ile çalışan bir PC (test edilen: Z790, i7-14700K) | Above 4G Decoding ve Resizable BAR açık olmalı |
 | Monitör | Karta DisplayPort ile bağlı tek monitör | İkinci monitör henüz desteklenmiyor |
@@ -143,14 +143,15 @@ Her şeyi kendiniz derlemek isterseniz: [Kaynaktan derleme](#kaynaktan-derleme).
   ilk giriş onları bir kez derliyor.
 - Yeniden başlattıktan sonra giriş ekranında, "Your password is required to log in" yazısının arkasında açık gri bir
   şerit görünüyor.
-- GuC'nin düşük gecikme ipucu (bir uygulamanın işi sürerken GPU saatini yüksek tutar) 0.1.4'ten beri varsayılan olarak
-  kapalı: açıkken, uzun bir boşta kalmanın ardından gelen ilk ağır iş 6 testin 3'ünde bir GPU hatasıyla
-  (`MEMORY_CAT_ERROR`, nedeni henüz bilinmiyor) bitti. Kapalı olması biraz hıza mal oluyor: açıkken daha önceki bir test
-  derlemesi Metal 97,7k ve OpenCL 90,1k–92,5k aldı; Geekbench'in Background Blur ve Super Resolution testleri GPU
-  saatine duyarlı. Açmak için: uygulamanın *Güç ve uygulama* sayfasında *Uygulamalar için hızlı GPU yanıtı* ya da
-  `/Library/GPUBundles/NVMTLDriver.low-latency` dosyası.
-- Doğrudan gönderim (işler daha hızlı başlıyor; aşağıdaki 97,2k / 92,9k) uzun süre gözetimsiz çalışana kadar isteğe
-  bağlı: `sudo sysctl debug.intelxe.direct=1`, bir sonraki yeniden başlatmaya kadar geçerli.
+- Geekbench'in Background Blur ve Super Resolution testleri, diğer GPU testlerinden daha fazla Windows'un gerisinde.
+  Bu testleri GPU değil gecikme sınırlıyor (Background Blur sırasında GPU zamanın yaklaşık %11-12'sinde meşgul; kalan
+  zamanın çoğu Geekbench'in kendi beklemeleri); sürücü tarafında hızlı bir çözüm henüz bilinmiyor. 0.1.4'ten beri
+  varsayılan olarak kapalı olan GuC düşük gecikme ipucu artık bir kazanç sağlamıyor (17 Kasım: OpenCL kapalıyken
+  85,6k / 86,9k, açıkken 86,3k / 86,5k); isteğe bağlı kalıyor (uygulamanın *Güç ve uygulama* sayfasında *Uygulamalar
+  için hızlı GPU yanıtı* ya da `/Library/GPUBundles/NVMTLDriver.low-latency` dosyası).
+- İsteğe bağlı HiDPI modları açıkken, yeniden başlattıktan sonraki ilk ~10 saniyede ekranın sol üst çeyreğinde yarım
+  boyutlu bir duvar kağıdı görünüyor: macOS, varsayılan 1280x720 2x boyutunda başlıyor ve seçilen boyutu ancak oturum
+  açıldıktan sonra uyguluyor.
 - Metal'i ilk kez bir VideoToolbox kodlamasıyla açan komut satırı araçları (ffmpeg gibi) ilk oturumda kodlayıcılarımızı
   göremiyor. Metal'i önce açan uygulamalarda (OBS, QuickTime, HandBrake) bu sorun yok.
 
@@ -160,7 +161,7 @@ Aynı makinede aynı kart; Intel'in Windows sürücüsü ve bu sürücü ([büt�
 
 | | Windows | macOS (bu sürücü) |
 |---|---|---|
-| Geekbench 7 GPU | Vulkan 111 056 · OpenCL 108 544 | Metal 95,7k · OpenCL 85,5k (isteğe bağlı doğrudan gönderimle 97,2k / 92,9k) |
+| Geekbench 7 GPU | Vulkan 111 056 · OpenCL 108 544 | Metal 96,8k–99,5k · OpenCL 87,1k–91,6k (0.1.7) |
 | 4K'ya kadar video çözme | referans | bit bit doğru ve daha hızlı |
 | Intel QSV'ye göre kodlama kalitesi (BD-rate) | referans | HEVC ve AV1'de daha iyi; H.264'te fark %1,5'in altında |
 | Minecraft Java 1.21.1, Sodium + Iris + BSL (HIGH), pencereli, aynı nokta | 214–218 fps (Intel'in OpenGL'i) | 197–205 fps (Zink) |
@@ -263,8 +264,9 @@ sürüm numarasını taşıyor. Kext'ler ve Metal sürücüsü ise kendilerini e
 **Bu Intel'in ya da Apple'ın resmi sürücüsü mü?** Hayır. Bağımsız bir proje; Intel, Apple ya da NullMoth Systems ile
 bağlantısı yok.
 
-**Arc A serisi kartım, başka bir B serisi kart ya da işlemcinin kendi grafiği çalışır mı?** Arc B570 dışında henüz değil
-(B570 0.1.4'ten beri destekleniyor, bizim tarafımızda test edilmedi). Yalnızca B580 ve B570 destekleniyor;
+**Arc A serisi kartım, başka bir B serisi kart ya da işlemcinin kendi grafiği çalışır mı?** B580'in yongasını
+taşıyan diğer kartlar dışında henüz değil: Arc B570 (0.1.4'ten beri) ile Arc Pro B60 ve Pro B50 (0.1.5'ten beri)
+destekleniyor, bizim tarafımızda test edilmedi. Yalnızca bu BMG-G21 kartları destekleniyor;
 [durum tablosu](#projenin-durumu) diğer kartların bunlarla ne kadar kodu paylaştığını gösteriyor. Kext diğer aileleri
 Linux `xe_pci.c` gibi tanımlıyor ve açılışta tek bir günlük satırıyla reddediyor; her birinin hâlâ neye ihtiyacı
 olduğu [DESIGN-platforms.md](docs/design/DESIGN-platforms.md)'de.

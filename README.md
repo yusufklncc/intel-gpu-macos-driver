@@ -21,7 +21,7 @@ OpenCore); the **Arc B570**, the same chip, is supported but untested by us.
 | | On the Arc B580 (macOS 26.7.1) |
 |---|---|
 | Desktop | composited on the GPU, 165 fps window dragging on a 180 Hz monitor, VRR, optional HiDPI modes |
-| Geekbench 7 | Metal **95.7k** · OpenCL **85.5k** (0.1.4; 86% / 79% of the same card's Vulkan / OpenCL scores on Windows) |
+| Geekbench 7 | Metal **96.8k–99.5k** · OpenCL **87.1k–91.6k** (0.1.7, 16 Nov; 87–90% / 80–84% of the same card's Vulkan / OpenCL scores on Windows) |
 | Video | H.264 / HEVC / AV1 / VP9 decode bit-exact and faster than Windows up to 4K; H.264 / HEVC / AV1 encode |
 | Vulkan CTS | 3.15 M cases, no hangs: 1.77 M pass, 84 fail |
 
@@ -35,7 +35,7 @@ OpenCore); the **Arc B570**, the same chip, is supported but untested by us.
 
 | | Supported | Notes |
 |---|---|---|
-| GPU | Intel Arc **B580** (8086:E20B); Arc **B570** (8086:E20C) from 0.1.4; Arc **Pro B60** (8086:E211) and **Pro B50** (8086:E212) from the next release | the B570, Pro B60 and Pro B50 are untested: reports welcome; the Arc **Pro B70** (8086:E223, BMG-G31) starts only with the tester boot-arg `-intelxe_allow_g31`; other Intel GPUs: see [Project status](#project-status); nothing is claimed before it runs |
+| GPU | Intel Arc **B580** (8086:E20B); Arc **B570** (8086:E20C) from 0.1.4; Arc **Pro B60** (8086:E211) and **Pro B50** (8086:E212) from 0.1.5 | the B570, Pro B60 and Pro B50 are untested: reports welcome; the Arc **Pro B70** (8086:E223, BMG-G31) starts only with the tester boot-arg `-intelxe_allow_g31`; other Intel GPUs: see [Project status](#project-status); nothing is claimed before it runs |
 | macOS | **26 Tahoe** (tested on 26.7.1; a tester runs 0.1.4 on 26.7.3, issue #3); 15 Sequoia (built from the same sources, not re-tested since the move to Tahoe) | x86_64 only |
 | Machine | a PC with OpenCore (tested: Z790, i7-14700K) | Above 4G decoding and Resizable BAR on |
 | Monitor | one DisplayPort monitor on the card | a second monitor is not supported yet |
@@ -136,13 +136,13 @@ B580.*
   compiled shaders before: Mesa turned its disk cache off in WindowServer); the first login after an install compiles
   them once.
 - After a restart, the login screen shows a light grey band behind "Your password is required to log in".
-- The GuC low-latency hint (it keeps the GPU clock up while an app's work runs) is off by default since 0.1.4: with it,
-  the first heavy run after a long idle ended in a GPU fault (`MEMORY_CAT_ERROR`, cause still open) in 3 of 6 tests.
-  Off costs some speed: with it on, an earlier test build scored Metal 97.7k and OpenCL 90.1k–92.5k, and Geekbench's
-  Background Blur and Super Resolution depend on the GPU clock. Opt in on the app's *Power and app* page (*Fast GPU
-  response for apps*) or with `/Library/GPUBundles/NVMTLDriver.low-latency`.
-- Direct submission (faster job start, the 97.2k / 92.9k below) is opt-in until it has run longer unattended:
-  `sudo sysctl debug.intelxe.direct=1`, until the next restart.
+- Geekbench's Background Blur and Super Resolution are further behind Windows than the other GPU tests. They are bound
+  by latency, not by the GPU (it is busy about 11-12% of the time during Background Blur, most of it Geekbench's own
+  waits); no quick driver fix is known yet. The GuC low-latency hint, off by default since 0.1.4, no longer gains
+  anything (17 Nov: OpenCL 85.6k / 86.9k off, 86.3k / 86.5k on); it stays opt-in (the app's *Power and app* page,
+  *Fast GPU response for apps*, or `/Library/GPUBundles/NVMTLDriver.low-latency`).
+- With the optional HiDPI modes on, the first ~10 seconds after a restart show a half-size wallpaper in the top-left
+  quarter: macOS starts in its 1280x720 2x default and applies the chosen size only after login.
 - Command-line tools whose first Metal use is a VideoToolbox encode (ffmpeg) do not see our encoders in their first
   session; apps that bring Metal up first (OBS, QuickTime, HandBrake) do.
 
@@ -153,7 +153,7 @@ The same card in the same machine, Intel's Windows driver against this driver
 
 | | Windows | macOS (this driver) |
 |---|---|---|
-| Geekbench 7 GPU | Vulkan 111 056 · OpenCL 108 544 | Metal 95.7k · OpenCL 85.5k (97.2k / 92.9k with the opt-in direct submission) |
+| Geekbench 7 GPU | Vulkan 111 056 · OpenCL 108 544 | Metal 96.8k–99.5k · OpenCL 87.1k–91.6k (0.1.7) |
 | Video decode up to 4K | reference | bit-exact and faster |
 | Encode quality against Intel QSV (BD-rate) | reference | better for HEVC and AV1; H.264 within 1.5% |
 | Minecraft Java 1.21.1, Sodium + Iris + BSL (HIGH), windowed, same spot | 214–218 fps (Intel's OpenGL) | 197–205 fps (Zink) |
@@ -255,8 +255,9 @@ and the Metal driver).
 **Is this an official Intel or Apple driver?** No. It is an independent project, not affiliated with Intel, Apple or
 NullMoth Systems.
 
-**Will my Arc A-series card, another B-series card or integrated graphics work?** Not yet, except the Arc B570
-(supported from 0.1.4, not tested by us). Only the B580 and the B570 are supported; the
+**Will my Arc A-series card, another B-series card or integrated graphics work?** Not yet, except the B580's
+chip in other cards: the Arc B570 (from 0.1.4) and the Arc Pro B60 and Pro B50 (from 0.1.5), not tested by us. Only
+these BMG-G21 cards are supported; the
 [status table](#project-status) shows how much of the code the others share with them. The kext already describes the
 other families the way Linux `xe_pci.c` does and refuses them at start with one log line;
 [DESIGN-platforms.md](docs/design/DESIGN-platforms.md) lists what each one still needs.

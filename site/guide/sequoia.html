@@ -113,7 +113,7 @@
     </div>
 
 
-      <dl class="summary"><div class="need" style="--si: var(--i-layers)"><dt><span lang="en">Package</span><span lang="tr">Paket</span></dt><dd><span lang="en"><code>intel-gpu-macos-driver-0.1.7-sequoia.zip</code> in place of the <code>-tahoe.zip</code> (<a href="#package">the steps</a>)</span><span lang="tr"><code>-tahoe.zip</code> yerine <code>intel-gpu-macos-driver-0.1.7-sequoia.zip</code> (<a href="#package">adımlar</a>)</span></dd></div><div class="result" style="--si: var(--i-check)"><dt><span lang="en">Same as for Tahoe</span><span lang="tr">Tahoe'dakiyle aynı</span></dt><dd><span lang="en">The <code>-efi.zip</code>, <a class="term" href="concepts.html#manager">IntelXe Manager for Windows</a>, and <a class="term" href="concepts.html#stages">stages 1, 2 and 4</a></span><span lang="tr"><code>-efi.zip</code>, <a class="term" href="concepts.html#manager">Windows için IntelXe Manager</a> ve <a class="term" href="concepts.html#stages">1., 2. ve 4. aşamalar</a></span></dd></div><div class="takes" style="--si: var(--i-list)"><dt><span lang="en">What differs</span><span lang="tr">Farkları</span></dt><dd><ul lang="en"><li><a href="#measured">Nothing measured</a></li><li><a href="#zink">Zink not tested on macOS 15</a></li><li><a href="#acpi">ACPI tables in the report</a></li><li><a href="#boot-guard">The boot guard's Tahoe-only notes</a></li></ul><ul lang="tr"><li><a href="#measured-tr">Hiçbir şey ölçülmedi</a></li><li><a href="#zink-tr">Zink macOS 15'te denenmedi</a></li><li><a href="#acpi-tr">Rapordaki ACPI tabloları</a></li><li><a href="#boot-guard-tr">Açılış korumasının Tahoe'ya özgü notları</a></li></ul></dd></div></dl>
+      <dl class="summary"><div class="need" style="--si: var(--i-layers)"><dt><span lang="en">Package</span><span lang="tr">Paket</span></dt><dd><span lang="en"><code>intel-gpu-macos-driver-0.1.8-sequoia.zip</code> in place of the <code>-tahoe.zip</code> (<a href="#package">the steps</a>)</span><span lang="tr"><code>-tahoe.zip</code> yerine <code>intel-gpu-macos-driver-0.1.8-sequoia.zip</code> (<a href="#package">adımlar</a>)</span></dd></div><div class="result" style="--si: var(--i-check)"><dt><span lang="en">Same as for Tahoe</span><span lang="tr">Tahoe'dakiyle aynı</span></dt><dd><span lang="en">The <code>-efi.zip</code>, <a class="term" href="concepts.html#manager">IntelXe Manager for Windows</a>, and <a class="term" href="concepts.html#stages">stages 1, 2 and 4</a></span><span lang="tr"><code>-efi.zip</code>, <a class="term" href="concepts.html#manager">Windows için IntelXe Manager</a> ve <a class="term" href="concepts.html#stages">1., 2. ve 4. aşamalar</a></span></dd></div><div class="takes" style="--si: var(--i-list)"><dt><span lang="en">What differs</span><span lang="tr">Farkları</span></dt><dd><ul lang="en"><li><a href="#measured">Nothing measured</a></li><li><a href="#zink">Zink not tested on macOS 15</a></li><li><a href="#acpi">ACPI tables in the report</a></li><li><a href="#boot-guard">The boot guard's Tahoe-only notes</a></li></ul><ul lang="tr"><li><a href="#measured-tr">Hiçbir şey ölçülmedi</a></li><li><a href="#zink-tr">Zink macOS 15'te denenmedi</a></li><li><a href="#acpi-tr">Rapordaki ACPI tabloları</a></li><li><a href="#boot-guard-tr">Açılış korumasının Tahoe'ya özgü notları</a></li></ul></dd></div></dl>
     <div class="callout note" role="note">
       <p lang="en"><b>How far this was tested:</b> Not re-tested on Sequoia. The Tahoe package, built from the same sources, was tested on one machine (an Arc B580 in a Z790 desktop, macOS 26.7.1, <a class="term" href="concepts.html#opencore">OpenCore</a>). The same machine ran the previous build of this stack on macOS 15 until 4 November 2026.</p>
       <p lang="tr"><b>Ne kadar denendi:</b> Sequoia'da yeniden denenmedi. Aynı kaynaktan derlenen Tahoe paketi tek makinede denendi (Z790 masaüstü, Arc B580, macOS 26.7.1, <a class="term" href="concepts.html#opencore">OpenCore</a>). Aynı makine, bu yığının bir önceki derlemesini 4 Kasım 2026'ya kadar macOS 15'te çalıştırdı.</p>
@@ -122,10 +122,10 @@
     <section id="package">
       <h2><span lang="en">The package and the steps</span><span lang="tr">Paket ve adımlar</span></h2>
       <div lang="en">
-        <p>Follow the steps of this guide, with <code>intel-gpu-macos-driver-0.1.7-sequoia.zip</code> in place of the <code>-tahoe.zip</code>.</p>
+        <p>Follow the steps of this guide, with <code>intel-gpu-macos-driver-0.1.8-sequoia.zip</code> in place of the <code>-tahoe.zip</code>.</p>
       </div>
       <div lang="tr">
-        <p>Bu rehberdeki adımları izleyin; yalnızca <code>-tahoe.zip</code> yerine <code>intel-gpu-macos-driver-0.1.7-sequoia.zip</code> kullanın.</p>
+        <p>Bu rehberdeki adımları izleyin; yalnızca <code>-tahoe.zip</code> yerine <code>intel-gpu-macos-driver-0.1.8-sequoia.zip</code> kullanın.</p>
       </div>
       <div class="tabs" data-tabs="way" id="sequoia-ways" data-al-en="The app or Terminal" data-al-tr="Uygulama ya da Terminal">
         <div class="tab-panel" data-tab="app" data-tab-icon="app" data-tab-en="IntelXe Manager" data-tab-tr="IntelXe Manager">
@@ -136,9 +136,9 @@
           <div lang="en"><p>In Terminal:</p></div>
           <div lang="tr"><p>Terminal'de:</p></div>
       <pre><code>cd ~/Downloads
-curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.7/intel-gpu-macos-driver-0.1.7-sequoia.zip
-ditto -x -k intel-gpu-macos-driver-0.1.7-sequoia.zip .
-cd intel-gpu-macos-driver-0.1.7-sequoia</code></pre>
+curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.8/intel-gpu-macos-driver-0.1.8-sequoia.zip
+ditto -x -k intel-gpu-macos-driver-0.1.8-sequoia.zip .
+cd intel-gpu-macos-driver-0.1.8-sequoia</code></pre>
         </div>
       </div>
       <p lang="en">Everything else is the same for both macOS versions: the <code>-efi.zip</code>, IntelXe Manager for Windows, and stages 1, 2 and 4.</p>
@@ -165,8 +165,8 @@ cd intel-gpu-macos-driver-0.1.7-sequoia</code></pre>
         <li id="boot-guard-tr"><b><a class="term" href="concepts.html#boot-guard">Açılış koruması</a>:</b> <code>sudo nvram intelxe-accel-off=ok</code> ve Reset NVRAM her sürümde çalışıyor (<a href="boot.html#boot-guard">açılış koruması</a>).
           <details class="fold"><summary>Ayrıntılar</summary><div><p>Açılış korumasının Tahoe'ya özgü notları (monitörün Apple logosunda kalması, <code>nvram -d</code>'nin değişkeni silmemesi) macOS 26'da görüldü.</p></div></details></li>
       </ul>
-      <p lang="en">If you run 0.1.7 on Sequoia, whether it works or not, please <a href="report.html">send a report</a>: it is the only way this page gets a "tested".</p>
-      <p lang="tr">0.1.7'yi Sequoia'da kullanırsanız, sorunsuz çalışsa da çalışmasa da lütfen <a href="report.html">bir rapor gönderin</a>: bu sayfaya "denendi" yazabilmemizin tek yolu bu.</p>
+      <p lang="en">If you run 0.1.8 on Sequoia, whether it works or not, please <a href="report.html">send a report</a>: it is the only way this page gets a "tested".</p>
+      <p lang="tr">0.1.8'yi Sequoia'da kullanırsanız, sorunsuz çalışsa da çalışmasa da lütfen <a href="report.html">bir rapor gönderin</a>: bu sayfaya "denendi" yazabilmemizin tek yolu bu.</p>
     </section>
     <nav class="doc-pn" aria-label="Previous and next page"><a class="prev" href="tahoe.html"><small><span lang="en">Previous</span><span lang="tr">Önceki</span></small><span lang="en">macOS 26 Tahoe</span><span lang="tr">macOS 26 Tahoe</span></a><a class="next" href="credits.html"><small><span lang="en">Next</span><span lang="tr">Sonraki</span></small><span lang="en">Credits and licences</span><span lang="tr">Emeği geçenler ve lisanslar</span></a></nav>
   </article>

@@ -134,12 +134,22 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
   the GT polling its mailbox while jobs come less than `direct_idle_us` (2 ms) apart. `direct_lat`, compute queue:
   exec -> store visible 27-49 -> 6.4-6.5 us, exec -> signal 37-60 -> 15-17 us (gaps 20 us-1 ms); 5 ms gaps unchanged
   (the queue has left by then).
-- **In this tree (12 Nov, untested on hardware):** on by default: the kext switches it on once the device is up;
-  `-intelxe_nodirect` keeps it off, `debug.intelxe.direct=0` turns it off until the next restart.
-- **In this tree (rb8e, untested on hardware):** a job with an exec user fence stays on the direct path: the armed slot
+- **Done (0.1.5):** on by default: the kext switches it on once the device is up; `-intelxe_nodirect` keeps it off,
+  `debug.intelxe.direct=0` turns it off until the next restart.
+- **Done (0.1.5, rb8e):** a job with an exec user fence stays on the direct path: the armed slot
   calls a per-job post-stub holding the fence's store (was: such a job made the queue leave, so with ANV_UFENCE=1 no
   queue would stay armed). `debug.intelxe.stats`: "submits N (with a user fence M)".
-- **Open:** the GuC `MEMORY_CAT_ERROR` after a long idle (3 of 6 cold runs with the GuC low-latency hint on on 9-10 Nov,
+- **Resolved in 0.1.8 (tlblite, 16 Nov):** the GuC `MEMORY_CAT_ERROR` (type 1) on one app's running compute context
+  while another VM unbinds. A HEAVY GuC TLB invalidation stalls every engine on Xe2 (no context-selective
+  invalidation), and the GuC then killed the other app's context. Fix: LITE invalidations where the frees already wait
+  for the VM's jobs, the GuC CAT error type opt-in, VRAM back to the allocator only after its clear;
+  `debug.intelxe.tlb_op` for A/B only. B580, 16 Nov: 17 of 17 runs clean, Safari open included (0.1.7's known issue);
+  `unbindfence` and a 10 min `bindstress` pass. [`design/DESIGN-cat-fault.md`](design/DESIGN-cat-fault.md), section
+  tlblite. The TLB invalidation seqno is 32 bits with wrap handling (`kernel/IntelXe/tests/tlbinring_test.cpp`),
+  checked 17 Nov: no issue.
+  **Open (17 Nov):** once, 2 CAT errors and 1 GT reset during Geekbench 7 OpenCL on the tlblite kernel, in another
+  process's render context; not reproduced in 18 later runs; under investigation.
+  The history, in order: the GuC `MEMORY_CAT_ERROR` after a long idle (3 of 6 cold runs with the GuC low-latency hint on on 9-10 Nov,
   0 of 4 more on 12 Nov (50 min idle, then Geekbench OpenCL and Metal first; direct off); 0 of 4 without; the replacement queue never starts and a GT reset follows). The hint is opt-in until the root cause is
   known; the engine dump in the G2H log (0.1.4) is there to catch the next one. Two such faults on 9-10 Nov came
   without a page-fault descriptor (a VM without fault mode touched an unmapped address); the candidates are a BAR-window
@@ -151,25 +161,25 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
   the kernel freed unbound memory (page-table pages, BO VRAM, userptr pages) as soon as the TLB invalidation was done,
   while xe also waits for every job the VM had in flight (TTM delayed delete on the VM's dma-resv); a split 2 MB leaf
   was invalidated with only the 4 KB pages under it (xe: the whole leaf, >= 16 MB); a new table was linked without a
-  fence after its write-combined fill. **In this tree (rb8c, untested on hardware):** deferred frees wait for the VM's
+  fence after its write-combined fill. **rb8c (shipped in 0.1.5):** deferred frees wait for the VM's
   jobs as well, splits invalidate the whole leaf, new tables are fenced, binds end with `xe_device_wmb`, the migrate
   windows get their own invalidation; `debug.intelxe.stats` counts frees held by jobs, splits, detached and leaked
   tables and read-only userptr binds, and the CAT dump adds the context's PDP0, page-table walks of the batch
   addresses and a VRAM-against-shadow check of the VM's tables. `user/tests/kernel/bindstress.c` churns binds and
   unbinds under running render and compute jobs for N minutes; host test `kernel/IntelXe/tests/tlbinval_test.cpp`.
-  **In this tree (rb8d, branch `kern2`, untested on hardware):** an unbind's VM_BIND out-fence (syncobj and user fence)
+  **rb8d (shipped in 0.1.5):** an unbind's VM_BIND out-fence (syncobj and user fence)
   signals only after its TLB invalidation, as `xe_pt_update_ops_run`, without waiting in the ioctl; the GGTT
   invalidation goes through the GuC on both GTs and is waited for (bounded) when an LRC window is mapped or cleared;
   the suspend/resume copy window is sealed with its own invalidation; an invalidation the GuC never answers counts as
   done after 1 s (logged). `user/tests/kernel/unbindfence.c`. Per-batch invalidation (`tlb_every_batch`) stays off:
   every page-table change already makes each queue's next batch invalidate (DESIGN-cat-fault.md, rb8d D8).
-  **In this tree (rb8e, branch `kern3`, untested on hardware):** the surface-copy, VRAM-read and BO-move windows of the
+  **rb8e (shipped in 0.1.5):** the surface-copy, VRAM-read and BO-move windows of the
   migrate VM free their pages only after their own invalidation has completed; bind user fences are written by the
   kernel when the bind fence signals (the page wired at bind time, as xe's `user_fence_worker`) instead of being waited
   for in the ioctl; out-fences are ordered per bind queue (`xe_exec_queue_last_fence`), not per VM; the TLB fence
   timeout is Linux's (2.25 s); direct submission keeps jobs that carry an exec user fence (ANV_UFENCE=1). Counters in
   `debug.intelxe.stats` ("rb8e" lines); `unbindfence bindq=N windows=N`.
-  **In this tree (rb8f, branch `kern4`, untested on hardware):** an unbind of a VMA whose bind user fence has not
+  **rb8f (shipped in 0.1.5):** an unbind of a VMA whose bind user fence has not
   signaled answers EBUSY (xe `check_ufence`); bind user fences pending at a client's close are still written while the
   process lives (xe `user_fence_worker`, bounded to 15 s); a user fence in a CPU mapping of a VRAM BO is written through
   the BO instead of waiting in the ioctl; D9: with `debug.intelxe.bind_async=1` (default 0) a VM_BIND with pending
@@ -179,10 +189,12 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
 ### Compute (OpenCL and Metal compute)
 - **Done (0.1.4):** the translator turns an `or` of disjoint bits back into an add, so Mesa vectorizes the loads it
   indexes: clbench `sgemm_reg` 3778 -> 7130 GFLOP/s (Windows 5456). Apps see an 8.2 GB working set, not 5.1.
-- **Next, Geekbench gaps against Windows:** Background Blur (the kernels compile well: SIMD32, no spills; the gap is
-  thought to be per-dispatch cost and the MPS path, to be measured on the B580) and Super Resolution; both depend on
-  the GPU clock and score lower with the GuC low-latency hint off (the default since 0.1.4). clbench `blur_h` is still
-  at 64% of Windows. Tried 12 Nov: the setBytes ring in VRAM behind the BAR instead of system RAM (the kernels read each
+- **Open, Geekbench gaps against Windows:** Background Blur (the kernels compile well: SIMD32, no spills) and Super
+  Resolution. Both are latency-bound: during Background Blur the GPU is busy 11-12% of the wall time and Geekbench's
+  main thread mostly waits (its own `nanosleep` and fence waits, below); no quick driver fix is identified. Measured 17
+  Nov, neither is the next step: the GuC low-latency hint (off by default since 0.1.4) gains nothing any more
+  (Geekbench 7 OpenCL off 85.6k/86.9k, on 86.3k/86.5k, `gb_compute_profile.sh`), nor does `ANV_UFENCE=1` (off
+  89.8k/90.6k, on 90.1k/90.2k, plain harness); both stay opt-in. clbench `blur_h` is still at 64% of Windows. Tried 12 Nov: the setBytes ring in VRAM behind the BAR instead of system RAM (the kernels read each
   setBytes scalar through two dependent loads, 19% of the GB7 kernels' SEND messages): no gain (same plugin, alternated:
   OpenCL 86.5k/87.4k in VRAM against 87.0k/87.5k in system RAM, Metal 92.1k against 92.3k), not kept. Those loads are
   not what Background Blur waits on; the inlining of the scalars into the table slot (a SPIR-V pass, prototyped offline
@@ -206,14 +218,14 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
   scratch VM, no fault recorded, an unbind 21 ms before; then a queue that never started and a GT reset), against none
   in ~30 runs without it that day. Importing adds binds and unbinds, the fault's suspect, so it stays opt-in until an
   unattended A/B counts the faults with and without it.
-  **In this tree (12 Nov, branch `anv`, untested on the B580): user-fence completion in ANV** (`mesa/patches/0104`,
-  `ANV_UFENCE=1`, off by default): every exec with a batch also carries a `DRM_XE_SYNC_TYPE_USER_FENCE` (a per-queue
+  **In the release since 0.1.5, opt-in: user-fence completion in ANV** (`mesa/patches/0104`, `ANV_UFENCE=1`, off by
+  default): every exec with a batch also carries a `DRM_XE_SYNC_TYPE_USER_FENCE` (a per-queue
   sequence number into a cached system-memory page), as Intel's compute runtime does on xe; `vkWaitForFences`,
   `vkGetFenceStatus` and timeline `vkWaitSemaphores` check that memory first and poll it for up to
   `ANV_UFENCE_SPIN_US` (default 100) before the syncobj wait, which stays the path for everything else. It skips the
-  kernel's interrupt -> syncobj -> wake-up (~18 us of the 25 us above) for waits that start before the job ends. In the
-  kext a job with a user fence leaves direct submission, so with `debug.intelxe.direct=1` it trades the direct start
-  for the faster wake-up until the armed slot can carry the fence's store (a kernel change). Night test:
+  kernel's interrupt -> syncobj -> wake-up (~18 us of the 25 us above) for waits that start before the job ends; since
+  rb8e (0.1.5) such a job stays on the direct path. On the B580 the median wait went 34.9 -> 17.1 us (0.1.5 notes), but
+  Geekbench 7 OpenCL does not move (17 Nov, above), so it stays off. Night test:
   `user/tests/vulkan/vkfence_lat_night.sh` (staged ANV loaded directly, nothing installed). For Metal apps the plugin
   reads `ANV_UFENCE` only with `NVMTL_PROCESS_ENV=1` (or the per-process options file of `mesa/patches/0020`).
 - **Done (0.1.4):** relaxed threadgroup atomics stay relaxed in the translator, so Mesa no longer fences shared local
@@ -497,13 +509,15 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
 
 ### HiDPI modes
 - **Done (2026-11-06, 0.1.3, opt-in):** scaled "looks like" sizes in System Settings > Displays at the monitor's full refresh rate. The modes are accelerator backed: WindowServer renders at twice the size and scales on the GPU, the display engine scans out the native size (its own plane scaler would hold HiDPI to about 100 Hz at this display clock). `hidpi.sh` / the app's Display page turns them on (NVRAM flag, display override, DisplayResolutionEnabled).
+- Known (macOS, tested on 26.7.1): with the modes on, the first ~10 s after a restart show a half-size wallpaper in the
+  top-left quarter (macOS starts in the 1280x720 2x default before login); no override change avoids it.
 - Open: sizes for monitors other than 2560×1440 are computed but untested.
 
 ### GPU resets
-- **Open:** the root cause of the GuC `MEMORY_CAT_ERROR` after a long idle (see Submission cost and latency; analysis
-  and the rb8c changes, untested on hardware: [`design/DESIGN-cat-fault.md`](design/DESIGN-cat-fault.md)). Also open:
-  after the CAT error the render engine kept the dead context and the next queue never started until a GT reset.
-  **In this tree (rb8d, untested on hardware):** a job that never started resets the GT at Linux's 5 s TDR (was 10 s),
+- **Resolved in 0.1.8:** the root cause of the GuC `MEMORY_CAT_ERROR` (see Submission cost and latency;
+  [`design/DESIGN-cat-fault.md`](design/DESIGN-cat-fault.md), section tlblite). Still open: after a CAT error the render
+  engine kept the dead context and the next queue never started until a GT reset.
+  **rb8d (shipped in 0.1.5):** a job that never started resets the GT at Linux's 5 s TDR (was 10 s),
   and within 30 s of a GuC context reset a job of the same reset domain (render + compute) not started 2 s after the
   reset resets it then (`debug.intelxe.stats` "recovery"); still open: why the engine keeps the context.
 - **Done (2026-10-30):** register save/restore lists for engine resets, queue replacement on the same VM in Mesa and the plugin; WindowServer survives a GT reset.
@@ -583,7 +597,10 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
 - Display hot-plug: interrupt-driven since IntelXeFB v10f (SDE hotplug interrupt, long/short pulses, storm masking; polling
   only without the display interrupt or for a storm-masked pin). Checked on the B580 on 11 Nov 2026: the DisplayPort
   cable pulled and put back gave two long-pulse interrupts (`debug.intelxefb_hpdinfo`: "long: panel port live, link
-  ok") and the picture came back at 2560x1440, 179 Hz.
+  ok") and the picture came back at 2560x1440, 179 Hz. **Done (0.1.8, edidhpd):** a long pulse reads the EDID again
+  (Linux's `intel_dp_detect`; a late AUX channel when the monitor was off at start), rebuilds the mode list, VRR and
+  IOFBTimingRange and raises the connect interrupt: a monitor off or in standby at boot no longer leaves 165 Hz or the
+  fixed 25-mode table (B580: 25 -> 120 modes, back at 2560x1440 179.88 Hz by itself).
 - Second display pipe (pipe B, DBUF/MBUS split, watermarks). **Implemented behind `-intelxefb_pipeb` (NVRAM
   `intelxefb-pipeb=1`), default off, untested: needs a second monitor (12 Nov).** Design and Linux sources:
   [`design/DESIGN-second-pipe.md`](design/DESIGN-second-pipe.md). With the knob on, every port with a live hotplug bit is
@@ -623,20 +640,22 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
   `zinkgap-kit.sh` A/B, `diag`, `night`, Minecraft knobs through `/tmp/mesa-options-java`).
 - **Measured on the B580 (13 Nov night, design note section 6):** `anv_state_cache_perf_fix=true` cuts zink's GPU time
   per frame by 10.7% (8 passes + mip chain) and 36.3% (passes only) with identical images; the bar buffers, `lazy` and
-  `rp` are within noise. **In this tree (branch `zinkdef`, staged, not installed):** `mesa/patches/0108` makes it the
-  default for zink's Vulkan instances only (ANV engine entry `mesa zink`; opt-out `anv_state_cache_perf_fix=false`). The
-  kit's diag counters and `ref-*` configs had measured nothing in window runs (the Metal plugin unsets inherited
-  `INTEL_*` without `NVMTL_PROCESS_ENV=1`) and zgbench's streaming hashes were not deterministic: both fixed. Next: the
-  confirmation night on the staged ANV, Minecraft with BSL A/B (`zinkgap-kit.sh mc rtfix`), then `0108` into the
-  released ANV; a zink `generate_mipmap` if mip chains stay costly.
+  `rp` are within noise. **Done (0.1.5):** `mesa/patches/0108` makes it the default for zink's Vulkan instances only
+  (ANV engine entry `mesa zink`; opt-out `anv_state_cache_perf_fix=false`). The kit's diag counters and `ref-*` configs
+  had measured nothing in window runs (the Metal plugin unsets inherited `INTEL_*` without `NVMTL_PROCESS_ENV=1`) and
+  zgbench's streaming hashes were not deterministic: both fixed. Next: Minecraft with BSL A/B (`zinkgap-kit.sh mc
+  rtfix`); a zink `generate_mipmap` if mip chains stay costly.
+- **Measured on 0.1.7 (17 Nov, design note section 7):** descriptor sets (`ZINK_DESCRIPTORS=lazy`) and descriptor
+  buffers are equal on 0.1.7's ANV, so zink keeps its descriptor-buffer default and branch `zinklazy` is not merged.
 - **Done (0.1.4, experimental):** Zink for native CGL/NSOpenGL applications, one application at a time
   (`zink-gl/cgl`, `cglzink-app.sh`: a launcher that starts the app with the layer). GZDoom MAP01 uncapped: ~1910 fps
   against ~1600 on Apple's OpenGL.
 - **Done (10 Nov, experimental, off by default):** a switch for every native OpenGL application
   (`zink-gl/install.sh --global-gl on`): with AMFI off a LaunchAgent puts the small `libcglzink-boot.dylib` into the
   session's `DYLD_INSERT_LIBRARIES`, and it loads the layer only into application bundles that are not Apple's (Chess
-  excepted), browsers, Electron apps or video players. Not yet tested on the B580.
-- **In this tree (12 Nov, untested on the B580):** drawing into IOSurface textures (copied back into the surface at
+  excepted), browsers, Electron apps or video players. On the B580 Chess drew through Zink while Apple's own apps,
+  Safari and Electron apps stayed out.
+- **Done (12-13 Nov, run on the B580):** drawing into IOSurface textures (copied back into the surface at
   each flush once the texture is a framebuffer attachment; since 13 Nov `CGLZINK_SURF_WRITEBACK=dirty` copies only
   after a draw into it, the default since the B580 run (same pixels, 120 -> 391 fps on `zinkgap-kit.sh cgl`; `=flush`
   for the old behaviour), `=present` (opt-in) not at `glFlush`) and CGL pbuffers (`CGLSetPBuffer`, `CGLTexImagePBuffer`, by

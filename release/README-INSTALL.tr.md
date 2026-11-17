@@ -707,6 +707,13 @@ da her kareyi panelin çözünürlüğüne küçültür. Ekran ayarı, diğer Hi
 
 **Ne kadar denendi:** yalnızca 2560x1440 bir monitörde; başka monitörlerde boyutlar denenmedi.
 
+**Bilinen durum: yeniden başlattıktan sonraki ilk saniyeler.** Modlar açıkken macOS masaüstünü 1280x720 boyutunda
+başlatır, seçtiğiniz boyuta ancak oturum açıldığında geçer. Yaklaşık 10 saniye boyunca ekranın sol üst çeyreğinde,
+diğer pencerelerin üstünde duvar kağıdının yarım boyutlu bir kopyası kalabilir; Dock yetişince kaybolur. Bu macOS'tan
+gelir: otomatik girişte kayıtlı ekran ayarını oturum açıldıktan sonra uygular, HiDPI boyutları olan bir monitörde
+varsayılanı da 2x boyuttur. Ekran ayarında bunu değiştiren bir şey yok (26.7.1'de denendi). Rahatsız ediyorsa ve HiDPI
+boyutu kullanmıyorsanız modları kapatın.
+
 ## Açılmazsa
 
 Geri dönüş yolu hep aynıdır: çalışan bir EFI'si olan USB belleğiniz ya da güvenli mod.

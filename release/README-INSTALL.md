@@ -686,6 +686,13 @@ scales each frame down to the panel. The override goes where other HiDPI tools p
 
 **How far this was tested:** on a 2560x1440 monitor only; sizes for other monitors are untested.
 
+**Known: the first seconds after a restart.** While the modes are on, macOS starts the desktop in the 1280x720 size and
+switches to your chosen size only once you are logged in. For about 10 seconds a half-size copy of the wallpaper can sit
+in the top-left quarter of the screen, over other windows, until the Dock catches up. This is macOS: with automatic
+login it applies the saved display setting only after login, and its default for a monitor with HiDPI sizes is the 2x
+one. Nothing in the override changes that (tested on 26.7.1). If it bothers you and you don't use a HiDPI size, turn
+the modes off.
+
 ## If it does not come up
 
 The way back is always the same: your USB stick with a working EFI, or safe mode.

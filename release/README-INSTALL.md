@@ -1,4 +1,4 @@
-# intel-gpu-macos-driver 0.1.7 for macOS 26 Tahoe (Intel Arc B580 / B570)
+# intel-gpu-macos-driver 0.1.8 for macOS 26 Tahoe (Intel Arc B580 / B570)
 
 [Türkçe](README-INSTALL.tr.md)
 
@@ -32,16 +32,16 @@ Already running an earlier build of this driver? Go to [Upgrading](#upgrading-fr
 - In it, an Arc B580, B570, Pro B60 or Pro B50. An integrated GPU is not needed.
 - **One monitor on the card's DisplayPort**.
 - Any computer with Windows, Linux or macOS, to prepare the USB stick and edit the EFI. You do not need a Mac.
-- Files from the [release page](https://github.com/yusufklncc/intel-gpu-macos-driver/releases/tag/v0.1.7):
+- Files from the [release page](https://github.com/yusufklncc/intel-gpu-macos-driver/releases/tag/v0.1.8):
 
   | File | What | Unpack it on |
   |---|---|---|
-  | `intel-gpu-macos-driver-0.1.7-efi.zip` | the OpenCore pieces: `IntelXe.kext`, `SSDT-ARCOFF.aml` and its source, `HybridPM.kext` (optional, [hybrid Intel CPUs](#hybrid-intel-cpus-12th-14th-gen-hybridpmkext)); `IntelXe-EFI.ps1`, the script that makes stages 2 and 4 on Windows | any system |
-  | `IntelXeManager-0.1.7-win-x64.zip` | IntelXe Manager for Windows: stages 2 and 4 with buttons, a check of the PC and a diagnostics report ([below](#on-windows-intelxe-manager-for-windows)); it takes the `-efi.zip` | Windows 10 or 11 (x64) |
-  | `IntelXe-Manager-0.1.7.zip` | the IntelXe Manager app: stages 3 and 4 (and later updates) with buttons instead of Terminal; it downloads the next file itself | macOS on the PC |
-  | `intel-gpu-macos-driver-0.1.7-tahoe.zip` | everything else, with `install.sh` and `efi.sh` | **macOS on the PC** (stage 3) |
-  | `intel-gpu-macos-driver-0.1.7-zink-gl.zip` | optional: OpenGL through zink for LWJGL games | macOS on the PC, after stage 4 |
-  | `intel-gpu-macos-driver-0.1.7-vulkan.zip` | optional, experimental (when the release has it): Vulkan for Wine games (DXVK, vkd3d-proton) | macOS on the PC, after stage 4 |
+  | `intel-gpu-macos-driver-0.1.8-efi.zip` | the OpenCore pieces: `IntelXe.kext`, `SSDT-ARCOFF.aml` and its source, `HybridPM.kext` (optional, [hybrid Intel CPUs](#hybrid-intel-cpus-12th-14th-gen-hybridpmkext)); `IntelXe-EFI.ps1`, the script that makes stages 2 and 4 on Windows | any system |
+  | `IntelXeManager-0.1.8-win-x64.zip` | IntelXe Manager for Windows: stages 2 and 4 with buttons, a check of the PC and a diagnostics report ([below](#on-windows-intelxe-manager-for-windows)); it takes the `-efi.zip` | Windows 10 or 11 (x64) |
+  | `IntelXe-Manager-0.1.8.zip` | the IntelXe Manager app: stages 3 and 4 (and later updates) with buttons instead of Terminal; it downloads the next file itself | macOS on the PC |
+  | `intel-gpu-macos-driver-0.1.8-tahoe.zip` | everything else, with `install.sh` and `efi.sh` | **macOS on the PC** (stage 3) |
+  | `intel-gpu-macos-driver-0.1.8-zink-gl.zip` | optional: OpenGL through zink for LWJGL games | macOS on the PC, after stage 4 |
+  | `intel-gpu-macos-driver-0.1.8-vulkan.zip` | optional, experimental (when the release has it): Vulkan for Wine games (DXVK, vkd3d-proton) | macOS on the PC, after stage 4 |
 
   Unpack the macOS files on macOS only. Windows and most Linux unzip tools drop the executable bits and the code
   signatures that the installer checks.
@@ -76,19 +76,19 @@ stuck somewhere, tell us where, and the guide gets fixed.
 ## On Windows: IntelXe Manager for Windows
 
 Stages 2 and 4 change the EFI. You can make them from Windows, on the same PC or on another one. The recommended way
-there is **IntelXe Manager for Windows** (`IntelXeManager-0.1.7-win-x64.zip`). `IntelXe-EFI.ps1` in the `-efi.zip`
+there is **IntelXe Manager for Windows** (`IntelXeManager-0.1.8-win-x64.zip`). `IntelXe-EFI.ps1` in the `-efi.zip`
 makes the same changes from a script or the command line.
 
-1. Download `IntelXeManager-0.1.7-win-x64.zip` and `intel-gpu-macos-driver-0.1.7-efi.zip` from the release page.
+1. Download `IntelXeManager-0.1.8-win-x64.zip` and `intel-gpu-macos-driver-0.1.8-efi.zip` from the release page.
 2. Check the app's zip before you unpack it. In PowerShell, in the download folder:
 
    ```powershell
-   Get-FileHash .\IntelXeManager-0.1.7-win-x64.zip -Algorithm SHA256
+   Get-FileHash .\IntelXeManager-0.1.8-win-x64.zip -Algorithm SHA256
    ```
 
-   Its SHA-256 must be the one listed for it in `intel-gpu-macos-driver-0.1.7.sha256` on the release page.
+   Its SHA-256 must be the one listed for it in `intel-gpu-macos-driver-0.1.8.sha256` on the release page.
 3. Unpack both zips into the same folder (right-click > Extract All).
-4. Start `IntelXeManager.exe` in `IntelXeManager-0.1.7-win-x64`. "Windows protected your PC"? Press *More info* >
+4. Start `IntelXeManager.exe` in `IntelXeManager-0.1.8-win-x64`. "Windows protected your PC"? Press *More info* >
    *Run anyway* (why: below).
 
 Then use its **EFI** page for stages 2 and 4 (stage 2 and stage 4 below, "On Windows").
@@ -260,12 +260,12 @@ OpenCore's DEBUG build is slow enough to hide this.
 
 The app walks you through stages 3 and 4. It shows each change and asks for your password before it makes it.
 
-1. Download `IntelXe-Manager-0.1.7.zip` in Terminal and unpack it into your Applications folder:
+1. Download `IntelXe-Manager-0.1.8.zip` in Terminal and unpack it into your Applications folder:
 
    ```sh
    cd ~/Downloads
-   curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.7/IntelXe-Manager-0.1.7.zip
-   mkdir -p ~/Applications && ditto -x -k IntelXe-Manager-0.1.7.zip ~/Applications
+   curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.8/IntelXe-Manager-0.1.8.zip
+   mkdir -p ~/Applications && ditto -x -k IntelXe-Manager-0.1.8.zip ~/Applications
    open ~/Applications/"IntelXe Manager.app"
    ```
 
@@ -275,7 +275,7 @@ The app walks you through stages 3 and 4. It shows each change and asks for your
 2. On its first start, the app opens its **setup assistant**. It takes you through the next steps, one page at a time.
 3. Stage 2 not done yet? On **EFI (OpenCore)**, press *Change these settings* under "Settings (stage 2)". Reboot and
    open the app again. The assistant goes on where it stopped.
-4. **Driver:** press *Download v0.1.7*, then *Install this package*. **Do not reboot yet.**
+4. **Driver:** press *Download v0.1.8*, then *Install this package*. **Do not reboot yet.**
 5. **EFI (OpenCore):** press *Make these changes* under "IntelXe.kext and SSDT-ARCOFF (stage 4)".
 6. Reboot, then do the checks at the end of stage 4.
 
@@ -290,7 +290,7 @@ The app also repairs, undoes and uninstalls the driver, and installs the optiona
   Its first step can prepare Safari's setting in the same change (*Also prepare Safari on the GPU*).
 - Without the assistant, do the same steps by hand on the app's pages.
 - **Overview** shows what the driver needs (macOS, SIP, the AMFI boot-arg, the card) and what is installed.
-- *Download v0.1.7* fetches the package for your macOS. It checks that the release's checksum list is signed with the
+- *Download v0.1.8* fetches the package for your macOS. It checks that the release's checksum list is signed with the
   project's key and compares the package with it. The EFI page takes its files from this package too.
 - The install needs stage 2: it refuses to run without relaxed SIP and the AMFI boot-arg. If OpenCore did not record
   the EFI it booted from, choose the partition first, or *Use an EFI folder…*.
@@ -313,9 +313,9 @@ its SSD. *Undo* on a real EFI and a whole install from a fresh macOS were not re
 
    ```sh
    cd ~/Downloads
-   curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.7/intel-gpu-macos-driver-0.1.7-tahoe.zip
-   ditto -x -k intel-gpu-macos-driver-0.1.7-tahoe.zip .
-   cd intel-gpu-macos-driver-0.1.7-tahoe
+   curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.8/intel-gpu-macos-driver-0.1.8-tahoe.zip
+   ditto -x -k intel-gpu-macos-driver-0.1.8-tahoe.zip .
+   cd intel-gpu-macos-driver-0.1.8-tahoe
    ```
 
    Downloaded with a browser instead? Unpack it with a double click, open Terminal in the folder and run
@@ -392,7 +392,7 @@ and `system_volume_state`: `pending` between `ssv-install.sh --apply` and the re
 ## 4. IntelXe.kext and SSDT-ARCOFF (the EFI)
 
 **After the driver is installed, before the next macOS boot.** Take the files from
-`intel-gpu-macos-driver-0.1.7-efi.zip`. The macOS package has the same files under `EFI/OC/`. Mount the EFI partition
+`intel-gpu-macos-driver-0.1.8-efi.zip`. The macOS package has the same files under `EFI/OC/`. Mount the EFI partition
 as in stage 2. On the PC itself: `sudo diskutil mount disk0s1`, with your partition.
 
 On the PC itself, `efi.sh` in the macOS package does steps 1 to 3 for you. The IntelXe Manager app's EFI page does
@@ -544,9 +544,9 @@ In Terminal:
 
    ```sh
    cd ~/Downloads
-   curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.7/intel-gpu-macos-driver-0.1.7-zink-gl.zip
-   ditto -x -k intel-gpu-macos-driver-0.1.7-zink-gl.zip .
-   cd intel-gpu-macos-driver-0.1.7-zink-gl
+   curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.8/intel-gpu-macos-driver-0.1.8-zink-gl.zip
+   ditto -x -k intel-gpu-macos-driver-0.1.8-zink-gl.zip .
+   cd intel-gpu-macos-driver-0.1.8-zink-gl
    ```
 2. Install it:
 
@@ -596,8 +596,8 @@ a 64-bit Wine prefix.
 
    ```sh
    cd ~/Downloads
-   ditto -x -k intel-gpu-macos-driver-0.1.7-vulkan.zip .
-   cd intel-gpu-macos-driver-0.1.7-vulkan
+   ditto -x -k intel-gpu-macos-driver-0.1.8-vulkan.zip .
+   cd intel-gpu-macos-driver-0.1.8-vulkan
    sudo ./install.sh                   # /Library/IntelXe/Vulkan; backs up what it replaces
    ```
 2. Test it:
@@ -685,13 +685,6 @@ scales each frame down to the panel. The override goes where other HiDPI tools p
 (`/Library/Displays/Contents/Resources/Overrides`).
 
 **How far this was tested:** on a 2560x1440 monitor only; sizes for other monitors are untested.
-
-**Known: the first seconds after a restart.** While the modes are on, macOS starts the desktop in the 1280x720 size and
-switches to your chosen size only once you are logged in. For about 10 seconds a half-size copy of the wallpaper can sit
-in the top-left quarter of the screen, over other windows, until the Dock catches up. This is macOS: with automatic
-login it applies the saved display setting only after login, and its default for a monitor with HiDPI sizes is the 2x
-one. Nothing in the override changes that (tested on 26.7.1). If it bothers you and you don't use a HiDPI size, turn
-the modes off.
 
 ## If it does not come up
 
@@ -797,7 +790,7 @@ The stage 2 settings stay in `config.plist` until you change them back.
 
 A new release installs over the old one. Every earlier build takes the same four steps, on the PC, in macOS:
 
-1. Install the package: the app's Driver page (*Download v0.1.7*, then *Install this package*), or
+1. Install the package: the app's Driver page (*Download v0.1.8*, then *Install this package*), or
    `sudo ./install.sh --apply`.
 2. **Replace `IntelXe.kext` in the EFI before you restart:** the app's EFI page, or `sudo ./efi.sh --apply`.
 3. Installed the system-volume copy for Safari (3.3)? Install this package's too: the Driver page's *Safari and

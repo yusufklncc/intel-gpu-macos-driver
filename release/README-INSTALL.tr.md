@@ -1,4 +1,4 @@
-# intel-gpu-macos-driver 0.1.7: macOS 26 Tahoe için kurulum (Intel Arc B580 / B570)
+# intel-gpu-macos-driver 0.1.8: macOS 26 Tahoe için kurulum (Intel Arc B580 / B570)
 
 [English](README-INSTALL.md)
 
@@ -36,16 +36,16 @@ Bu sürücünün eski bir sürümünü kullanıyorsanız doğrudan [Yükseltme](
 - **Kartın DisplayPort çıkışına bağlı tek monitör**.
 - USB belleği hazırlamak ve EFI'yi düzenlemek için Windows, Linux ya da macOS çalışan herhangi bir bilgisayar. Mac şart
   değil.
-- [Sürüm sayfasından](https://github.com/yusufklncc/intel-gpu-macos-driver/releases/tag/v0.1.7) şu dosyalar:
+- [Sürüm sayfasından](https://github.com/yusufklncc/intel-gpu-macos-driver/releases/tag/v0.1.8) şu dosyalar:
 
   | Dosya | İçinde ne var | Nerede açılır |
   |---|---|---|
-  | `intel-gpu-macos-driver-0.1.7-efi.zip` | OpenCore parçaları: `IntelXe.kext`, `SSDT-ARCOFF.aml` ve kaynağı, `HybridPM.kext` (isteğe bağlı, [hibrit Intel işlemciler](#hibrit-intel-işlemciler-12-14-nesil-hybridpmkext)); Windows'ta 2. ve 4. aşamaları yapan betik `IntelXe-EFI.ps1` | herhangi bir sistemde |
-  | `IntelXeManager-0.1.7-win-x64.zip` | Windows için IntelXe Manager: 2. ve 4. aşamalar düğmelerle, bilgisayarın denetimi ve tanılama raporu ([aşağıda](#windowsta-windows-için-intelxe-manager)); `-efi.zip`'i kullanır | Windows 10 ya da 11 (x64) |
-  | `IntelXe-Manager-0.1.7.zip` | IntelXe Manager uygulaması: 3. ve 4. aşamalar (ve sonraki güncellemeler) Terminal yerine düğmelerle; bir sonraki satırdaki dosyayı kendisi indirir | bilgisayardaki macOS'ta |
-  | `intel-gpu-macos-driver-0.1.7-tahoe.zip` | geri kalan her şey, `install.sh` ve `efi.sh` dahil | **bilgisayardaki macOS'ta** (3. aşama) |
-  | `intel-gpu-macos-driver-0.1.7-zink-gl.zip` | isteğe bağlı: LWJGL oyunları için zink üzerinden OpenGL | bilgisayardaki macOS'ta, 4. aşamadan sonra |
-  | `intel-gpu-macos-driver-0.1.7-vulkan.zip` | isteğe bağlı, deneysel (sürümde varsa): Wine oyunları için Vulkan (DXVK, vkd3d-proton) | bilgisayardaki macOS'ta, 4. aşamadan sonra |
+  | `intel-gpu-macos-driver-0.1.8-efi.zip` | OpenCore parçaları: `IntelXe.kext`, `SSDT-ARCOFF.aml` ve kaynağı, `HybridPM.kext` (isteğe bağlı, [hibrit Intel işlemciler](#hibrit-intel-işlemciler-12-14-nesil-hybridpmkext)); Windows'ta 2. ve 4. aşamaları yapan betik `IntelXe-EFI.ps1` | herhangi bir sistemde |
+  | `IntelXeManager-0.1.8-win-x64.zip` | Windows için IntelXe Manager: 2. ve 4. aşamalar düğmelerle, bilgisayarın denetimi ve tanılama raporu ([aşağıda](#windowsta-windows-için-intelxe-manager)); `-efi.zip`'i kullanır | Windows 10 ya da 11 (x64) |
+  | `IntelXe-Manager-0.1.8.zip` | IntelXe Manager uygulaması: 3. ve 4. aşamalar (ve sonraki güncellemeler) Terminal yerine düğmelerle; bir sonraki satırdaki dosyayı kendisi indirir | bilgisayardaki macOS'ta |
+  | `intel-gpu-macos-driver-0.1.8-tahoe.zip` | geri kalan her şey, `install.sh` ve `efi.sh` dahil | **bilgisayardaki macOS'ta** (3. aşama) |
+  | `intel-gpu-macos-driver-0.1.8-zink-gl.zip` | isteğe bağlı: LWJGL oyunları için zink üzerinden OpenGL | bilgisayardaki macOS'ta, 4. aşamadan sonra |
+  | `intel-gpu-macos-driver-0.1.8-vulkan.zip` | isteğe bağlı, deneysel (sürümde varsa): Wine oyunları için Vulkan (DXVK, vkd3d-proton) | bilgisayardaki macOS'ta, 4. aşamadan sonra |
 
   macOS dosyalarını yalnızca macOS'ta açın. Windows ve çoğu Linux arşiv aracı, çalıştırma izinlerini ve kurulum betiğinin
   denetlediği kod imzalarını korumaz.
@@ -81,20 +81,20 @@ bildirirseniz rehberi düzeltiriz.
 ## Windows'ta: Windows için IntelXe Manager
 
 2. ve 4. aşamalar EFI'yi değiştirir. Bunları Windows'tan, aynı bilgisayarda ya da başka bir bilgisayarda yapabilirsiniz.
-Orada önerilen yol **Windows için IntelXe Manager** (`IntelXeManager-0.1.7-win-x64.zip`). `-efi.zip`'teki
+Orada önerilen yol **Windows için IntelXe Manager** (`IntelXeManager-0.1.8-win-x64.zip`). `-efi.zip`'teki
 `IntelXe-EFI.ps1` aynı değişiklikleri bir betikle ya da komut satırından yapar.
 
-1. Sürüm sayfasından `IntelXeManager-0.1.7-win-x64.zip` ve `intel-gpu-macos-driver-0.1.7-efi.zip` dosyalarını indirin.
+1. Sürüm sayfasından `IntelXeManager-0.1.8-win-x64.zip` ve `intel-gpu-macos-driver-0.1.8-efi.zip` dosyalarını indirin.
 2. Uygulamanın zip'ini açmadan önce denetleyin. PowerShell'de, indirme klasöründe:
 
    ```powershell
-   Get-FileHash .\IntelXeManager-0.1.7-win-x64.zip -Algorithm SHA256
+   Get-FileHash .\IntelXeManager-0.1.8-win-x64.zip -Algorithm SHA256
    ```
 
-   SHA-256'sı, sürüm sayfasındaki `intel-gpu-macos-driver-0.1.7.sha256` listesinde bu dosya için yazan değerle aynı
+   SHA-256'sı, sürüm sayfasındaki `intel-gpu-macos-driver-0.1.8.sha256` listesinde bu dosya için yazan değerle aynı
    olmalı.
 3. İki zip'i de aynı klasöre çıkarın (sağ tık > Tümünü Ayıkla).
-4. `IntelXeManager-0.1.7-win-x64` içindeki `IntelXeManager.exe`'yi başlatın. "Windows bilgisayarınızı korudu" mu
+4. `IntelXeManager-0.1.8-win-x64` içindeki `IntelXeManager.exe`'yi başlatın. "Windows bilgisayarınızı korudu" mu
    çıktı? *Ek bilgi* > *Yine de çalıştır*'a basın (nedeni aşağıda).
 
 Sonra 2. ve 4. aşamalar için uygulamanın **EFI** sayfasını kullanın (aşağıda 2. ve 4. aşamalarda, "Windows'ta").
@@ -269,12 +269,12 @@ panik veriyor. OpenCore'un DEBUG derlemesi bu sorunu gizleyecek kadar yavaş.
 Uygulama 3. ve 4. aşamalarda size adım adım yol gösterir. Her değişikliği yapmadan önce size gösterir ve parolanızı
 ister. Arayüz, sistem dilinize göre İngilizce ya da Türkçedir; burada Türkçe arayüzdeki adlar kullanılıyor.
 
-1. `IntelXe-Manager-0.1.7.zip`'i Terminal'den indirin ve Uygulamalar klasörünüze çıkarın:
+1. `IntelXe-Manager-0.1.8.zip`'i Terminal'den indirin ve Uygulamalar klasörünüze çıkarın:
 
    ```sh
    cd ~/Downloads
-   curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.7/IntelXe-Manager-0.1.7.zip
-   mkdir -p ~/Applications && ditto -x -k IntelXe-Manager-0.1.7.zip ~/Applications
+   curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.8/IntelXe-Manager-0.1.8.zip
+   mkdir -p ~/Applications && ditto -x -k IntelXe-Manager-0.1.8.zip ~/Applications
    open ~/Applications/"IntelXe Manager.app"
    ```
 
@@ -284,7 +284,7 @@ ister. Arayüz, sistem dilinize göre İngilizce ya da Türkçedir; burada Türk
 2. Uygulama ilk açılışta **kurulum yardımcısını** başlatır. Yardımcı sonraki adımlarda sayfa sayfa ilerler.
 3. 2. aşamayı henüz yapmadınız mı? **EFI (OpenCore)** sayfasında "Ayarlar (2. aşama)" altında *Bu ayarları
    değiştir*'e basın. Yeniden başlatıp uygulamayı yeniden açın. Yardımcı kaldığı yerden devam eder.
-4. **Sürücü:** *v0.1.7 sürümünü indir*'e, sonra *Bu paketi kur*'a basın. **Henüz yeniden başlatmayın.**
+4. **Sürücü:** *v0.1.8 sürümünü indir*'e, sonra *Bu paketi kur*'a basın. **Henüz yeniden başlatmayın.**
 5. **EFI (OpenCore):** "IntelXe.kext ve SSDT-ARCOFF (4. aşama)" altında *Bu değişiklikleri yap*'a basın.
 6. Yeniden başlatın, sonra 4. aşamanın sonundaki denetimleri yapın.
 
@@ -299,7 +299,7 @@ Uygulama ayrıca sürücüyü onarır, geri alır, kaldırır ve isteğe bağlı
   biter. İlk adımda Safari'nin ayarını da aynı değişikliğe katabilir (*Safari'yi de GPU için hazırla*).
 - Yardımcıyı kullanmadan aynı adımları uygulamanın sayfalarında elle de yapabilirsiniz.
 - **Genel bakış**, sürücünün gereksinimlerini (macOS, SIP, AMFI boot-arg'ı, kart) ve nelerin kurulu olduğunu gösterir.
-- *v0.1.7 sürümünü indir* macOS'unuza uygun paketi indirir. Sürümün sağlama listesinin projenin anahtarıyla imzalı
+- *v0.1.8 sürümünü indir* macOS'unuza uygun paketi indirir. Sürümün sağlama listesinin projenin anahtarıyla imzalı
   olduğunu denetler ve paketi listeyle karşılaştırır. EFI sayfası da dosyalarını bu paketten alır.
 - Kurulum 2. aşamaya bağlıdır: SIP gevşetilmemişse ve AMFI boot-arg'ı yoksa kurulum başlamaz. OpenCore açıldığı EFI'yi
   kaydetmediyse önce bölümü seçin ya da *Bir EFI klasörü kullan…* ile bir klasör seçin.
@@ -324,9 +324,9 @@ Gerçek bir EFI'de *Geri al* düğmesi ve temiz bir macOS'ta uygulamayla baştan
 
    ```sh
    cd ~/Downloads
-   curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.7/intel-gpu-macos-driver-0.1.7-tahoe.zip
-   ditto -x -k intel-gpu-macos-driver-0.1.7-tahoe.zip .
-   cd intel-gpu-macos-driver-0.1.7-tahoe
+   curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.8/intel-gpu-macos-driver-0.1.8-tahoe.zip
+   ditto -x -k intel-gpu-macos-driver-0.1.8-tahoe.zip .
+   cd intel-gpu-macos-driver-0.1.8-tahoe
    ```
 
    Tarayıcıyla mı indirdiniz? Arşivi çift tıklayarak açın, klasörde bir Terminal penceresi açın ve önce
@@ -403,7 +403,7 @@ yeniden başlatma arasında `pending`, sonra `same`.
 
 ## 4. IntelXe.kext ve SSDT-ARCOFF (EFI)
 
-**Sürücü kurulduktan sonra, macOS bir daha açılmadan önce.** Dosyaları `intel-gpu-macos-driver-0.1.7-efi.zip`'ten
+**Sürücü kurulduktan sonra, macOS bir daha açılmadan önce.** Dosyaları `intel-gpu-macos-driver-0.1.8-efi.zip`'ten
 alın. macOS paketinde de `EFI/OC/` altında aynıları var. EFI bölümünü 2. aşamadaki gibi bağlayın. Kurulacak
 bilgisayarın kendisindeyseniz bölüm adını kendinizinkiyle değiştirerek `sudo diskutil mount disk0s1` komutunu
 çalıştırın.
@@ -561,9 +561,9 @@ Terminal'de:
 
    ```sh
    cd ~/Downloads
-   curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.7/intel-gpu-macos-driver-0.1.7-zink-gl.zip
-   ditto -x -k intel-gpu-macos-driver-0.1.7-zink-gl.zip .
-   cd intel-gpu-macos-driver-0.1.7-zink-gl
+   curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.8/intel-gpu-macos-driver-0.1.8-zink-gl.zip
+   ditto -x -k intel-gpu-macos-driver-0.1.8-zink-gl.zip .
+   cd intel-gpu-macos-driver-0.1.8-zink-gl
    ```
 2. Kurun:
 
@@ -615,8 +615,8 @@ kurulu olması ve 64 bit bir Wine öneki gerekir.
 
    ```sh
    cd ~/Downloads
-   ditto -x -k intel-gpu-macos-driver-0.1.7-vulkan.zip .
-   cd intel-gpu-macos-driver-0.1.7-vulkan
+   ditto -x -k intel-gpu-macos-driver-0.1.8-vulkan.zip .
+   cd intel-gpu-macos-driver-0.1.8-vulkan
    sudo ./install.sh                   # /Library/IntelXe/Vulkan; değiştirdiklerini yedekler
    ```
 2. Deneyin:
@@ -706,13 +706,6 @@ da her kareyi panelin çözünürlüğüne küçültür. Ekran ayarı, diğer Hi
 (`/Library/Displays/Contents/Resources/Overrides`).
 
 **Ne kadar denendi:** yalnızca 2560x1440 bir monitörde; başka monitörlerde boyutlar denenmedi.
-
-**Bilinen durum: yeniden başlattıktan sonraki ilk saniyeler.** Modlar açıkken macOS masaüstünü 1280x720 boyutunda
-başlatır, seçtiğiniz boyuta ancak oturum açıldığında geçer. Yaklaşık 10 saniye boyunca ekranın sol üst çeyreğinde,
-diğer pencerelerin üstünde duvar kağıdının yarım boyutlu bir kopyası kalabilir; Dock yetişince kaybolur. Bu macOS'tan
-gelir: otomatik girişte kayıtlı ekran ayarını oturum açıldıktan sonra uygular, HiDPI boyutları olan bir monitörde
-varsayılanı da 2x boyuttur. Ekran ayarında bunu değiştiren bir şey yok (26.7.1'de denendi). Rahatsız ediyorsa ve HiDPI
-boyutu kullanmıyorsanız modları kapatın.
 
 ## Açılmazsa
 
@@ -828,7 +821,7 @@ EFI'nin köküne yazar.
 Yeni bir sürüm eskisinin üzerine kurulur. Kurulu sürümünüz hangisi olursa olsun aynı dört adımı bilgisayarda, macOS'ta
 yaparsınız:
 
-1. Paketi kurun: uygulamanın Sürücü sayfası (*v0.1.7 sürümünü indir*, sonra *Bu paketi kur*) ya da
+1. Paketi kurun: uygulamanın Sürücü sayfası (*v0.1.8 sürümünü indir*, sonra *Bu paketi kur*) ya da
    `sudo ./install.sh --apply`.
 2. **Yeniden başlatmadan önce EFI'deki `IntelXe.kext`'i değiştirin:** uygulamanın EFI sayfası ya da
    `sudo ./efi.sh --apply`.

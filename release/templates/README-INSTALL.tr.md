@@ -707,6 +707,13 @@ da her kareyi panelin çözünürlüğüne küçültür. Ekran ayarı, diğer Hi
 
 **Ne kadar denendi:** yalnızca 2560x1440 bir monitörde; başka monitörlerde boyutlar denenmedi.
 
+**Bilinen durum: yeniden başlattıktan sonraki ilk saniyeler.** Modlar açıkken macOS masaüstünü 1280x720 boyutunda
+başlatır, seçtiğiniz boyuta ancak oturum açıldığında geçer. Yaklaşık 10 saniye boyunca ekranın sol üst çeyreğinde,
+diğer pencerelerin üstünde duvar kağıdının yarım boyutlu bir kopyası kalabilir; Dock yetişince kaybolur. Bu macOS'tan
+gelir: otomatik girişte kayıtlı ekran ayarını oturum açıldıktan sonra uygular, HiDPI boyutları olan bir monitörde
+varsayılanı da 2x boyuttur. Ekran ayarında bunu değiştiren bir şey yok (26.7.1'de denendi). Rahatsız ediyorsa ve HiDPI
+boyutu kullanmıyorsanız modları kapatın.
+
 ## Açılmazsa
 
 Geri dönüş yolu hep aynıdır: çalışan bir EFI'si olan USB belleğiniz ya da güvenli mod.
@@ -841,6 +848,26 @@ bulursunuz.
   `IntelXe-EFI.ps1` onu değiştirir. Elle de kopyalayabilirsiniz.
 - `config.plist` kaydı olduğu gibi kalır. Kullanılıyorsa `HybridPM.kext`'i de aynı adım değiştirir.
 
+**0.1.7'den:** dört adımı yapın. 0.1.8, `IntelXe.kext`'i (2. adım) ve `IntelXeFB.kext`'i (1. adım) değiştiriyor;
+başka bir şey gerekmiyor.
+
+0.1.8'de neler değişti:
+
+- **Başka bir uygulama GPU belleğini bırakırken hesaplama yapan bir programda GPU hatası yok** (`MEMORY_CAT_ERROR`;
+  0.1.7'nin bilinen sorunu: Safari açıkken Geekbench 7 OpenCL): `IntelXe.kext`.
+- **Yoğun bulanıklık yenileme hızına yetişiyor:** kareler yenileme anını kaçırmayı sürdürdükçe GPU saat takviyesi
+  (display boost), GPU saatini kaçırmalar bitene kadar adım adım yükseltiyor (backdrop blur'la dolu bir web sayfası:
+  180 Hz'de 90 -> 173-177 fps). Video oynatırken ve masaüstü boştayken çekilen güç eskisiyle aynı: `IntelXe.kext`.
+- **Açılışta kapalı ya da bekleme modunda olan bir monitör, açıldığında bütün modlarını alıyor:** `IntelXeFB.kext`
+  EDID'sini yeniden okuyup mod listesini ve VRR'yi yeniden kuruyor. Önceden 165 Hz'de ya da 25 modluk sabit bir
+  listede kalabiliyordu.
+- İki IntelXe Manager uygulaması da sürüm numarası dışında aynı; Xe tarama belleği görüntüsü hâlâ
+  `xe-probe-stick-0.1.0.img.zip`.
+
+0.1.8'den beri bir şey sorun mu çıkarıyor? `sudo sysctl debug.intelxe.disp_boost_misses=0`, bir sonraki yeniden
+başlatmaya kadar 0.1.7'nin GPU saat takviyesine döner (yalnızca GPU boştayken bir pencere açıldığında). Bir sorunu
+çözüyorsa lütfen bunu belirterek bir rapor gönderin ([Sorun bildirmek](#sorun-bildirmek)).
+
 **0.1.6'dan:** dört adımı yapın. 0.1.7, `IntelXe.kext`'i (2. adım), iki kopyadaki Metal sürücüsünü ve Mesa'nın
 Vulkan sürücüsünü (3. adım, Safari için) değiştiriyor. Ardından **yeniden başlattıktan sonra simge önbelleklerini bir
 kez temizleyin**: 0.1.6'nın bir katmanı eksik çizdiği uygulama simgeleri macOS'un simge önbelleklerinde kalır ve
@@ -931,8 +958,8 @@ her biri bir satır olarak yazılır. Bu ayarlar, ayardan sonra başlayan süre�
 sürücüsünü ancak böyle kullanır. 0.1.4'ün getirdikleri: `IntelXe.kext` (EFI'de), `IntelXeFB.kext`, `NMXAccel.kext` ve
 Metal sürücüsü yenilendi (lock V2, çevirici düzeltmesi, B570'in kimliği, GPU saati ve sıcaklık okumaları, doğrudan
 gönderim). 0.1.4, 0.1.3'ün Mesa'sını ve video kodeklerini korumuştu; 0.1.5 onları da yeniliyor. Uygulamalar çalışırken
-GPU saatini yüksek tutan GuC düşük gecikme ipucu 0.1.4'ten beri varsayılan olarak kapalı. Açıkken, testlerde GPU uzun
-süre boşta kaldıktan sonra GPU hatası görüldü. Uygulamanın *Güç ve uygulama* sayfasından (*Uygulamalar için hızlı GPU
+GPU saatini yüksek tutan GuC düşük gecikme ipucu 0.1.4'ten beri varsayılan olarak kapalı; 17 Kasım 2026'da yeniden
+ölçüldüğünde artık bir kazanç sağlamıyordu. Uygulamanın *Güç ve uygulama* sayfasından (*Uygulamalar için hızlı GPU
 yanıtı*) ya da `sudo touch /Library/GPUBundles/NVMTLDriver.low-latency` ile açabilirsiniz. 0.1.4'te doğrudan gönderim
 de kapalıydı; 0.1.5'ten itibaren varsayılan olarak açık, `-intelxe_nodirect` boot-arg'ı onu kapatır.
 

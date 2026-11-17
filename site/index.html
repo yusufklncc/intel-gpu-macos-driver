@@ -62,14 +62,14 @@
 <!-- ================= hero ================= -->
 <section class="hero">
   <div class="wrap">
-    <a class="pill" data-notes href="https://github.com/yusufklncc/intel-gpu-macos-driver/releases/latest"><b><span lang="en">New</span><span lang="tr">Yeni</span> <span data-version>0.1.7</span></b><span lang="en">No kernel panic at shutdown, app icons with all their layers, blur and translucent windows much lighter on the GPU, no false panic warning in IntelXe Manager</span><span lang="tr">Kapanışta çekirdek paniği yok, uygulama simgeleri eksiksiz çiziliyor, bulanıklık ve saydam pencereler GPU'yu çok daha az yoruyor, IntelXe Manager'da yersiz panik uyarısı yok</span> →</a>
+    <a class="pill" data-notes href="https://github.com/yusufklncc/intel-gpu-macos-driver/releases/latest"><b><span lang="en">New</span><span lang="tr">Yeni</span> <span data-version>0.1.8</span></b><span lang="en">No GPU faults in OpenCL apps while Safari is open, heavy blur at the full refresh rate, a monitor that was off at boot gets all its modes</span><span lang="tr">Safari açıkken OpenCL uygulamalarında GPU hatası yok, yoğun bulanıklık tam yenileme hızında, açılışta kapalı olan monitör bütün modlarını alıyor</span> →</a>
     <h1><span lang="en">Your Intel Arc card,<br><em>running macOS.</em></span><span lang="tr">Intel Arc kartınız,<br><em>macOS'ta çalışıyor.</em></span></h1>
     <p class="lede">
       <span lang="en">A Metal driver for the Arc B580 and B570 on macOS 26 Tahoe. It brings the GPU up the way Linux's <code>xe</code> driver does, runs Mesa's Vulkan driver on top and implements Metal on Vulkan: the desktop, Metal apps and games, Safari with WebGPU and hardware video run on the card.</span>
       <span lang="tr">macOS 26 Tahoe'da Arc B580 ve B570 için bir Metal sürücüsü. GPU'yu Linux'un <code>xe</code> sürücüsü gibi başlatıyor, üzerinde Mesa'nın Vulkan sürücüsünü çalıştırıyor ve Metal'i Vulkan'ın üzerine kuruyor: masaüstü, Metal uygulamaları ve oyunlar, WebGPU destekli Safari ve donanım video hızlandırması kartta çalışıyor.</span>
     </p>
     <div class="hero-ctas">
-      <a class="btn btn-primary" href="#download"><span lang="en">Get <span data-version>0.1.7</span></span><span lang="tr"><span data-version>0.1.7</span> sürümünü indir</span></a>
+      <a class="btn btn-primary" href="#download"><span lang="en">Get <span data-version>0.1.8</span></span><span lang="tr"><span data-version>0.1.8</span> sürümünü indir</span></a>
       <a class="btn btn-ghost" href="#install"><span lang="en">How to install</span><span lang="tr">Nasıl kurulur</span></a>
     </div>
     <p class="meta">macOS 26 Tahoe · Arc B580 / B570 · OpenCore · <span lang="en">free, open source, noncommercial</span><span lang="tr">ücretsiz, açık kaynak, ticari olmayan</span></p>
@@ -286,7 +286,7 @@
       <div class="issue reveal"><h3><span lang="en">One monitor</span><span lang="tr">Tek monitör</span></h3><p><span lang="en">One DisplayPort monitor on the card; a second display is not supported yet.</span><span lang="tr">Kartta yalnızca tek DisplayPort monitör çalışıyor; ikinci ekran henüz desteklenmiyor.</span></p></div>
       <div class="issue reveal"><h3><span lang="en">Relaxed security</span><span lang="tr">Gevşetilen güvenlik ayarları</span></h3><p><span lang="en">Unsigned kexts need relaxed SIP and AMFI, and Safari on the GPU needs a copy of the driver on the system volume (a macOS update removes it; the app notices and can put it back).</span><span lang="tr">İmzasız kext'ler için SIP'in ve AMFI'nin gevşetilmesi gerekiyor; Safari'nin GPU'da çalışması için de sürücünün sistem diskinde bir kopyası olmalı (macOS güncellemesi bu kopyayı siliyor; uygulama bunu fark edip geri koyabiliyor).</span></p></div>
       <div class="issue reveal"><h3><span lang="en">After login</span><span lang="tr">Girişten sonra</span></h3><p><span lang="en">The first seconds after login are less smooth than later, and the login screen shows a light grey band after a restart.</span><span lang="tr">Girişten sonraki ilk saniyeler sonrasına göre daha az akıcı; yeniden başlattıktan sonra giriş ekranında açık gri bir şerit görünüyor.</span></p></div>
-      <div class="issue reveal"><h3><span lang="en">Some speed held back</span><span lang="tr">Hızın bir kısmı henüz kapalı</span></h3><p><span lang="en">The GuC low-latency hint, which keeps the GPU clock up for apps, stays opt-in while a GPU fault after a long idle is open. Direct submission is on by default from 0.1.5 (Geekbench Metal 97.5-98.9k, OpenCL 93.3-94.0k on 0.1.4 with it on).</span><span lang="tr">Uygulamalar için GPU saatini yüksek tutan GuC düşük gecikme ipucu, uzun süre boşta kaldıktan sonra görülen GPU hatası çözülene kadar isteğe bağlı kalacak. Doğrudan gönderim (direct submission) 0.1.5'ten beri varsayılan olarak açık (0.1.4'te açıkken Geekbench Metal 97,5-98,9k, OpenCL 93,3-94,0k).</span></p></div>
+      <div class="issue reveal"><h3><span lang="en">OpenCL behind Windows</span><span lang="tr">OpenCL, Windows'un gerisinde</span></h3><p><span lang="en">Geekbench 7 OpenCL is about 90k (17 Nov) against 108.5k on Windows. Its Background Blur and Super Resolution tests are furthest behind: the GPU waits on the app between short jobs, and no quick driver fix is known yet.</span><span lang="tr">Geekbench 7 OpenCL yaklaşık 90k (17 Kasım), Windows'ta 108,5k. En geride kalanlar Background Blur ve Super Resolution testleri: GPU kısa işler arasında uygulamayı bekliyor; sürücü tarafında hızlı bir çözüm de henüz bilinmiyor.</span></p></div>
       <div class="issue reveal"><h3><span lang="en">Tested on one machine</span><span lang="tr">Tek makinede test edildi</span></h3><p><span lang="en">One PC, one B580. The B570, and an EFI that the Windows app or script prepared on a PC that then boots, are untested: reports are welcome.</span><span lang="tr">Tek bilgisayar, tek B580. B570 ve Windows uygulamasının ya da betiğinin hazırladığı bir EFI ile gerçek bir bilgisayarın açılması henüz test edilmedi: raporlarınızı bekliyoruz.</span></p></div>
     </div>
   </div>
@@ -368,32 +368,32 @@
   <div class="wrap">
     <div class="section-head center reveal">
       <span class="eyebrow"><span lang="en">Download</span><span lang="tr">İndir</span></span>
-      <h2><span lang="en">Release</span><span lang="tr">Sürüm</span> <em data-version>0.1.7</em></h2>
+      <h2><span lang="en">Release</span><span lang="tr">Sürüm</span> <em data-version>0.1.8</em></h2>
       <p class="lede"><span lang="en">Start with the app: it downloads the right package for your macOS itself.</span><span lang="tr">Uygulamayla başlayın: macOS sürümünüze uygun paketi kendisi indiriyor.</span></p>
     </div>
     <div class="downloads">
       <a class="dl main reveal" data-asset="IntelXe-Manager-" href="https://github.com/yusufklncc/intel-gpu-macos-driver/releases/latest">
-        <span class="name">IntelXe-Manager-0.1.7.zip</span>
+        <span class="name">IntelXe-Manager-0.1.8.zip</span>
         <h3>IntelXe Manager</h3>
         <p><span lang="en">The app: setup assistant, install, EFI, updates. macOS on the PC.</span><span lang="tr">Uygulama: kurulum yardımcısı, kurulum, EFI, güncellemeler. Bilgisayardaki macOS'ta çalışır.</span></p>
         <span class="size">4.1 MB</span></a>
       <a class="dl reveal" data-asset="-tahoe.zip" href="https://github.com/yusufklncc/intel-gpu-macos-driver/releases/latest">
-        <span class="name">intel-gpu-macos-driver-0.1.7-tahoe.zip</span>
+        <span class="name">intel-gpu-macos-driver-0.1.8-tahoe.zip</span>
         <h3><span lang="en">Driver for Tahoe</span><span lang="tr">Tahoe için sürücü</span></h3>
         <p><span lang="en">Everything for macOS 26, with install.sh and efi.sh for Terminal.</span><span lang="tr">macOS 26 için her şey; Terminal'den kurmak için install.sh ve efi.sh dahil.</span></p>
         <span class="size">126 MB</span></a>
       <a class="dl reveal" data-asset="-efi.zip" href="https://github.com/yusufklncc/intel-gpu-macos-driver/releases/latest">
-        <span class="name">intel-gpu-macos-driver-0.1.7-efi.zip</span>
+        <span class="name">intel-gpu-macos-driver-0.1.8-efi.zip</span>
         <h3><span lang="en">OpenCore pieces</span><span lang="tr">OpenCore parçaları</span></h3>
         <p><span lang="en">IntelXe.kext, SSDT-ARCOFF, HybridPM.kext and the Windows EFI script. Any system.</span><span lang="tr">IntelXe.kext, SSDT-ARCOFF, HybridPM.kext ve Windows EFI betiği. Her sistemde kullanılabilir.</span></p>
         <span class="size">1.9 MB</span></a>
       <a class="dl reveal" data-asset="-win-x64.zip" href="https://github.com/yusufklncc/intel-gpu-macos-driver/releases/latest">
-        <span class="name">IntelXeManager-0.1.7-win-x64.zip</span>
+        <span class="name">IntelXeManager-0.1.8-win-x64.zip</span>
         <h3><span lang="en">IntelXe Manager for Windows</span><span lang="tr">Windows için IntelXe Manager</span></h3>
         <p><span lang="en">Stages 2 and 4 from Windows, with plans, backups and undo. Not code-signed: check its SHA-256 (guide: The Windows app).</span><span lang="tr">Windows'tan 2. ve 4. aşamalar; plan, yedek ve geri alma ile. Kod imzası yok: SHA-256 değerini doğrulayın (rehber: Windows uygulaması).</span></p>
         <span class="size">87 MB</span></a>
       <a class="dl reveal" data-asset="-zink-gl.zip" href="https://github.com/yusufklncc/intel-gpu-macos-driver/releases/latest">
-        <span class="name">intel-gpu-macos-driver-0.1.7-zink-gl.zip</span>
+        <span class="name">intel-gpu-macos-driver-0.1.8-zink-gl.zip</span>
         <h3><span lang="en">OpenGL through Zink</span><span lang="tr">Zink üzerinden OpenGL</span></h3>
         <p><span lang="en">Optional: Minecraft Java and other LWJGL games, native OpenGL apps.</span><span lang="tr">İsteğe bağlı: Minecraft Java ve diğer LWJGL oyunları, yerel OpenGL uygulamaları.</span></p>
         <span class="size">6.0 MB</span></a>
@@ -402,7 +402,7 @@
       <span lang="en">Also on the release page: the package for macOS 15 Sequoia, the checksums (<code>.sha256</code>) and their signature (<code>.sha256.sig</code>). To check the signature by hand:</span>
       <span lang="tr">Sürüm sayfasında ayrıca macOS 15 Sequoia paketi, sağlama toplamları (<code>.sha256</code>) ve onların imzaları (<code>.sha256.sig</code>) da var. İmzayı elle doğrulamak için:</span>
       <pre>swift release/signing.swift verify PZGslAxn39LtMGgkWHbn9MzK8nc+IeM2TrvJpbifZXA= \
-    intel-gpu-macos-driver-<span data-version>0.1.7</span>.sha256 intel-gpu-macos-driver-<span data-version>0.1.7</span>.sha256.sig</pre>
+    intel-gpu-macos-driver-<span data-version>0.1.8</span>.sha256 intel-gpu-macos-driver-<span data-version>0.1.8</span>.sha256.sig</pre>
     </div>
     <p class="center" style="margin-top:30px"><a class="btn btn-ghost" href="https://github.com/yusufklncc/intel-gpu-macos-driver/releases"><span lang="en">All releases and notes</span><span lang="tr">Bütün sürümler ve notlar</span></a></p>
   </div>

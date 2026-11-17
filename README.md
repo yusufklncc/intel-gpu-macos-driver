@@ -20,7 +20,7 @@ OpenCore); the **Arc B570**, the same chip, is supported but untested by us.
 
 | | On the Arc B580 (macOS 26.7.1) |
 |---|---|
-| Desktop | composited on the GPU, 165 fps window dragging on a 180 Hz monitor, VRR, optional HiDPI modes |
+| Desktop | composited on the GPU, 165 fps window dragging on a 180 Hz monitor, VRR (stutters: known issues), optional HiDPI modes |
 | Geekbench 7 | Metal **96.8k–99.5k** · OpenCL **87.1k–91.6k** (0.1.7, 16 Nov; 87–90% / 80–84% of the same card's Vulkan / OpenCL scores on Windows) |
 | Video | H.264 / HEVC / AV1 / VP9 decode bit-exact and faster than Windows up to 4K; H.264 / HEVC / AV1 encode |
 | Vulkan CTS | 3.15 M cases, no hangs: 1.77 M pass, 84 fail |
@@ -141,6 +141,8 @@ B580.*
   waits); no quick driver fix is known yet. The GuC low-latency hint, off by default since 0.1.4, no longer gains
   anything (17 Nov: OpenCL 85.6k / 86.9k off, 86.3k / 86.5k on); it stays opt-in (the app's *Power and app* page,
   *Fast GPU response for apps*, or `/Library/GPUBundles/NVMTLDriver.low-latency`).
+- With *Variable* chosen as the refresh rate, animations stutter (17 Nov, IntelXe Manager's smoothness test: 4-49 fps
+  with Variable, 179.9 with a fixed 180 Hz; also in 0.1.7). Use a fixed refresh rate until it is fixed.
 - With the optional HiDPI modes on, the first ~10 seconds after a restart show a half-size wallpaper in the top-left
   quarter: macOS starts in its 1280x720 2x default and applies the chosen size only after login.
 - Command-line tools whose first Metal use is a VideoToolbox encode (ffmpeg) do not see our encoders in their first

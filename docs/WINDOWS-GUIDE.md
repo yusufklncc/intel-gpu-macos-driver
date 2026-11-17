@@ -9,7 +9,7 @@ into the EFI. Each section below is one step of the app, in the app's own order.
 [`release/README-INSTALL.md`](../release/README-INSTALL.md) (also in every release package and on the
 [project site](https://yusufklncc.github.io/intel-gpu-macos-driver/guide/)), has the details behind each step.
 
-The app is new in release **0.1.5** (`IntelXeManager-0.1.5-win-x64.zip`). Experimental, unsigned and unsupported: it
+The app came with release **0.1.5**; the current one is `IntelXeManager-0.1.8-win-x64.zip`. Experimental, unsigned and unsupported: it
 prepares a PC to boot an operating system its maker never meant it to run. Read the status note first.
 
 > **Status, 14 November 2026.** On a Windows 11 test PC with the Arc B580: the app runs, in English and Turkish; the
@@ -62,13 +62,13 @@ prepares a PC to boot an operating system its maker never meant it to run. Read 
 ## Download and first start
 
 1. From the [release page](https://github.com/yusufklncc/intel-gpu-macos-driver/releases) download
-   `IntelXeManager-0.1.5-win-x64.zip` (about 83 MB) and `intel-gpu-macos-driver-0.1.5-efi.zip` (the driver's EFI
+   `IntelXeManager-0.1.8-win-x64.zip` (about 87 MB) and `intel-gpu-macos-driver-0.1.8-efi.zip` (the driver's EFI
    pieces, needed in step 6).
-2. **Check the app's zip first.** Its SHA-256 must be the one listed in `intel-gpu-macos-driver-0.1.5.sha256` on the
+2. **Check the app's zip first.** Its SHA-256 must be the one listed in `intel-gpu-macos-driver-0.1.8.sha256` on the
    same release page. In PowerShell, in your Downloads folder:
 
    ```powershell
-   Get-FileHash .\IntelXeManager-0.1.5-win-x64.zip -Algorithm SHA256
+   Get-FileHash .\IntelXeManager-0.1.8-win-x64.zip -Algorithm SHA256
    ```
 
    Compare the long hex string with the list's line for that file. Do not run a copy from anywhere but the release page.
@@ -76,7 +76,7 @@ prepares a PC to boot an operating system its maker never meant it to run. Read 
    `C:\IntelXe` (not a OneDrive folder, and not straight from inside the zip: Explorer can open a zip like a folder, but
    the app then finds neither its EFI builder nor its tools). Nothing is installed: the folder (about 205 MB) carries
    .NET, the Windows App SDK and the EFI builder's Python.
-4. Start `IntelXeManager.exe` in `IntelXeManager-0.1.5-win-x64`.
+4. Start `IntelXeManager.exe` in `IntelXeManager-0.1.8-win-x64`.
 
 **SmartScreen.** The app is not signed with a code-signing certificate (the project has none), so Windows does not
 know its publisher. On the first start SmartScreen may say **"Windows protected your PC"**: click **More info**, then
@@ -302,7 +302,7 @@ safety rule.
 1. **The build's notes first.** Typically: map the USB ports (USBToolBox, on Windows) and replace `UTBDefault.kext`
    with your map; on CPUs where the build turned `CpuTopologyRebuild.kext` off for the install, turn it back on with
    the boot-arg `ctrsmt=off` and remove `-v`, as on the test machine. These are config.plist edits outside the app.
-2. **Stage 3, on macOS: the driver.** Install **IntelXe Manager** for macOS (`IntelXe-Manager-0.1.5.zip`) and follow
+2. **Stage 3, on macOS: the driver.** Install **IntelXe Manager** for macOS (`IntelXe-Manager-0.1.8.zip`) and follow
    its setup assistant: [Quick start](QUICKSTART.md), or the site's
    [From macOS](https://yusufklncc.github.io/intel-gpu-macos-driver/guide/driver.html). It downloads the package for
    your macOS, checks its signature and installs the driver. **Do not restart yet.**

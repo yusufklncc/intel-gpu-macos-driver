@@ -280,3 +280,26 @@ until `0108` is installed, the default is not in the installed ANV, so A/B it th
 `zinkgap-kit.sh mc off`, then the same without `mc rtfix` as the baseline (the options file reaches the Metal plugin's
 ANV in `java` too; `0108` scopes it to zink). Look at the picture: water, shadows and bloom (mip chains), the sky.
 After `0108` is installed, `zinkgap-kit.sh mc rtoff` is the A/B in the other direction.
+
+## 7. Descriptor sets against descriptor buffers, again on 0.1.7 (17 Nov): no default change
+
+On 14 Nov a `lazy` run (`ZINK_DESCRIPTORS=lazy`, classic descriptor sets) against `base` (unset: descriptor buffers on
+ANV) read as GPU time -16%, fps +8.5% in `def`, and branch `zinklazy` (d67836b) made descriptor sets zink's default on
+ANV: a Mesa patch in `zink_screen.c` sending `VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA` to `ZINK_DESCRIPTOR_MODE_LAZY` when
+`ZINK_DESCRIPTORS` is not set (as the auto switch already does for Venus and Imagination). It was never run on the B580.
+
+Re-measured on 17 Nov, 22 minutes after boot, with what 0.1.7 installs (ANV with `0108` and `0109`, the kernel with
+tlblite/dispadapt on top), the kit's zink build, `ZG_ANV=installed`, window 1920x1080, 8 s runs interleaved, medians:
+
+| Workload | Config | Runs | fps | GPU ms/frame |
+|---|---|---|---|---|
+| def | db (descriptor buffers, the default) | 5 | 592.7 | 1.130 |
+| def | lazy (descriptor sets) | 5 | 592.7 | 1.129 |
+| nomip | db | 3 | 859.6 | 1.089 |
+| nomip | lazy | 3 | 859.4 | 1.088 |
+
+Same images by hash. The two models are equal now; the whole workload is about twice as fast as on 13 Nov (section 6:
+294.6 fps, 2.091 ms in `def`), after the ANV fixes since (`0108`, `0109`) and the kernel's changes; which part did
+how much was not separated. With no gain to measure, the
+default stays zink's (descriptor buffers) and `zinklazy` is not merged; `ZINK_DESCRIPTORS=lazy` remains the knob for an
+A/B. Results on the B580 in `~/b580/zinkgap/run-zl1117`.

@@ -568,8 +568,8 @@
   "display": {
    "b580": [
     "works",
-    "IntelXeFB: 2560x1440 180 Hz DP, 25 modes, VRR, HW cursor and gamma, link training; one monitor; hot-plug, HDR, DP audio untested",
-    "2026-10-28..30, docs/devices/b580.md (Ekran / Display)"
+    "IntelXeFB: 2560x1440 180 Hz DP, every EDID mode (120 on the test monitor), VRR, HW cursor and gamma, link training; one monitor; hot-plug (cable replug 11 Nov; EDID read again on a long pulse, 0.1.8); HDR, DP audio untested",
+    "2026-10-28..11-16, docs/devices/b580.md (Ekran / Display)"
    ],
    "bmg": [
     "notyet",
@@ -642,8 +642,8 @@
   "metal": {
    "b580": [
     "works",
-    "Metal plugin over ANV: WindowServer composites on it; mtl_tests 7/7; Geekbench 7 Metal 95.7k (0.1.4, macOS 26.7.1)",
-    "2026-11-09, docs/devices/b580.md"
+    "Metal plugin over ANV: WindowServer composites on it; mtl_tests 7/7; Geekbench 7 Metal 96.8k-99.5k (0.1.7, macOS 26.7.1)",
+    "2026-11-16, docs/devices/b580.md"
    ],
    "bmg": [
     "notyet",

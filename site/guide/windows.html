@@ -118,7 +118,7 @@
       <p lang="en">With the app instead: the same stages on its EFI page (<a href="#app-stages">Stages 2 and 4 with the app</a>).</p>
       <p lang="tr">Uygulamayla yapacaksanız: aynı aşamalar uygulamanın EFI sayfasında (<a href="#app-stages">Uygulamayla 2. ve 4. aşamalar</a>).</p>
     </div>
-    <dl class="summary"><div class="need"><dt><span lang="en">You need</span><span lang="tr">Gerekenler</span></dt><dd><span lang="en">macOS installed on the PC (<a href="macos.html">stage 1</a>); <code>intel-gpu-macos-driver-0.1.7-efi.zip</code> (and <code>IntelXeManager-0.1.7-win-x64.zip</code> for the app); Windows 10 (2004 or later) or 11, x64; administrator rights only for an <a class="term" href="concepts.html#efi">EFI</a> partition</span><span lang="tr">Bilgisayarda kurulu bir macOS (<a href="macos.html">1. aşama</a>); <code>intel-gpu-macos-driver-0.1.7-efi.zip</code> (uygulama için ayrıca <code>IntelXeManager-0.1.7-win-x64.zip</code>); Windows 10 (2004 ya da sonrası) veya 11, x64; yönetici hakları (yalnızca bir <a class="term" href="concepts.html#efi">EFI</a> bölümü için)</span></dd></div><div class="takes"><dt><span lang="en">Takes</span><span lang="tr">Süre</span></dt><dd><span lang="en">Stage 2 any time after macOS is installed, then reboot into macOS; stage 3 on macOS; stage 4 before macOS starts again, then start macOS.</span><span lang="tr">2. aşama macOS kurulduktan sonra istediğiniz zaman yapılır, ardından macOS'u açarsınız; 3. aşama macOS'ta yapılır; 4. aşama macOS yeniden açılmadan önce yapılır, ardından macOS'u açarsınız.</span></dd></div><div class="result"><dt><span lang="en">Result</span><span lang="tr">Sonuç</span></dt><dd><span lang="en">The driver's entries in the EFI you chose, the whole EFI folder backed up first, every change undoable; after stage 4 the desktop is accelerated.</span><span lang="tr">Sürücünün kayıtları seçtiğiniz EFI'ye eklenir; önce EFI klasörünün tamamı yedeklenir ve her değişiklik geri alınabilir. 4. aşamadan sonra masaüstü hızlandırmalı çalışır.</span></dd></div></dl>
+    <dl class="summary"><div class="need"><dt><span lang="en">You need</span><span lang="tr">Gerekenler</span></dt><dd><span lang="en">macOS installed on the PC (<a href="macos.html">stage 1</a>); <code>intel-gpu-macos-driver-0.1.8-efi.zip</code> (and <code>IntelXeManager-0.1.8-win-x64.zip</code> for the app); Windows 10 (2004 or later) or 11, x64; administrator rights only for an <a class="term" href="concepts.html#efi">EFI</a> partition</span><span lang="tr">Bilgisayarda kurulu bir macOS (<a href="macos.html">1. aşama</a>); <code>intel-gpu-macos-driver-0.1.8-efi.zip</code> (uygulama için ayrıca <code>IntelXeManager-0.1.8-win-x64.zip</code>); Windows 10 (2004 ya da sonrası) veya 11, x64; yönetici hakları (yalnızca bir <a class="term" href="concepts.html#efi">EFI</a> bölümü için)</span></dd></div><div class="takes"><dt><span lang="en">Takes</span><span lang="tr">Süre</span></dt><dd><span lang="en">Stage 2 any time after macOS is installed, then reboot into macOS; stage 3 on macOS; stage 4 before macOS starts again, then start macOS.</span><span lang="tr">2. aşama macOS kurulduktan sonra istediğiniz zaman yapılır, ardından macOS'u açarsınız; 3. aşama macOS'ta yapılır; 4. aşama macOS yeniden açılmadan önce yapılır, ardından macOS'u açarsınız.</span></dd></div><div class="result"><dt><span lang="en">Result</span><span lang="tr">Sonuç</span></dt><dd><span lang="en">The driver's entries in the EFI you chose, the whole EFI folder backed up first, every change undoable; after stage 4 the desktop is accelerated.</span><span lang="tr">Sürücünün kayıtları seçtiğiniz EFI'ye eklenir; önce EFI klasörünün tamamı yedeklenir ve her değişiklik geri alınabilir. 4. aşamadan sonra masaüstü hızlandırmalı çalışır.</span></dd></div></dl>
     <div lang="en">
       <details class="fold why"><summary>What the app and the script change</summary><div><p>Both show each plan before they change anything. Neither builds an EFI. You keep the one you made with Dortania's guide. They change only what the driver needs and leave the rest of <code>config.plist</code> as it is (key order, comments, layout). Both read the same rules as <code>efi.sh</code> on macOS, <code>efi-rules.json</code>. Both back up the whole EFI folder in the same place before a change, and each undoes the other's changes.</p></div></details>
     </div>
@@ -163,7 +163,7 @@
           <li>Unpack the <code>-efi.zip</code> (right-click &gt; Extract All).</li>
           <li>Right-click <code>IntelXe-EFI.ps1</code> &gt; <b>Run with PowerShell</b>. A window opens.
             <details class="fold"><summary>Windows refuses to run it?</summary><div><p>If it says "running scripts is disabled", start it from a PowerShell window instead:</p>
-<pre><code>cd $HOME\Downloads\intel-gpu-macos-driver-0.1.7-efi
+<pre><code>cd $HOME\Downloads\intel-gpu-macos-driver-0.1.8-efi
 powershell -ExecutionPolicy Bypass -File .\IntelXe-EFI.ps1</code></pre>
             <p><code>-ExecutionPolicy Bypass</code> applies to that one run only. A file downloaded with a browser may also need <code>Unblock-File .\IntelXe-EFI.ps1</code> once.</p></div></details></li>
         </ol>
@@ -174,7 +174,7 @@ powershell -ExecutionPolicy Bypass -File .\IntelXe-EFI.ps1</code></pre>
           <li><code>-efi.zip</code>'i bir klasöre çıkarın (sağ tık &gt; Tümünü Ayıkla).</li>
           <li><code>IntelXe-EFI.ps1</code>'e sağ tıklayıp <b>PowerShell ile Çalıştır</b>'ı seçin. Bir pencere açılır.
             <details class="fold"><summary>Windows betiği çalıştırmıyor mu?</summary><div><p>"running scripts is disabled" diyorsa betiği bir PowerShell penceresinden başlatın:</p>
-<pre><code>cd $HOME\Downloads\intel-gpu-macos-driver-0.1.7-efi
+<pre><code>cd $HOME\Downloads\intel-gpu-macos-driver-0.1.8-efi
 powershell -ExecutionPolicy Bypass -File .\IntelXe-EFI.ps1</code></pre>
             <p><code>-ExecutionPolicy Bypass</code> yalnızca o çalıştırma için geçerlidir. Tarayıcıyla indirilen bir dosya için bir kez <code>Unblock-File .\IntelXe-EFI.ps1</code> de gerekebilir.</p></div></details></li>
         </ol>
@@ -371,12 +371,12 @@ powershell -ExecutionPolicy Bypass -File .\IntelXe-EFI.ps1</code></pre>
       <p lang="tr">Bu sekme, elinizde zaten bir EFI varken uygulamayı yalnızca 2. ve 4. aşamalar için kullanmak isteyenlere. Önerilen yol uygulama: bir şeyi değiştirmeden önce her planı gösteriyor. Windows'tan başlayan yolun tamamı <a href="windows-app.html">Windows uygulamasıyla adım adım</a> sayfasında.</p>
       <div lang="en">
         <ol>
-          <li>Download <code>IntelXeManager-0.1.7-win-x64.zip</code> and <code>intel-gpu-macos-driver-0.1.7-efi.zip</code> from the <a href="https://github.com/yusufklncc/intel-gpu-macos-driver/releases/latest" rel="noopener">release page</a>.</li>
+          <li>Download <code>IntelXeManager-0.1.8-win-x64.zip</code> and <code>intel-gpu-macos-driver-0.1.8-efi.zip</code> from the <a href="https://github.com/yusufklncc/intel-gpu-macos-driver/releases/latest" rel="noopener">release page</a>.</li>
           <li><b>Check the app's zip</b> before you unpack it. In PowerShell, in the download folder:
-<pre><code>Get-FileHash .\IntelXeManager-0.1.7-win-x64.zip -Algorithm SHA256</code></pre>
-            <p>Its SHA-256 must be the one listed for it in <code>intel-gpu-macos-driver-0.1.7.sha256</code> on the release page.</p></li>
+<pre><code>Get-FileHash .\IntelXeManager-0.1.8-win-x64.zip -Algorithm SHA256</code></pre>
+            <p>Its SHA-256 must be the one listed for it in <code>intel-gpu-macos-driver-0.1.8.sha256</code> on the release page.</p></li>
           <li>Unpack both zips into the same folder (right-click &gt; Extract All).</li>
-          <li>Start <code>IntelXeManager.exe</code> in <code>IntelXeManager-0.1.7-win-x64</code>. "Windows protected your PC"? Press <i>More info</i> &gt; <i>Run anyway</i> (<a href="#publisher">why</a>).</li>
+          <li>Start <code>IntelXeManager.exe</code> in <code>IntelXeManager-0.1.8-win-x64</code>. "Windows protected your PC"? Press <i>More info</i> &gt; <i>Run anyway</i> (<a href="#publisher">why</a>).</li>
         </ol>
         <details class="fold why"><summary>More about these steps</summary><div><ul>
           <li>Nothing is installed. The folder carries .NET, the Windows App SDK and the EFI builder's Python (about 216 MB).</li>
@@ -386,12 +386,12 @@ powershell -ExecutionPolicy Bypass -File .\IntelXe-EFI.ps1</code></pre>
       </div>
       <div lang="tr">
         <ol>
-          <li><a href="https://github.com/yusufklncc/intel-gpu-macos-driver/releases/latest" rel="noopener">Sürüm sayfasından</a> <code>IntelXeManager-0.1.7-win-x64.zip</code> ve <code>intel-gpu-macos-driver-0.1.7-efi.zip</code> dosyalarını indirin.</li>
+          <li><a href="https://github.com/yusufklncc/intel-gpu-macos-driver/releases/latest" rel="noopener">Sürüm sayfasından</a> <code>IntelXeManager-0.1.8-win-x64.zip</code> ve <code>intel-gpu-macos-driver-0.1.8-efi.zip</code> dosyalarını indirin.</li>
           <li>Açmadan önce <b>uygulamanın zip'ini denetleyin</b>. İndirme klasöründe, PowerShell'de:
-<pre><code>Get-FileHash .\IntelXeManager-0.1.7-win-x64.zip -Algorithm SHA256</code></pre>
-            <p>Çıkan SHA-256, sürüm sayfasındaki <code>intel-gpu-macos-driver-0.1.7.sha256</code> listesinde bu dosya için yazan değerle aynı olmalı.</p></li>
+<pre><code>Get-FileHash .\IntelXeManager-0.1.8-win-x64.zip -Algorithm SHA256</code></pre>
+            <p>Çıkan SHA-256, sürüm sayfasındaki <code>intel-gpu-macos-driver-0.1.8.sha256</code> listesinde bu dosya için yazan değerle aynı olmalı.</p></li>
           <li>İki zip'i de aynı klasöre çıkarın (sağ tık &gt; Tümünü Ayıkla).</li>
-          <li><code>IntelXeManager-0.1.7-win-x64</code> içindeki <code>IntelXeManager.exe</code>'yi başlatın. "Windows bilgisayarınızı korudu" uyarısı mı çıktı? <i>Ek bilgi</i> &gt; <i>Yine de çalıştır</i>'a basın (<a href="#publisher">neden</a>).</li>
+          <li><code>IntelXeManager-0.1.8-win-x64</code> içindeki <code>IntelXeManager.exe</code>'yi başlatın. "Windows bilgisayarınızı korudu" uyarısı mı çıktı? <i>Ek bilgi</i> &gt; <i>Yine de çalıştır</i>'a basın (<a href="#publisher">neden</a>).</li>
         </ol>
         <details class="fold why"><summary>Bu adımlar hakkında ayrıntı</summary><div><ul>
           <li>Kurulacak bir şey yok. .NET, Windows App SDK ve EFI oluşturucunun Python'u klasörün içinde (yaklaşık 216 MB).</li>

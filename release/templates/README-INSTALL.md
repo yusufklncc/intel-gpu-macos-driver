@@ -686,6 +686,13 @@ scales each frame down to the panel. The override goes where other HiDPI tools p
 
 **How far this was tested:** on a 2560x1440 monitor only; sizes for other monitors are untested.
 
+**Known: the first seconds after a restart.** While the modes are on, macOS starts the desktop in the 1280x720 size and
+switches to your chosen size only once you are logged in. For about 10 seconds a half-size copy of the wallpaper can sit
+in the top-left quarter of the screen, over other windows, until the Dock catches up. This is macOS: with automatic
+login it applies the saved display setting only after login, and its default for a monitor with HiDPI sizes is the 2x
+one. Nothing in the override changes that (tested on 26.7.1). If it bothers you and you don't use a HiDPI size, turn
+the modes off.
+
 ## If it does not come up
 
 The way back is always the same: your USB stick with a working EFI, or safe mode.
@@ -808,6 +815,25 @@ Then read the entry for your release below: it says what changed and if it needs
   replace it. You can also copy it by hand.
 - Its `config.plist` entry stays as it is. The same step replaces `HybridPM.kext` where it is used.
 
+**From 0.1.7:** take the four steps. 0.1.8 changes `IntelXe.kext` (step 2) and `IntelXeFB.kext` (step 1); nothing
+more is needed.
+
+What 0.1.8 changes:
+
+- **No GPU fault in a compute program while another app frees GPU memory** (`MEMORY_CAT_ERROR`; 0.1.7's known issue:
+  Geekbench 7 OpenCL with Safari open): `IntelXe.kext`.
+- **Heavy blur keeps up with the refresh rate:** while frames keep missing their refresh, the display boost raises the
+  GPU clock in steps until they stop (a web page full of backdrop blur: 90 -> 173-177 fps at 180 Hz). Video and an
+  idle desktop draw the same power as before: `IntelXe.kext`.
+- **A monitor that was off or in standby at boot gets all its modes** when it comes on: `IntelXeFB.kext` reads its
+  EDID again and rebuilds the mode list and VRR. Before, it could stay at 165 Hz or on a fixed list of 25 modes.
+- Both IntelXe Manager apps are unchanged apart from their version; the Xe probe stick image is still
+  `xe-probe-stick-0.1.0.img.zip`.
+
+Something misbehaves since 0.1.8? `sudo sysctl debug.intelxe.disp_boost_misses=0` goes back to 0.1.7's display boost
+(only when a window starts after idle) until the next restart. If it fixes something, please send a report that names
+it ([Reporting a problem](#reporting-a-problem)).
+
 **From 0.1.6:** take the four steps. 0.1.7 changes `IntelXe.kext` (step 2), and the Metal driver and Mesa's Vulkan
 driver in both copies (step 3, for Safari). Then, **after the restart, clear the icon caches once**: app icons that
 0.1.6 drew with a layer missing stay in macOS's icon caches, broken, until the caches are cleared. In Terminal:
@@ -892,9 +918,9 @@ the system-volume copy, install this package's too, so that Safari gets the new 
 `IntelXe.kext` (in the EFI), `IntelXeFB.kext`, `NMXAccel.kext` and the Metal driver are new (lock V2, the translator
 fix, the B570's ID, the GPU clock and temperature readings, direct submission). 0.1.4 kept Mesa and the video codecs of
 0.1.3, which 0.1.5 replaces. The GuC low-latency hint that keeps the GPU clock up for apps is off by default from
-0.1.4. With it, a GPU fault followed a long idle in testing. The app's *Power and app* page (*Fast GPU response for
-apps*) or `sudo touch /Library/GPUBundles/NVMTLDriver.low-latency` turns it on. Direct submission was off as well in
-0.1.4; from 0.1.5 it is on by default, and the boot-arg `-intelxe_nodirect` turns it off.
+0.1.4; measured again on 17 November 2026, it no longer gains anything. The app's *Power and app* page (*Fast GPU
+response for apps*) or `sudo touch /Library/GPUBundles/NVMTLDriver.low-latency` turns it on. Direct submission was off
+as well in 0.1.4; from 0.1.5 it is on by default, and the boot-arg `-intelxe_nodirect` turns it off.
 
 **From 0.1.2:** take the same steps as from 0.1.5. On top of 0.1.3's changes, `NMXAGDC.kext`, the video decoder and
 Mesa's Vulkan driver are new too: refresh rates above the firmware's, Adaptive-Sync modes on by default, the optional

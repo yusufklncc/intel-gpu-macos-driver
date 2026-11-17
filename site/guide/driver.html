@@ -116,7 +116,7 @@
       <p lang="en">Starting from a Windows PC with no macOS yet? The recommended way is <a href="windows-app.html">the Windows app</a>.</p>
       <p lang="tr">Henüz macOS'u olmayan bir Windows bilgisayardan mı başlıyorsunuz? Önerilen yol <a href="windows-app.html">Windows uygulaması</a>.</p>
     </div>
-    <dl class="summary"><div class="need"><dt><span lang="en">You need</span><span lang="tr">Gerekenler</span></dt><dd><span lang="en">macOS installed on the PC (<a href="macos.html">stage 1</a>); the IntelXe Manager app or the package <code>intel-gpu-macos-driver-0.1.7-tahoe.zip</code>; your password</span><span lang="tr">Bilgisayarda kurulu macOS (<a href="macos.html">1. aşama</a>); IntelXe Manager uygulaması ya da <code>intel-gpu-macos-driver-0.1.7-tahoe.zip</code> paketi; parolanız</span></dd></div><div class="takes"><dt><span lang="en">Takes</span><span lang="tr">Süre</span></dt><dd><span lang="en">One restart at the end, after stage 4. If stage 2 is not done yet, one more restart before the install.</span><span lang="tr">En sonda, 4. aşamadan sonra bir kez yeniden başlatma. 2. aşamayı henüz yapmadıysanız kurulumdan önce bir kez daha.</span></dd></div><div class="result"><dt><span lang="en">Result</span><span lang="tr">Sonuç</span></dt><dd><span lang="en">An accelerated desktop: transparency and blur, smooth window dragging, and <code>About This Mac</code> names the card.</span><span lang="tr">Hızlandırmalı masaüstü: saydamlık ve bulanıklık, akıcı pencere sürükleme; <code>Bu Mac Hakkında</code>'da kartın adı görünür.</span></dd></div></dl>
+    <dl class="summary"><div class="need"><dt><span lang="en">You need</span><span lang="tr">Gerekenler</span></dt><dd><span lang="en">macOS installed on the PC (<a href="macos.html">stage 1</a>); the IntelXe Manager app or the package <code>intel-gpu-macos-driver-0.1.8-tahoe.zip</code>; your password</span><span lang="tr">Bilgisayarda kurulu macOS (<a href="macos.html">1. aşama</a>); IntelXe Manager uygulaması ya da <code>intel-gpu-macos-driver-0.1.8-tahoe.zip</code> paketi; parolanız</span></dd></div><div class="takes"><dt><span lang="en">Takes</span><span lang="tr">Süre</span></dt><dd><span lang="en">One restart at the end, after stage 4. If stage 2 is not done yet, one more restart before the install.</span><span lang="tr">En sonda, 4. aşamadan sonra bir kez yeniden başlatma. 2. aşamayı henüz yapmadıysanız kurulumdan önce bir kez daha.</span></dd></div><div class="result"><dt><span lang="en">Result</span><span lang="tr">Sonuç</span></dt><dd><span lang="en">An accelerated desktop: transparency and blur, smooth window dragging, and <code>About This Mac</code> names the card.</span><span lang="tr">Hızlandırmalı masaüstü: saydamlık ve bulanıklık, akıcı pencere sürükleme; <code>Bu Mac Hakkında</code>'da kartın adı görünür.</span></dd></div></dl>
 
     <div class="tabs" data-tabs="way" id="ways" data-al-en="The app or Terminal" data-al-tr="Uygulama ya da Terminal">
     <section id="manager" class="tab-panel" data-tab="app" data-tab-icon="app" data-tab-en="IntelXe Manager app" data-tab-tr="IntelXe Manager uygulaması">
@@ -124,15 +124,15 @@
       <div lang="en">
         <p>The app walks you through stages 3 and 4. It shows each change and asks for your password before it makes it.</p>
         <ol>
-          <li>Download <code>IntelXe-Manager-0.1.7.zip</code> in Terminal and unpack it into your Applications folder:
+          <li>Download <code>IntelXe-Manager-0.1.8.zip</code> in Terminal and unpack it into your Applications folder:
 <pre><code>cd ~/Downloads
-curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.7/IntelXe-Manager-0.1.7.zip
-mkdir -p ~/Applications &amp;&amp; ditto -x -k IntelXe-Manager-0.1.7.zip ~/Applications
+curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.8/IntelXe-Manager-0.1.8.zip
+mkdir -p ~/Applications &amp;&amp; ditto -x -k IntelXe-Manager-0.1.8.zip ~/Applications
 open ~/Applications/"IntelXe Manager.app"</code></pre>
             <details class="fold"><summary>Downloaded with a browser instead?</summary><div><p>Then macOS refuses to open the app. Run <code>xattr -dr com.apple.quarantine ~/Applications/"IntelXe Manager.app"</code>, or open it once and allow it under System Settings &gt; Privacy &amp; Security (<i>Open Anyway</i>).</p></div></details></li>
           <li>On its first start, the app opens its <b>setup assistant</b>. It takes you through the next steps, one page at a time.</li>
           <li>Stage 2 not done yet? On <b>EFI (OpenCore)</b>, press <i>Change these settings</i> under "Settings (stage 2)". Reboot and open the app again. The assistant goes on where it stopped.</li>
-          <li><b>Driver:</b> press <i>Download v0.1.6</i>, then <i>Install this package</i>. <b class="stop">Do not reboot yet.</b><figure class="gal shot"><div class="shot-theme" role="group" aria-label="Screenshot: dark or light" data-al-en="Screenshot: dark or light" data-al-tr="Ekran görüntüsü: koyu ya da açık" hidden><button type="button" data-shot-theme="dark" aria-pressed="true"><span lang="en">Dark</span><span lang="tr">Koyu</span></button><button type="button" data-shot-theme="light" aria-pressed="false"><span lang="en">Light</span><span lang="tr">Açık</span></button></div><a class="gal-item" href="../images/mac/dark/driver.png" data-light="../images/mac/light/driver.png"><img class="shot" src="../images/mac/dark/driver.png" width="1400" height="1004" loading="lazy" alt="IntelXe Manager&#x27;s Driver page: the 0.1.6 package, the same as installed; Install this package, Repair, Check, Undo the last install, Uninstall"></a><figcaption>The Driver page: <i>Download v0.1.6</i> (or <i>Use a folder…</i>), then <i>Install this package</i>; below, <i>Repair</i>, <i>Check</i>, <i>Undo the last install</i> and <i>Uninstall</i>.</figcaption></figure></li>
+          <li><b>Driver:</b> press <i>Download v0.1.8</i>, then <i>Install this package</i>. <b class="stop">Do not reboot yet.</b><figure class="gal shot"><div class="shot-theme" role="group" aria-label="Screenshot: dark or light" data-al-en="Screenshot: dark or light" data-al-tr="Ekran görüntüsü: koyu ya da açık" hidden><button type="button" data-shot-theme="dark" aria-pressed="true"><span lang="en">Dark</span><span lang="tr">Koyu</span></button><button type="button" data-shot-theme="light" aria-pressed="false"><span lang="en">Light</span><span lang="tr">Açık</span></button></div><a class="gal-item" href="../images/mac/dark/driver.png" data-light="../images/mac/light/driver.png"><img class="shot" src="../images/mac/dark/driver.png" width="1400" height="1004" loading="lazy" alt="IntelXe Manager&#x27;s Driver page: the 0.1.6 package, the same as installed; Install this package, Repair, Check, Undo the last install, Uninstall"></a><figcaption>The Driver page: <i>Download v0.1.6</i> (or <i>Use a folder…</i>), then <i>Install this package</i>; below, <i>Repair</i>, <i>Check</i>, <i>Undo the last install</i> and <i>Uninstall</i>.</figcaption></figure></li>
           <li><b>EFI (OpenCore):</b> press <i>Make these changes</i> under "IntelXe.kext and <a class="term" href="concepts.html#ssdt">SSDT-ARCOFF</a> (stage 4)".</li>
           <li>Reboot, then do the <a href="#check">checks below</a>.</li>
         </ol>
@@ -143,7 +143,7 @@ open ~/Applications/"IntelXe Manager.app"</code></pre>
           <li>The setup assistant ends with a GPU test and the optional extras (Safari on the GPU, Zink, HiDPI, the menu bar item). Its first step can prepare Safari's setting in the same change (<i>Also prepare Safari on the GPU</i>).</li>
           <li>Without the assistant, do the same steps by hand on the app's pages.</li>
           <li><b>Overview</b> shows what the driver needs (macOS, <a class="term" href="concepts.html#sip">SIP</a>, the <a class="term" href="concepts.html#amfi">AMFI</a> boot-arg, the card) and what is installed.</li>
-          <li><i>Download v0.1.6</i> fetches the package for your macOS. It checks that the release's checksum list is signed with the project's key and compares the package with it. The EFI page takes its files from this package too.</li>
+          <li><i>Download v0.1.8</i> fetches the package for your macOS. It checks that the release's checksum list is signed with the project's key and compares the package with it. The EFI page takes its files from this package too.</li>
           <li>The install needs stage 2: it refuses to run without relaxed SIP and the AMFI <a class="term" href="concepts.html#boot-args">boot-arg</a>. If OpenCore did not record the EFI it booted from, choose the partition first, or <i>Use an EFI folder…</i> (<a href="#stage4">Which EFI?</a>).</li>
           <li><i>Install this package</i> is the same as <code>sudo ./install.sh --apply</code>.</li>
           <li>Every EFI change shows its list of changes and asks first. <a href="#stage4">Stage 4 below</a> explains what the stage-4 change does.</li>
@@ -154,15 +154,15 @@ open ~/Applications/"IntelXe Manager.app"</code></pre>
       <div lang="tr">
         <p>Uygulama 3. ve 4. aşamalarda size adım adım yol gösterir. Her değişikliği yapmadan önce size gösterir ve parolanızı ister. Arayüz, sistem dilinize göre İngilizce ya da Türkçedir; burada Türkçe arayüzdeki adlar kullanılıyor.</p>
         <ol>
-          <li><code>IntelXe-Manager-0.1.7.zip</code>'i Terminal'den indirin ve Uygulamalar klasörünüze çıkarın:
+          <li><code>IntelXe-Manager-0.1.8.zip</code>'i Terminal'den indirin ve Uygulamalar klasörünüze çıkarın:
 <pre><code>cd ~/Downloads
-curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.7/IntelXe-Manager-0.1.7.zip
-mkdir -p ~/Applications &amp;&amp; ditto -x -k IntelXe-Manager-0.1.7.zip ~/Applications
+curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.8/IntelXe-Manager-0.1.8.zip
+mkdir -p ~/Applications &amp;&amp; ditto -x -k IntelXe-Manager-0.1.8.zip ~/Applications
 open ~/Applications/"IntelXe Manager.app"</code></pre>
             <details class="fold"><summary>Tarayıcıyla mı indirdiniz?</summary><div><p>O zaman macOS uygulamayı açmaz. <code>xattr -dr com.apple.quarantine ~/Applications/"IntelXe Manager.app"</code> komutunu çalıştırın ya da uygulamayı bir kez açmayı deneyip Sistem Ayarları &gt; Gizlilik ve Güvenlik'te izin verin (<i>Yine de Aç</i>).</p></div></details></li>
           <li>Uygulama ilk açılışta <b>kurulum yardımcısını</b> başlatır. Yardımcı sonraki adımlarda sayfa sayfa ilerler.</li>
           <li>2. aşamayı henüz yapmadınız mı? <b>EFI (OpenCore)</b> sayfasında "Ayarlar (2. aşama)" altında <i>Bu ayarları değiştir</i>'e basın. Yeniden başlatıp uygulamayı yeniden açın. Yardımcı kaldığı yerden devam eder.</li>
-          <li><b>Sürücü:</b> <i>v0.1.6 sürümünü indir</i>'e, sonra <i>Bu paketi kur</i>'a basın. <b class="stop">Henüz yeniden başlatmayın.</b><figure class="gal shot"><div class="shot-theme" role="group" aria-label="Screenshot: dark or light" data-al-en="Screenshot: dark or light" data-al-tr="Ekran görüntüsü: koyu ya da açık" hidden><button type="button" data-shot-theme="dark" aria-pressed="true"><span lang="en">Dark</span><span lang="tr">Koyu</span></button><button type="button" data-shot-theme="light" aria-pressed="false"><span lang="en">Light</span><span lang="tr">Açık</span></button></div><a class="gal-item" href="../images/mac/dark/driver.png" data-light="../images/mac/light/driver.png"><img class="shot" src="../images/mac/dark/driver.png" width="1400" height="1004" loading="lazy" alt="IntelXe Manager&#x27;ın Sürücü sayfası: 0.1.6 paketi, kurulu olanla aynı; paketi kurma, onarma, denetleme, son kurulumu geri alma, kaldırma düğmeleri"></a><figcaption>Sürücü sayfası (İngilizce arayüz): <i>Download v0.1.6</i> (ya da <i>Use a folder…</i>), sonra <i>Install this package</i>; altında <i>Repair</i>, <i>Check</i>, <i>Undo the last install</i> ve <i>Uninstall</i>.</figcaption></figure></li>
+          <li><b>Sürücü:</b> <i>v0.1.8 sürümünü indir</i>'e, sonra <i>Bu paketi kur</i>'a basın. <b class="stop">Henüz yeniden başlatmayın.</b><figure class="gal shot"><div class="shot-theme" role="group" aria-label="Screenshot: dark or light" data-al-en="Screenshot: dark or light" data-al-tr="Ekran görüntüsü: koyu ya da açık" hidden><button type="button" data-shot-theme="dark" aria-pressed="true"><span lang="en">Dark</span><span lang="tr">Koyu</span></button><button type="button" data-shot-theme="light" aria-pressed="false"><span lang="en">Light</span><span lang="tr">Açık</span></button></div><a class="gal-item" href="../images/mac/dark/driver.png" data-light="../images/mac/light/driver.png"><img class="shot" src="../images/mac/dark/driver.png" width="1400" height="1004" loading="lazy" alt="IntelXe Manager&#x27;ın Sürücü sayfası: 0.1.6 paketi, kurulu olanla aynı; paketi kurma, onarma, denetleme, son kurulumu geri alma, kaldırma düğmeleri"></a><figcaption>Sürücü sayfası (İngilizce arayüz): <i>Download v0.1.6</i> (ya da <i>Use a folder…</i>), sonra <i>Install this package</i>; altında <i>Repair</i>, <i>Check</i>, <i>Undo the last install</i> ve <i>Uninstall</i>.</figcaption></figure></li>
           <li><b>EFI (OpenCore):</b> "IntelXe.kext ve <a class="term" href="concepts.html#ssdt">SSDT-ARCOFF</a> (4. aşama)" altında <i>Bu değişiklikleri yap</i>'a basın.</li>
           <li>Yeniden başlatın, sonra <a href="#check">aşağıdaki denetimleri</a> yapın.</li>
         </ol>
@@ -173,7 +173,7 @@ open ~/Applications/"IntelXe Manager.app"</code></pre>
           <li>Kurulum yardımcısı bir GPU testiyle, ardından isteğe bağlı eklerle (GPU'da Safari, Zink, HiDPI, menü çubuğu öğesi) biter. İlk adımda Safari'nin ayarını da aynı değişikliğe katabilir (<i>Safari'yi de GPU için hazırla</i>).</li>
           <li>Yardımcıyı kullanmadan aynı adımları uygulamanın sayfalarında elle de yapabilirsiniz.</li>
           <li><b>Genel bakış</b>, sürücünün gereksinimlerini (macOS, <a class="term" href="concepts.html#sip">SIP</a>, <a class="term" href="concepts.html#amfi">AMFI</a> boot-arg'ı, kart) ve nelerin kurulu olduğunu gösterir.</li>
-          <li><i>v0.1.6 sürümünü indir</i> macOS'unuza uygun paketi indirir. Sürümün sağlama listesinin projenin anahtarıyla imzalı olduğunu denetler ve paketi listeyle karşılaştırır. EFI sayfası da dosyalarını bu paketten alır.</li>
+          <li><i>v0.1.8 sürümünü indir</i> macOS'unuza uygun paketi indirir. Sürümün sağlama listesinin projenin anahtarıyla imzalı olduğunu denetler ve paketi listeyle karşılaştırır. EFI sayfası da dosyalarını bu paketten alır.</li>
           <li>Kurulum 2. aşamaya bağlıdır: SIP gevşetilmemişse ve AMFI <a class="term" href="concepts.html#boot-args">boot-arg</a>'ı yoksa kurulum başlamaz. OpenCore açıldığı EFI'yi kaydetmediyse önce bölümü seçin ya da <i>Bir EFI klasörü kullan…</i> ile bir klasör seçin (<a href="#stage4">Hangi EFI?</a>).</li>
           <li><i>Bu paketi kur</i>, <code>sudo ./install.sh --apply</code> ile aynıdır.</li>
           <li>Uygulama her EFI değişikliğinden önce değişiklik listesini gösterir ve onayınızı ister. 4. aşama değişikliğinin ne yaptığı <a href="#stage4">aşağıda, 4. aşamada</a> anlatılıyor.</li>
@@ -189,9 +189,9 @@ open ~/Applications/"IntelXe Manager.app"</code></pre>
         <ol>
           <li>Download and unpack the package in Terminal:
 <pre><code>cd ~/Downloads
-curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.7/intel-gpu-macos-driver-0.1.7-tahoe.zip
-ditto -x -k intel-gpu-macos-driver-0.1.7-tahoe.zip .
-cd intel-gpu-macos-driver-0.1.7-tahoe</code></pre>
+curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.8/intel-gpu-macos-driver-0.1.8-tahoe.zip
+ditto -x -k intel-gpu-macos-driver-0.1.8-tahoe.zip .
+cd intel-gpu-macos-driver-0.1.8-tahoe</code></pre>
             <p>On macOS 15, the package is the <a href="sequoia.html">-sequoia.zip</a>.</p>
             <details class="fold"><summary>Downloaded with a browser instead?</summary><div><p>Unpack it with a double click, open Terminal in the folder and run <code>xattr -dr com.apple.quarantine .</code> first.</p><p>Files fetched with <code>curl</code> carry no "downloaded from the internet" mark, so Gatekeeper leaves them alone.</p></div></details></li>
           <li>Stage 2 not done yet? <code>./efi.sh --settings-plan</code> shows it. <code>sudo ./efi.sh --settings-apply</code> makes it in the EFI <a class="term" href="concepts.html#opencore">OpenCore</a> booted from. Then reboot and come back here.</li>
@@ -209,9 +209,9 @@ cd intel-gpu-macos-driver-0.1.7-tahoe</code></pre>
         <ol>
           <li>Paketi Terminal'den indirip arşivden çıkarın:
 <pre><code>cd ~/Downloads
-curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.7/intel-gpu-macos-driver-0.1.7-tahoe.zip
-ditto -x -k intel-gpu-macos-driver-0.1.7-tahoe.zip .
-cd intel-gpu-macos-driver-0.1.7-tahoe</code></pre>
+curl -LO https://github.com/yusufklncc/intel-gpu-macos-driver/releases/download/v0.1.8/intel-gpu-macos-driver-0.1.8-tahoe.zip
+ditto -x -k intel-gpu-macos-driver-0.1.8-tahoe.zip .
+cd intel-gpu-macos-driver-0.1.8-tahoe</code></pre>
             <p>macOS 15'te <a href="sequoia.html">-sequoia.zip</a> paketini kullanın.</p>
             <details class="fold"><summary>Tarayıcıyla mı indirdiniz?</summary><div><p>Arşivi çift tıklayarak açın, klasörde bir Terminal penceresi açın ve önce <code>xattr -dr com.apple.quarantine .</code> komutunu çalıştırın.</p><p><code>curl</code> ile indirilen dosyalar "internetten indirildi" işareti taşımadığı için Gatekeeper onlara karışmaz.</p></div></details></li>
           <li>2. aşamayı henüz yapmadınız mı? <code>./efi.sh --settings-plan</code> yapılacak değişiklikleri gösterir. <code>sudo ./efi.sh --settings-apply</code> bunları <a class="term" href="concepts.html#opencore">OpenCore</a>'un açıldığı EFI'de yapar. Sonra yeniden başlatıp buraya dönün.</li>

@@ -48,7 +48,7 @@ Kaynak ağaçlar / source trees: linux: torvalds/linux abf8c33470f7 (7.3.0, 2026
 
 | Platform | Bizim durum / our status | Kanıt / evidence | Intel | Intel kaynak / source |
 |---|---|---|---|---|
-| Arc B580 | 🟩 works | IntelXeFB: 2560x1440 180 Hz DP, 25 modes, VRR, HW cursor and gamma, link training; one monitor; hot-plug, HDR, DP audio untested; 2026-10-28..30, docs/devices/b580.md (Ekran / Display) | display 14.01 (xe2_hpd) | linux i915/display/intel_display_device.c:1526 gmdid_display_map |
+| Arc B580 | 🟩 works | IntelXeFB: 2560x1440 180 Hz DP, every EDID mode (120 on the test monitor), VRR, HW cursor and gamma, link training; one monitor; hot-plug (cable replug 11 Nov; EDID read again on a long pulse, 0.1.8); HDR, DP audio untested; 2026-10-28..11-16, docs/devices/b580.md (Ekran / Display) | display 14.01 (xe2_hpd) | linux i915/display/intel_display_device.c:1526 gmdid_display_map |
 | B570, other BMG | ⬜ not yet | — | display 14.01 (xe2_hpd) | linux intel_display_device.c:1526 |
 | Lunar Lake | ⬜ not yet | — | display 20.00 (xe2_lpd) | linux intel_display_device.c:1527 |
 | Panther Lake | ⬜ not yet | — | display 30.00 / WCL 30.02 | linux intel_display_device.c:1528-1529 |
@@ -72,7 +72,7 @@ Kaynak ağaçlar / source trees: linux: torvalds/linux abf8c33470f7 (7.3.0, 2026
 
 | Platform | Bizim durum / our status | Kanıt / evidence | Intel | Intel kaynak / source |
 |---|---|---|---|---|
-| Arc B580 | 🟩 works | Metal plugin over ANV: WindowServer composites on it; mtl_tests 7/7; Geekbench 7 Metal 95.7k (0.1.4, macOS 26.7.1); 2026-11-09, docs/devices/b580.md | - | Metal is Apple's API; Intel's stack is Linux/Windows |
+| Arc B580 | 🟩 works | Metal plugin over ANV: WindowServer composites on it; mtl_tests 7/7; Geekbench 7 Metal 96.8k-99.5k (0.1.7, macOS 26.7.1); 2026-11-16, docs/devices/b580.md | - | Metal is Apple's API; Intel's stack is Linux/Windows |
 | B570, other BMG | ⬜ not yet | — | - | — |
 | Lunar Lake | ⬜ not yet | — | - | — |
 | Panther Lake | ⬜ not yet | — | - | — |

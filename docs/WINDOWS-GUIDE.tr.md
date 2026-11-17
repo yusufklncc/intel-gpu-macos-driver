@@ -10,7 +10,7 @@ uygulamanın kendi sırası. Her adımın ayrıntıları tam kurulum rehberinde:
 [`release/README-INSTALL.tr.md`](../release/README-INSTALL.tr.md) (her sürüm paketinde ve
 [proje sitesinde](https://yusufklncc.github.io/intel-gpu-macos-driver/guide/) de var).
 
-Uygulama **0.1.5** sürümüyle geliyor (`IntelXeManager-0.1.5-win-x64.zip`). Deneysel, imzasız ve desteksiz: bir
+Uygulama **0.1.5** sürümüyle geldi; bugünkü sürümü `IntelXeManager-0.1.8-win-x64.zip`. Deneysel, imzasız ve desteksiz: bir
 bilgisayarı, üreticisinin hiç öngörmediği bir işletim sistemini açmaya hazırlıyor. Önce durum notunu okuyun.
 
 > **Durum, 14 Kasım 2026.** Arc B580'li bir Windows 11 test bilgisayarında: uygulama İngilizce ve Türkçe çalışıyor;
@@ -64,14 +64,14 @@ bilgisayarı, üreticisinin hiç öngörmediği bir işletim sistemini açmaya h
 
 ## Uygulamayı indirip başlatmak
 
-1. [Sürüm sayfasından](https://github.com/yusufklncc/intel-gpu-macos-driver/releases) `IntelXeManager-0.1.5-win-x64.zip`
-   (yaklaşık 83 MB) ve `intel-gpu-macos-driver-0.1.5-efi.zip` (sürücünün EFI parçaları, 6. adımda gerekiyor)
+1. [Sürüm sayfasından](https://github.com/yusufklncc/intel-gpu-macos-driver/releases) `IntelXeManager-0.1.8-win-x64.zip`
+   (yaklaşık 87 MB) ve `intel-gpu-macos-driver-0.1.8-efi.zip` (sürücünün EFI parçaları, 6. adımda gerekiyor)
    dosyalarını indirin.
 2. **Önce uygulamanın zip'ini denetleyin.** SHA-256'sı, aynı sürüm sayfasındaki
-   `intel-gpu-macos-driver-0.1.5.sha256` listesindekiyle aynı olmalı. PowerShell'de, İndirilenler klasöründe:
+   `intel-gpu-macos-driver-0.1.8.sha256` listesindekiyle aynı olmalı. PowerShell'de, İndirilenler klasöründe:
 
    ```powershell
-   Get-FileHash .\IntelXeManager-0.1.5-win-x64.zip -Algorithm SHA256
+   Get-FileHash .\IntelXeManager-0.1.8-win-x64.zip -Algorithm SHA256
    ```
 
    Çıkan uzun onaltılık dizeyi listede o dosyanın satırıyla karşılaştırın. Sürüm sayfasından başka bir yerden gelen
@@ -80,7 +80,7 @@ bilgisayarı, üreticisinin hiç öngörmediği bir işletim sistemini açmaya h
    (OneDrive klasörü olmasın; zip'in içinden de doğrudan çalıştırmayın: Explorer zip'i klasör gibi açabiliyor ama
    uygulama o zaman ne EFI oluşturucusunu ne de araçlarını bulabiliyor). Hiçbir şey kurulmuyor: klasör (yaklaşık 205
    MB) .NET'i, Windows App SDK'yı ve EFI oluşturucunun Python'unu kendi içinde taşıyor.
-4. `IntelXeManager-0.1.5-win-x64` içindeki `IntelXeManager.exe`'yi başlatın.
+4. `IntelXeManager-0.1.8-win-x64` içindeki `IntelXeManager.exe`'yi başlatın.
 
 **SmartScreen.** Uygulama bir kod imzalama sertifikasıyla imzalı değil (projenin sertifikası yok), bu yüzden Windows
 yayımcısını bilmiyor. İlk açılışta SmartScreen **"Windows bilgisayarınızı korudu"** diyebilir: **Ek bilgi**'ye, sonra
@@ -316,7 +316,7 @@ birlikte listeliyor.
    `UTBDefault.kext`'in yerine kendi haritanızı koyun; oluşturmanın kurulum için `CpuTopologyRebuild.kext`'i kapattığı
    işlemcilerde, test makinesindeki gibi onu `ctrsmt=off` boot-arg'ıyla yeniden açın ve `-v`'yi kaldırın. Bunlar
    uygulamanın dışında yapılan `config.plist` düzenlemeleri.
-2. **3. aşama, macOS'ta: sürücü.** macOS için **IntelXe Manager**'ı (`IntelXe-Manager-0.1.5.zip`) kurun ve kurulum
+2. **3. aşama, macOS'ta: sürücü.** macOS için **IntelXe Manager**'ı (`IntelXe-Manager-0.1.8.zip`) kurun ve kurulum
    yardımcısını izleyin: [Hızlı başlangıç](QUICKSTART.tr.md) ya da sitedeki
    [macOS'tan](https://yusufklncc.github.io/intel-gpu-macos-driver/guide/driver.html) sayfası. macOS'unuz için paketi
    indiriyor, imzasını denetliyor ve sürücüyü kuruyor. **Henüz yeniden başlatmayın.**

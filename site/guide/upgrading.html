@@ -128,7 +128,7 @@
       </ol>
       <p lang="en">Then open your release below: it says what changed and if it needs anything more.</p>
       <p lang="tr">Sonra aşağıda kurulu sürümünüzü açın: neyin değiştiğini ve başka bir şey gerekip gerekmediğini orada bulursunuz.</p>
-      <p class="jump noindex"><span class="k"><span lang="en">You run</span><span lang="tr">Kurulu sürüm</span></span><a href="#from-0.1.6">0.1.6</a><a href="#from-0.1.5">0.1.5</a><a href="#from-0.1.4">0.1.4</a><a href="#from-0.1.3">0.1.3</a><a href="#from-0.1.2">0.1.2</a><a href="#from-0.1.0">0.1.0 / 0.1.1</a><a href="#from-b580">B580</a></p>
+      <p class="jump noindex"><span class="k"><span lang="en">You run</span><span lang="tr">Kurulu sürüm</span></span><a href="#from-0.1.7">0.1.7</a><a href="#from-0.1.6">0.1.6</a><a href="#from-0.1.5">0.1.5</a><a href="#from-0.1.4">0.1.4</a><a href="#from-0.1.3">0.1.3</a><a href="#from-0.1.2">0.1.2</a><a href="#from-0.1.0">0.1.0 / 0.1.1</a><a href="#from-b580">B580</a></p>
       <details class="fold why" lang="en"><summary>More about these steps</summary><div><ul>
         <li>The app's Driver page downloads the new release, checks its signature and installs it. Then its EFI page replaces <code>IntelXe.kext</code>.</li>
         <li><code>IntelXe.kext</code> lives in the EFI, so installing the package alone does not replace it.</li>
@@ -144,10 +144,32 @@
         <li>Kullanılıyorsa <code>HybridPM.kext</code>'i de aynı adım değiştirir.</li>
       </ul></div></details>
 
+      <h3 id="from-0.1.7"><span lang="en">From 0.1.7</span><span lang="tr">0.1.7'den</span></h3>
+      <div lang="en">
+        <p>Take the four steps; nothing more is needed. 0.1.8 changes <code>IntelXe.kext</code> (step 2) and <code>IntelXeFB.kext</code> (step 1).</p>
+      </div>
+      <div lang="tr">
+        <p>Dört adımı yapın; başka bir şey gerekmiyor. 0.1.8, <code>IntelXe.kext</code>'i (2. adım) ve <code>IntelXeFB.kext</code>'i (1. adım) değiştiriyor.</p>
+      </div>
+      <details class="fold why" lang="en"><summary>What 0.1.8 changes</summary><div><ul>
+        <li><b>No GPU fault in a compute program while another app frees GPU memory</b> (<code>MEMORY_CAT_ERROR</code>; 0.1.7's known issue: Geekbench 7 OpenCL with Safari open): <code>IntelXe.kext</code>.</li>
+        <li><b>Heavy blur keeps up with the refresh rate:</b> while frames keep missing their refresh, the display boost raises the GPU clock in steps until they stop (a web page full of backdrop blur: 90 → 173-177 fps at 180 Hz). Video and an idle desktop draw the same power as before: <code>IntelXe.kext</code>.</li>
+        <li><b>A monitor that was off or in standby at boot gets all its modes</b> when it comes on: <code>IntelXeFB.kext</code> reads its EDID again and rebuilds the mode list and VRR. Before, it could stay at 165 Hz or on a fixed list of 25 modes.</li>
+        <li>Both IntelXe Manager apps are unchanged apart from their version; the Xe probe stick image is still <code>xe-probe-stick-0.1.0.img.zip</code>.</li>
+        <li>Something misbehaves since 0.1.8? <code>sudo sysctl debug.intelxe.disp_boost_misses=0</code> goes back to 0.1.7's display boost (only when a window starts after idle) until the next restart. If it fixes something, please <a href="report.html">send a report</a> that names it.</li>
+      </ul></div></details>
+      <details class="fold why" lang="tr"><summary>0.1.8'de neler değişti</summary><div><ul>
+        <li><b>Başka bir uygulama GPU belleğini bırakırken hesaplama yapan bir programda GPU hatası yok</b> (<code>MEMORY_CAT_ERROR</code>; 0.1.7'nin bilinen sorunu: Safari açıkken Geekbench 7 OpenCL): <code>IntelXe.kext</code>.</li>
+        <li><b>Yoğun bulanıklık yenileme hızına yetişiyor:</b> kareler yenileme anını kaçırmayı sürdürdükçe GPU saat takviyesi (display boost), GPU saatini kaçırmalar bitene kadar adım adım yükseltiyor (backdrop blur'la dolu bir web sayfası: 180 Hz'de 90 → 173-177 fps). Video oynatırken ve masaüstü boştayken çekilen güç eskisiyle aynı: <code>IntelXe.kext</code>.</li>
+        <li><b>Açılışta kapalı ya da bekleme modunda olan bir monitör, açıldığında bütün modlarını alıyor:</b> <code>IntelXeFB.kext</code> EDID'sini yeniden okuyup mod listesini ve VRR'yi yeniden kuruyor. Önceden 165 Hz'de ya da 25 modluk sabit bir listede kalabiliyordu.</li>
+        <li>İki IntelXe Manager uygulaması da sürüm numarası dışında aynı; Xe tarama belleği görüntüsü hâlâ <code>xe-probe-stick-0.1.0.img.zip</code>.</li>
+        <li>0.1.8'den beri bir şey sorun mu çıkarıyor? <code>sudo sysctl debug.intelxe.disp_boost_misses=0</code>, bir sonraki yeniden başlatmaya kadar 0.1.7'nin GPU saat takviyesine döner (yalnızca GPU boştayken bir pencere açıldığında). Bir sorunu çözüyorsa lütfen bunu belirterek <a href="report.html">bir rapor gönderin</a>.</li>
+      </ul></div></details>
+
       <h3 id="from-0.1.6"><span lang="en">From 0.1.6</span><span lang="tr">0.1.6'dan</span></h3>
       <div lang="en">
         <ol>
-          <li>Install the package (the app: <i>Download v0.1.7</i>, then <i>Install this package</i>; or <code>sudo ./install.sh --apply</code>).</li>
+          <li>Install the package (the app: <i>Download v0.1.8</i>, then <i>Install this package</i>; or <code>sudo ./install.sh --apply</code>).</li>
           <li><b>Replace <code>IntelXe.kext</code> in the EFI</b> before you restart: the app's EFI page or <code>sudo ./efi.sh --apply</code>. 0.1.7 changes this <a class="term" href="concepts.html#kext">kext</a>.</li>
           <li>Installed the system-volume copy for Safari? <b>Install this package's too</b> (the app's Driver page, <i>Safari and WebKit</i>; or <code>sudo ./system-volume/ssv-install.sh --apply</code>): 0.1.7 changes the Metal driver and Mesa's Vulkan driver in both copies.</li>
           <li>Restart.</li>
@@ -156,7 +178,7 @@
       </div>
       <div lang="tr">
         <ol>
-          <li>Paketi kurun (uygulamada <i>v0.1.7 sürümünü indir</i>, sonra <i>Bu paketi kur</i>; ya da <code>sudo ./install.sh --apply</code>).</li>
+          <li>Paketi kurun (uygulamada <i>v0.1.8 sürümünü indir</i>, sonra <i>Bu paketi kur</i>; ya da <code>sudo ./install.sh --apply</code>).</li>
           <li>Yeniden başlatmadan önce <b>EFI'deki <code>IntelXe.kext</code>'i değiştirin</b>: uygulamanın EFI sayfası ya da <code>sudo ./efi.sh --apply</code>. 0.1.7 bu <a class="term" href="concepts.html#kext">kext</a>'i değiştiriyor.</li>
           <li>Safari için sistem diski kopyasını kurdunuz mu? <b>Bu paketin kopyasını da kurun</b> (uygulamanın Sürücü sayfası, <i>Safari ve WebKit</i>; ya da <code>sudo ./system-volume/ssv-install.sh --apply</code>): 0.1.7, iki kopyadaki Metal sürücüsünü ve Mesa'nın Vulkan sürücüsünü değiştiriyor.</li>
           <li>Yeniden başlatın.</li>
@@ -184,7 +206,7 @@ killall Dock</code></pre>
       <h3 id="from-0.1.5"><span lang="en">From 0.1.5</span><span lang="tr">0.1.5'ten</span></h3>
       <div lang="en">
         <ol>
-          <li>Install the package (the app: <i>Download v0.1.6</i>, then <i>Install this package</i>; or <code>sudo ./install.sh --apply</code>).</li>
+          <li>Install the package (the app: <i>Download v0.1.8</i>, then <i>Install this package</i>; or <code>sudo ./install.sh --apply</code>).</li>
           <li><b>Replace <code>IntelXe.kext</code> in the EFI</b> before you restart: the app's EFI page or <code>sudo ./efi.sh --apply</code>. The display boost is in this <a class="term" href="concepts.html#kext">kext</a>.</li>
           <li>Installed the system-volume copy for Safari? <b>Install this package's too</b> (the app's Driver page, <i>Safari and WebKit</i>; or <code>sudo ./system-volume/ssv-install.sh --apply</code>). No <code>sudo rm</code> by hand.</li>
           <li>Restart.</li>
@@ -204,7 +226,7 @@ killall Dock</code></pre>
       </div>
       <div lang="tr">
         <ol>
-          <li>Paketi kurun (uygulamada <i>v0.1.6 sürümünü indir</i>, sonra <i>Bu paketi kur</i>; ya da <code>sudo ./install.sh --apply</code>).</li>
+          <li>Paketi kurun (uygulamada <i>v0.1.8 sürümünü indir</i>, sonra <i>Bu paketi kur</i>; ya da <code>sudo ./install.sh --apply</code>).</li>
           <li>Yeniden başlatmadan önce <b>EFI'deki <code>IntelXe.kext</code>'i değiştirin</b>: uygulamanın EFI sayfası ya da <code>sudo ./efi.sh --apply</code>. GPU saat takviyesi bu <a class="term" href="concepts.html#kext">kext</a>'in içinde.</li>
           <li>Safari için sistem diski kopyasını kurdunuz mu? <b>Bu paketin kopyasını da kurun</b> (uygulamanın Sürücü sayfası, <i>Safari ve WebKit</i>; ya da <code>sudo ./system-volume/ssv-install.sh --apply</code>). Elle <code>sudo rm</code> çalıştırmanız gerekmez.</li>
           <li>Yeniden başlatın.</li>
@@ -305,12 +327,12 @@ killall Dock</code></pre>
       <div lang="en">
         <p>Take the same steps as <a href="#from-0.1.5">from 0.1.5</a>. On a hybrid Intel CPU, the EFI step (the app's EFI page, <code>sudo ./efi.sh --apply</code>, IntelXe Manager for Windows or <code>IntelXe-EFI.ps1</code>) also adds <code>HybridPM.kext</code>. If you installed the system-volume copy, install this package's too, so that Safari gets the new Metal driver.</p>
         <p>What 0.1.4 brought: <code>IntelXe.kext</code> (in the EFI), <code>IntelXeFB.kext</code>, <code>NMXAccel.kext</code> and the Metal driver are new (lock V2, the translator fix, the B570's ID, the GPU clock and temperature readings, direct submission). 0.1.4 kept Mesa and the video codecs of 0.1.3, which 0.1.5 replaces.</p>
-        <p>The GuC low-latency hint that keeps the GPU clock up for apps is off by default from 0.1.4. With it, a GPU fault followed a long idle in testing. The app's <i>Power and app</i> page (<i>Fast GPU response for apps</i>) or <code>sudo touch /Library/GPUBundles/NVMTLDriver.low-latency</code> turns it on. Direct submission was off as well in 0.1.4; from 0.1.5 it is on by default (<a href="#from-0.1.4">From 0.1.4</a>).</p>
+        <p>The GuC low-latency hint that keeps the GPU clock up for apps is off by default from 0.1.4; measured again on 17 November 2026, it no longer gains anything. The app's <i>Power and app</i> page (<i>Fast GPU response for apps</i>) or <code>sudo touch /Library/GPUBundles/NVMTLDriver.low-latency</code> turns it on. Direct submission was off as well in 0.1.4; from 0.1.5 it is on by default (<a href="#from-0.1.4">From 0.1.4</a>).</p>
       </div>
       <div lang="tr">
         <p><a href="#from-0.1.5">0.1.5'ten</a> yükseltirken yaptığınız adımların aynısını yapın. Hibrit bir Intel işlemcide EFI adımı (uygulamanın EFI sayfası, <code>sudo ./efi.sh --apply</code>, Windows için IntelXe Manager ya da <code>IntelXe-EFI.ps1</code>) <code>HybridPM.kext</code>'i de ekler. Sistem diski kopyasını kurduysanız bu paketin kopyasını da kurun; Safari yeni Metal sürücüsünü ancak böyle kullanır.</p>
         <p>0.1.4'ün getirdikleri: <code>IntelXe.kext</code> (EFI'de), <code>IntelXeFB.kext</code>, <code>NMXAccel.kext</code> ve Metal sürücüsü yenilendi (lock V2, çevirici düzeltmesi, B570'in kimliği, GPU saati ve sıcaklık okumaları, doğrudan gönderim). 0.1.4, 0.1.3'ün Mesa'sını ve video kodeklerini korumuştu; 0.1.5 onları da yeniliyor.</p>
-        <p>Uygulamalar çalışırken GPU saatini yüksek tutan GuC düşük gecikme ipucu 0.1.4'ten beri varsayılan olarak kapalı. Açıkken, testlerde GPU uzun süre boşta kaldıktan sonra GPU hatası görüldü. Uygulamanın <i>Güç ve uygulama</i> sayfasından (<i>Uygulamalar için hızlı GPU yanıtı</i>) ya da <code>sudo touch /Library/GPUBundles/NVMTLDriver.low-latency</code> ile açabilirsiniz. 0.1.4'te doğrudan gönderim de kapalıydı; 0.1.5'ten itibaren varsayılan olarak açık (<a href="#from-0.1.4">0.1.4'ten</a>).</p>
+        <p>Uygulamalar çalışırken GPU saatini yüksek tutan GuC düşük gecikme ipucu 0.1.4'ten beri varsayılan olarak kapalı; 17 Kasım 2026'da yeniden ölçüldüğünde artık bir kazanç sağlamıyordu. Uygulamanın <i>Güç ve uygulama</i> sayfasından (<i>Uygulamalar için hızlı GPU yanıtı</i>) ya da <code>sudo touch /Library/GPUBundles/NVMTLDriver.low-latency</code> ile açabilirsiniz. 0.1.4'te doğrudan gönderim de kapalıydı; 0.1.5'ten itibaren varsayılan olarak açık (<a href="#from-0.1.4">0.1.4'ten</a>).</p>
       </div>
       </div></details>
       <details class="fold older" id="from-0.1.2"><summary><span lang="en">From 0.1.2</span><span lang="tr">0.1.2'den</span></summary><div>

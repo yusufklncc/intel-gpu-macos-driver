@@ -1,8 +1,8 @@
 # Display boost: the GT clock while frames miss their vblank
 
 > Design note with its date (2026-11-14, branch `dispboost`): it records the plan and the state of that day, not the
-> current status. Default on while it is measured on the B580; the measurement decides the default. The last section
-> (2026-11-16, branch `dispadapt`) adds the adaptive miss trigger.
+> current status. The last section (2026-11-16, branch `dispadapt`) adds the adaptive miss trigger; with it the miss
+> trigger is on by default from 0.1.8 (`disp_boost_misses` 1, `disp_boost_adapt` 1), next to the idle-exit lease.
 
 ## 1. The problem (B580, macOS 26, 180 Hz, HiDPI 4096x2304 backing, 14 Nov)
 

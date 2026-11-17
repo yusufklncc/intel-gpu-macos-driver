@@ -3,7 +3,10 @@
 > Design note with its date: it records the analysis and the state of that day, not the current status. Current
 > state: `docs/ROADMAP.md` ("Submission cost and latency", "GPU resets").
 >
-> Everything in "What rb8c changes", "rb8d", "rb8e" and "rb8f" is in the tree, **untested on hardware**.
+> "What rb8c changes", "rb8d", "rb8e" and "rb8f" shipped in 0.1.5 without fixing the fault. **Status: resolved in 0.1.8**
+> by the LITE TLB invalidations of section "tlblite" (16 Nov: 17 of 17 runs clean). Still open (17 Nov): one Geekbench 7
+> OpenCL run on the tlblite kernel met 2 CAT errors and 1 GT reset in another process's render context; not reproduced
+> in 18 later runs; under investigation.
 
 ## The faults
 
@@ -328,5 +331,5 @@ why it does not fault there was not established. The H2G messages here are bit f
   IntelXe uses the full 32 bits, and the done/issued comparisons (fences, deferred frees, the tlbinring TLB word) all
   rely on that. The 10-minute bindstress (2.98 M binds and unbinds, so probably more than 2^20 invalidations; not
   counted) passed without a stalled invalidation, which suggests the GuC echoes the 32-bit value, but neither that nor
-  the reason for Linux's limit is established. Left as is; to check: `debug.intelxe.stats` "TLB invalidations" past
-  1048576 with no "no TLB_INVALIDATION_DONE" line.
+  the reason for Linux's limit is established. Checked 17 Nov: no issue. The seqno is 32 bits and every comparison
+  handles the wrap (host test `kernel/IntelXe/tests/tlbinring_test.cpp`, the words and fences on both sides of 2^32).

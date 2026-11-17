@@ -8,7 +8,8 @@
 >
 > Update (2026-11-12): after an unattended night (idle, sleep and wake, repeated Geekbench runs: no fault) and a power
 > check (no idle cost; +7 W card power while a stream of tiny jobs keeps a queue armed, open item 1 below), on by default
-> in the tree (`-intelxe_nodirect`: off). Numbers: `docs/ROADMAP.md`, "Submission cost and latency".
+> in the tree (`-intelxe_nodirect`: off), and so released from 0.1.5. Numbers: `docs/ROADMAP.md`, "Submission cost and
+> latency".
 
 ## Why
 

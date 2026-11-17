@@ -193,6 +193,9 @@ sudo ./hidpi.sh --on</code></pre></div>
 sudo ./hidpi.sh --on</code></pre></div>
         </div>
       </div>
+      <h3><span lang="en">A small wallpaper in the corner after a restart</span><span lang="tr">Yeniden başlattıktan sonra köşede küçük bir duvar kağıdı</span></h3>
+      <p lang="en">Known macOS behaviour, no fix needed: with the modes on, macOS starts in the 1280x720 size, and for about 10 seconds a half-size wallpaper can sit in the top-left quarter until the Dock catches up (<a href="optional.html#hidpi">HiDPI modes</a>).</p>
+      <p lang="tr">Bilinen bir macOS davranışı, çözüm gerekmiyor: modlar açıkken macOS 1280x720 boyutunda başlar ve yaklaşık 10 saniye boyunca sol üst çeyrekte, Dock yetişene kadar, yarım boyutlu bir duvar kağıdı kalabilir (<a href="optional.html#hidpi">HiDPI modları</a>).</p>
       <h3><span lang="en">A size leaves the screen black</span><span lang="tr">Bir boyut ekranı siyah bırakıyor</span></h3>
       <p class="fix-h"><span lang="en">The fix</span><span lang="tr">Çözüm</span></p>
       <div lang="en">
@@ -358,24 +361,24 @@ sudo ./hidpi.sh --on</code></pre></div>
     </section>
 
     <section id="gpu-fault">
-      <h2><span lang="en">A GPU fault after a long idle, and the speed held back</span><span lang="tr">Uzun süre boşta kaldıktan sonra GPU hatası ve düşük tutulan hız</span></h2>
-      <p class="symptom"><span class="k"><span lang="en">You see</span><span lang="tr">Gördüğünüz</span></span><span lang="en">After a long idle, the first heavy GPU run ends in a GPU fault.</span><span lang="tr">GPU uzun süre boşta kaldıktan sonra ilk ağır iş bir GPU hatasıyla bitiyor.</span></p>
-      <div class="callout warning" role="note"><p lang="en"><b>Cause open.</b> In testing this fault came with the low-latency hint on. The hint is therefore off by default.</p><p lang="tr"><b>Nedeni henüz bulunmadı.</b> Denemelerde bu hata düşük gecikme ipucu açıkken görüldü. Bu yüzden ipucu varsayılan olarak kapalı.</p></div>
+      <h2><span lang="en">A GPU fault in an OpenCL app, and the low-latency hint</span><span lang="tr">OpenCL uygulamasında GPU hatası ve düşük gecikme ipucu</span></h2>
+      <p class="symptom"><span class="k"><span lang="en">You see</span><span lang="tr">Gördüğünüz</span></span><span lang="en">A long OpenCL or compute run (Geekbench 7 OpenCL) stops with a GPU fault, mostly while Safari is open.</span><span lang="tr">Uzun süren bir OpenCL ya da hesaplama işi (Geekbench 7 OpenCL), çoğunlukla Safari açıkken, bir GPU hatasıyla duruyor.</span></p>
+      <div class="callout note" role="note"><p lang="en"><b>Fixed in 0.1.8.</b> When another app freed GPU memory, the driver stalled every engine to flush the GPU's address cache, and the GuC then reset the running program's work. 0.1.8 uses the lighter flush where the memory is freed only after that app's GPU work has ended.</p><p lang="tr"><b>0.1.8'de düzeldi.</b> Başka bir uygulama GPU belleğini bıraktığında sürücü, GPU'nun adres önbelleğini temizlemek için bütün motorları durduruyordu; GuC de çalışan programın işini sıfırlıyordu. 0.1.8, belleğin ancak o uygulamanın GPU işi bittikten sonra bırakıldığı yerlerde daha hafif temizlemeyi kullanıyor.</p></div>
       <p class="fix-h"><span lang="en">The fix</span><span lang="tr">Çözüm</span></p>
       <div lang="en">
-        <p>If you see such a fault, please <a href="report.html">send a report</a>. The driver's engine dump in it is there to find the cause.</p>
+        <p>Update to 0.1.8 (<a href="upgrading.html#from-earlier">Updating</a>). If you still see a <code>MEMORY_CAT_ERROR</code> with it, please <a href="report.html">send a report</a>.</p>
       </div>
       <div lang="tr">
-        <p>Böyle bir hata görürseniz lütfen <a href="report.html">bir rapor gönderin</a>. Raporun içindeki motor dökümü, nedeni bulmamıza yarar.</p>
+        <p>0.1.8'e güncelleyin (<a href="upgrading.html#from-earlier">Güncelleme</a>). Bu sürümle yine bir <code>MEMORY_CAT_ERROR</code> görürseniz lütfen <a href="report.html">bir rapor gönderin</a>.</p>
       </div>
-      <details class="fold why" lang="en"><summary>What the tests showed</summary><div><p>With the GuC low-latency hint on, the first heavy run after a long idle ended in a <code>MEMORY_CAT_ERROR</code>, a GT reset and a replayed WindowServer queue in 3 of 6 test runs, against 0 of 4 without it.</p></div></details>
-      <details class="fold why" lang="tr"><summary>Denemelerde ne görüldü</summary><div><p>GuC'nin düşük gecikme ipucu açıkken, uzun süre boşta kaldıktan sonraki ilk ağır iş 6 denemenin 3'ünde bir <code>MEMORY_CAT_ERROR</code>, bir GT sıfırlaması ve yeniden oynatılan bir WindowServer kuyruğuyla bitti; ipucu kapalıyken 4 denemenin hiçbirinde bu olmadı.</p></div></details>
-      <h3 id="low-latency"><span lang="en">The speed held back: the hint is opt-in</span><span lang="tr">Düşük tutulan hız: ipucu isteğe bağlı</span></h3>
+      <details class="fold why" lang="en"><summary>What the tests showed</summary><div><p>On 0.1.7, Geekbench 7 OpenCL faulted in 5 of 6 runs with Safari open and in none of 18 without it. With 0.1.8's change, 17 of 17 runs were clean on 16 Nov, Safari open included. The faults after a long idle seen in 0.1.4 with the low-latency hint on had the same cause.</p></div></details>
+      <details class="fold why" lang="tr"><summary>Denemelerde ne görüldü</summary><div><p>0.1.7'de Geekbench 7 OpenCL, Safari açıkken 6 denemenin 5'inde hata verdi, Safari kapalıyken 18 denemenin hiçbirinde vermedi. 0.1.8'in değişikliğiyle 16 Kasım'da 17 denemenin 17'si de, Safari açıkken yapılanlar dahil, hatasız bitti. 0.1.4'te düşük gecikme ipucu açıkken uzun süre boşta kaldıktan sonra görülen hataların nedeni de buydu.</p></div></details>
+      <h3 id="low-latency"><span lang="en">The low-latency hint is opt-in</span><span lang="tr">Düşük gecikme ipucu isteğe bağlı</span></h3>
       <div lang="en">
-        <p>The hint keeps the GPU clock up for apps. It is opt-in. To turn it on:</p>
+        <p>The hint keeps the GPU clock up for apps. It stays off by default: measured again on 17 Nov 2026, it no longer gained anything (Geekbench 7 OpenCL 85.6k and 86.9k off, 86.3k and 86.5k on). To turn it on anyway:</p>
       </div>
       <div lang="tr">
-        <p>İpucu, uygulamalar için GPU saat hızını yüksek tutar. İsteğe bağlıdır. Açmak için:</p>
+        <p>İpucu, uygulamalar için GPU saat hızını yüksek tutar. Varsayılan olarak kapalı kalıyor: 17 Kasım 2026'da yeniden ölçüldüğünde artık bir kazanç sağlamıyordu (Geekbench 7 OpenCL kapalıyken 85,6k ve 86,9k, açıkken 86,3k ve 86,5k). Yine de açmak için:</p>
       </div>
       <div class="tabs" data-tabs="way" id="low-latency-ways" data-al-en="The app or Terminal" data-al-tr="Uygulama ya da Terminal">
         <div class="tab-panel" data-tab="app" data-tab-icon="app" data-tab-en="IntelXe Manager" data-tab-tr="IntelXe Manager">
@@ -388,13 +391,13 @@ sudo ./hidpi.sh --on</code></pre></div>
           <div lang="tr"><pre><code>sudo touch /Library/GPUBundles/NVMTLDriver.low-latency</code></pre></div>
         </div>
       </div>
-      <details class="fold why" lang="en"><summary>What the hint changes</summary><div><p>Without it, Geekbench's Background Blur and Super Resolution score lower.</p></div></details>
-      <details class="fold why" lang="tr"><summary>İpucu neyi değiştiriyor</summary><div><p>İpucu olmadan Geekbench'in Background Blur ve Super Resolution testleri daha düşük puan alıyor.</p></div></details>
+      <details class="fold why" lang="en"><summary>Background Blur and Super Resolution</summary><div><p>These two Geekbench tests are still further behind Windows than the rest. The GPU is busy only about 11-12% of the time during Background Blur; most of the time goes to the test's own waits. The hint does not close that gap, and no quick driver fix is known yet.</p></div></details>
+      <details class="fold why" lang="tr"><summary>Background Blur ve Super Resolution</summary><div><p>Geekbench'in bu iki testi Windows'un diğerlerinden daha fazla gerisinde. Background Blur sırasında GPU zamanın yalnızca %11-12'sinde meşgul; zamanın çoğu testin kendi beklemelerine gidiyor. İpucu bu açığı kapatmıyor; sürücü tarafında hızlı bir çözüm de henüz bilinmiyor.</p></div></details>
       <details class="fold older" lang="en"><summary>The hint and direct submission, from 0.1.4 to now</summary><div><p>The low-latency hint is off by default from 0.1.4 (<a href="upgrading.html#from-0.1.3">From 0.1.3</a>).</p><p>Direct submission, opt-in in 0.1.4, is on by default from 0.1.5 (unattended runs with it on showed no fault); <code>-intelxe_nodirect</code> in the boot-args turns it off (<a href="upgrading.html#from-0.1.4">From 0.1.4</a>).</p></div></details>
       <details class="fold older" lang="tr"><summary>İpucu ve doğrudan gönderim, 0.1.4'ten bugüne</summary><div><p>Düşük gecikme ipucu 0.1.4'ten beri varsayılan olarak kapalı (<a href="upgrading.html#from-0.1.3">0.1.3'ten</a>).</p><p>0.1.4'te isteğe bağlı olan doğrudan gönderim, 0.1.5'ten itibaren varsayılan olarak açık (açıkken yapılan gözetimsiz çalıştırmalarda hata görülmedi); boot-args'a eklenen <code>-intelxe_nodirect</code> onu kapatır (<a href="upgrading.html#from-0.1.4">0.1.4'ten</a>).</p></div></details>
     </section>
 
-    <details class="fold"><summary><span lang="en">How far this was tested</span><span lang="tr">Ne kadar denendi</span></summary><div><p lang="en">0.1.5's four new defaults all ran on the B580 before the release (<a href="#new-defaults">above</a>). The 0.1.6 scan-out change ran on the B580 at 2560x1440 and HiDPI 4096x2304; on a 3440x1440 panel it is checked only by a host test so far (<a href="#old-frame">above</a>). The low-latency hint stays opt-in until it has run longer unattended (<a href="#low-latency">above</a>).</p><p lang="tr">0.1.5'in dört yeni varsayılanının hepsi sürüm yayımlanmadan önce B580'de çalıştırıldı (<a href="#new-defaults">yukarıda</a>). 0.1.6'daki scan-out değişikliği B580'de 2560x1440'ta ve HiDPI 4096x2304'te çalıştı; 3440x1440 bir panelde şimdilik yalnızca bir ana makine testiyle denetlendi (<a href="#old-frame">yukarıda</a>). Düşük gecikme ipucu, gözetimsiz olarak daha uzun süre çalıştırılana kadar isteğe bağlı kalacak (<a href="#low-latency">yukarıda</a>).</p></div></details>
+    <details class="fold"><summary><span lang="en">How far this was tested</span><span lang="tr">Ne kadar denendi</span></summary><div><p lang="en">0.1.5's four new defaults all ran on the B580 before the release (<a href="#new-defaults">above</a>). The 0.1.6 scan-out change ran on the B580 at 2560x1440 and HiDPI 4096x2304; on a 3440x1440 panel it is checked only by a host test so far (<a href="#old-frame">above</a>). 0.1.8's fix for the GPU fault ran 17 of 17 Geekbench 7 OpenCL runs clean on 16 Nov, Safari open included (<a href="#gpu-fault">above</a>). The low-latency hint stays opt-in because it no longer gains anything (<a href="#low-latency">above</a>).</p><p lang="tr">0.1.5'in dört yeni varsayılanının hepsi sürüm yayımlanmadan önce B580'de çalıştırıldı (<a href="#new-defaults">yukarıda</a>). 0.1.6'daki scan-out değişikliği B580'de 2560x1440'ta ve HiDPI 4096x2304'te çalıştı; 3440x1440 bir panelde şimdilik yalnızca bir ana makine testiyle denetlendi (<a href="#old-frame">yukarıda</a>). 0.1.8'in GPU hatası düzeltmesiyle 16 Kasım'da 17 Geekbench 7 OpenCL denemesinin 17'si de, Safari açıkken yapılanlar dahil, hatasız bitti (<a href="#gpu-fault">yukarıda</a>). Düşük gecikme ipucu artık bir kazanç sağlamadığı için isteğe bağlı kalıyor (<a href="#low-latency">yukarıda</a>).</p></div></details>
     <nav class="doc-pn" aria-label="Previous and next page"><a class="prev" href="boot.html"><small><span lang="en">Previous</span><span lang="tr">Önceki</span></small><span lang="en">Boot and kernel</span><span lang="tr">Açılış ve çekirdek</span></a><a class="next" href="other.html"><small><span lang="en">Next</span><span lang="tr">Sonraki</span></small><span lang="en">Other problems</span><span lang="tr">Diğer sorunlar</span></a></nav>
   </article>
 </main>

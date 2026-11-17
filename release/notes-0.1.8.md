@@ -112,6 +112,9 @@ first.
   quarter of the screen for about 10 seconds: macOS starts the desktop in its default 1280x720 size and applies your
   size only after login. Nothing in the display override changes that; turn the modes off if you don't use a HiDPI
   size.
+- **Variable refresh makes animations stutter** (also in 0.1.7 and earlier): with *Variable* chosen in System Settings >
+  Displays > Refresh rate, the desktop can drop to 40-50 frames per second or less (IntelXe Manager's smoothness test on
+  the B580: 4 to 49 fps with Variable, 179.9 with a fixed 180 Hz). Choose a fixed refresh rate until it is fixed.
 - **A scaled 2560x1440 mode on a 4K panel garbles the output** (issue #10, since 0.1.4); we are waiting for the
   reporter's diagnostics. Until then use the panel's native mode or another scaled mode.
 - **Phase 4 on a 3440x1440 panel** (issue #7) is checked by the host test but has not yet run on such a panel. If a

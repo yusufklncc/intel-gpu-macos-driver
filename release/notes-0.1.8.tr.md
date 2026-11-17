@@ -117,6 +117,9 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
   çeyreğinde duvar kağıdının yarım boyutlu bir kopyası görünüyor; macOS masaüstünü varsayılan 1280x720 boyutunda
   başlatıyor, sizin boyutunuzu ancak oturum açıldıktan sonra uyguluyor. Ekran ayarında bunu değiştiren bir şey yok;
   HiDPI boyutu kullanmıyorsanız modları kapatın.
+- **Değişken yenileme animasyonları takıltıyor** (0.1.7 ve öncesinde de): Sistem Ayarları > Ekranlar > Yenileme hızı'nda
+  *Değişken* seçiliyken masaüstü saniyede 40-50 karenin, hatta daha azının altına düşebiliyor (B580'de IntelXe
+  Manager'ın akıcılık testi: Değişken'de 4-49 fps, sabit 180 Hz'te 179,9). Düzelene kadar sabit bir yenileme hızı seçin.
 - **4K bir panelde ölçeklenmiş 2560x1440 mod görüntüyü bozuyor** (issue #10, 0.1.4'ten beri); bildirenin tanılama
   verilerini bekliyoruz. O zamana kadar panelin kendi modunu ya da başka bir ölçeklenmiş modu kullanın.
 - **3440x1440 bir panelde 4. aşama** (issue #7) host testinde denetleniyor ama henüz böyle bir panelde çalışmadı. Bir

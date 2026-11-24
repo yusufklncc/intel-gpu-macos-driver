@@ -23,6 +23,17 @@ that the IntelXe stack uses, with our modifications applied.
   limiter). 2.8.1 changed nothing in the plugin or the translator. The fork github.com/HighDelay/nvidia-macos-driver-nvk
   (same licences) audited upstream 2.9 before integrating it; its findings were checked against upstream's code for every
   part taken here (no code of that fork is used). The sections below list what this merge changed.
+- **Merged from upstream 3.0 and 3.1 (2026-11-24, branch `nm31`):** of the 15 non-merge upstream commits between `v2.9`
+  and `v3.1` that touch the plugin and the translator, 8 were taken (5 whole, 3 in part) as a translator and a plugin
+  commit, and 7 were left out: the builds for older macOS floors (790466b, 58678cd, 9af7745, adece63, ccde766; this copy
+  builds for macOS 15 and 26 only, where upstream's own build is unchanged by them), 4:2:2 video textures on by default
+  (de9dbcd; the 4:2:2 feature itself was left out at 2.9) and the RM clock-boost revert (3a59286, which takes back the
+  NVIDIA-only half of 187ca9e). Of the 9 commits touching the kexts this copy has, none was taken: 8 are upstream's
+  NM_ERA builds for macOS 10.11-12, and the boot guard latch (3b7f6c7, #633) fixes NVAccel/NVRMFB reading the start
+  counter after NVRM raised it in the same boot; NMXAccel and NMXAGDC only read that counter and nothing in this stack
+  writes it. 3.0's command-stream fix (74ffafe: NVK's push/upload chunks no longer GPU-cached) and 3.1's wide-load split
+  (9a1fdcc, 89e94f8's NAK part) are NVK and NAK patches, outside these directories. The sections below list what this
+  merge changed.
 - **Our work:** one commit on a local branch `b580` (`428ca50`, "NMXAccel for the Arc B580: class-name header, no NVIDIA headers, B580-only personality"), plus working-tree changes made 2026-10-28/30. Both are included here; the repository history records each installed state.
 - **Recorded diff:** `b580-changes-vs-6e37546.diff` is the diff of these directories against the base commit as it
   stood on 2026-10-30, with the names of that time (the stack was renamed from B580 to IntelXe on 2026-11-05). It is a
@@ -249,6 +260,21 @@ Note: `kexts/NVRM/accel/iofam/`, `kexts/NVRM/accel/re/` and `kexts/NVRMAGDC/Appl
     function-constant variants as specializations of one module, and upstream's join can hold a foreground request up
     to 60 s).
 
+- **nullmoth 3.0/3.1 merge, plugin part:**
+  - a buffer is never copied into a multisample image: the copy is refused and named in the log (cb6029b; here also on
+    the imported-page and isync uploads, which copy a buffer into the image as well);
+  - a device refused before `[super initWithAcceleratorPort:]` keeps its uninitialized object instead of returning nil
+    (ARC freed it and `_MTLDevice`'s dealloc released a NULL dispatch queue inside `MTLCopyAllDevices`), and a program
+    built before the macOS 11 SDK, which `kern.osproductversion` answers "10.16", gets its version from
+    `kern.osrelease` (`nvmtl_os_major.h`, 459338a, #571; upstream's multi-GPU card refusal is not in this copy);
+  - WindowServer's commit marks each IOSurface plane once per command buffer (605d63a, #566; in this copy the one answer
+    also decides each texture's demotion to copy-out);
+  - the grid-only scan of a compute kernel is kept per AIR text and kernel name (b197372, #568: VideoToolbox's
+    pixel-transfer session builds a pipeline per frame);
+  - `nvmtl_needs_visible_link` keeps the translator's definite answer per AIR text (187ca9e, #567: System Settings >
+    Displays); `nvmtl_needs_visible_link_once` keeps its own cache. 187ca9e's per-process RM clock boost (reverted
+    upstream by 3a59286) is not carried.
+
 ### Translator (`translator/`)
 
 - **Structurizer:**
@@ -337,6 +363,24 @@ Note: `kexts/NVRM/accel/iofam/`, `kexts/NVRM/accel/re/` and `kexts/NVRMAGDC/Appl
     function-constant set (334bded, 5a2bfbb; speccst6), upstream's GPU-side ICB encoding (2559379, 7da362c, 378bbd8 and
     the plugin's 185d022, a2d4367, 91221fa, 64ca48f, 7d05ef2: this copy's `render_command.rs` stays the one lowering of
     those intrinsics), tile functions (26ca90e, 5e5e5ae, f339e05, 587c7e5), vertex amplification (66ef15b, 4e94184).
+- **nullmoth 3.0/3.1 merge, translator part (#624, #569: the lock screen's and loginwindow's VFX ray-tracing kernels):**
+  a refusal that names a value which could not cross a helper call (an acceleration structure stored into a local
+  object and loaded back in a helper, "ray query: the acceleration structure operand ... has no definition"; a texture
+  or device pointer a helper returns, arriving as a bare i64) translates once more with every internal call inlined
+  (`ray_query_inline_retry` / `needs_helper_inline` in `lib.rs`, the emitter's whole-module inline in `emit_tiers.rs`,
+  `inline_all_internal_calls_ungated`; 4fe88f9, 6baad32); after that inline, `local_field_forward.rs` (new) forwards a
+  pointer stored into a field of a local object to its loads, also when every store writes the same value in different
+  blocks, drops pointer stores no load reads and folds single-valued pointer phis (4fe88f9, 89e94f8). The ray-query
+  lowering this copy has (rtopt4, the BDA sidecar) is unchanged: the retry runs only after its refusal.
+  - **Constant-expression call arguments (ours):** the inliner took a call argument's last token as its value, so
+    `<3 x float> noundef splat (float 1.0)` became `(float 1.0)` in the inlined body ("malformed typed value"); the
+    keyword is kept (`arg_value_token`; unit test `a_splat_argument_keeps_its_keyword`). Upstream has the same code;
+    VFX's `vfx_rt_direct_lighting_reservoir2` on macOS 27.2 needed it after the retry above.
+  - Result on VFX's `default.metallib` (macOS 27.2.1, every function through the plugin's library path, no GPU): 10
+    ray-tracing kernels that were refused now translate and pass `spirv-val` (vulkan1.3); the other 551 translated
+    modules are byte-identical; no new refusal. The fragment shaders upstream reports fixed call visible functions and
+    are translated only at pipeline link, which this check does not run.
+
 - **Mesh lowering (`mesh_lower.rs`, fix016):** the mesh handle of every `air.set_*_mesh` call in the entry is rebased
   onto the threadgroup's block whatever parameter attributes stand before it (`rebase_handle`; macOS 26's Metal compiler
   writes `captures(none)`, which was missed: every threadgroup wrote from the scratch's start, over the indirect draw's

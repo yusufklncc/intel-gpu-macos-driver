@@ -2316,9 +2316,29 @@ static BOOL nvmtl_air_grid_only_scan(NSString *ll, NSString *fname)
     }
     return NO;
 }
+// The answer for one kernel of one AIR text never changes, but it is asked once per pipeline state, and VideoToolbox's
+// pixel-transfer session builds a new pipeline for every frame it converts: Photo Booth's camera thread spent most of
+// its samples in this scan (nullmoth 3.0, b197372, #568), each scan a walk over the whole module text. The answer is
+// kept per AIR string object (weak key, so it goes with the text) and kernel name.
+static NSMapTable<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *g_gridonly_memo;
+static os_unfair_lock g_gridonly_memo_lock = OS_UNFAIR_LOCK_INIT;
 BOOL nvmtl_air_grid_only(NVMTLFunction *fn)
 {
-    return fn ? nvmtl_air_grid_only_scan(fn->_air, fn->_fname) : NO;
+    if (!fn) return NO;
+    NSString *air = fn->_air, *name = fn->_fname;
+    if (!air.length || !name.length) return nvmtl_air_grid_only_scan(air, name);
+    os_unfair_lock_lock(&g_gridonly_memo_lock);
+    if (!g_gridonly_memo) g_gridonly_memo = [NSMapTable weakToStrongObjectsMapTable];
+    NSNumber *hit = [g_gridonly_memo objectForKey:air][name];
+    os_unfair_lock_unlock(&g_gridonly_memo_lock);
+    if (hit) return hit.boolValue;
+    const BOOL r = nvmtl_air_grid_only_scan(air, name);
+    os_unfair_lock_lock(&g_gridonly_memo_lock);
+    NSMutableDictionary *per = [g_gridonly_memo objectForKey:air];
+    if (!per) { per = [NSMutableDictionary new]; [g_gridonly_memo setObject:per forKey:air]; }
+    per[[name copy]] = @(r);
+    os_unfair_lock_unlock(&g_gridonly_memo_lock);
+    return r;
 }
 
 // One `air.struct_type_info` tuple: members of `i32 offset, i32 size, i32 count, !"type", !"name",
@@ -2875,8 +2895,34 @@ BOOL nvmtl_air_reads_function_table(NSString *air)
 // 26 that is the system's icon and Liquid Glass shaders: icons missing pieces, glass menus drawn as a flat tint.
 // The translator lists the references itself, so ask it. The known messages stay as a fallback for a translator
 // that cannot answer, so a query that cannot run never reads as "no references".
+// The answer for one AIR text never changes, but newFunctionWithName: asks it on every call that failed to translate:
+// VideoToolbox's pixel-transfer shaders (System Settings > Displays thumbnails, nullmoth 3.0, 187ca9e, #567) were
+// scanned to the end of their text on each call. The result is kept per AIR string object (weak key, so it goes when
+// the text does). Only a definite answer from the translator is kept. (nvmtl_needs_visible_link_once below keeps its
+// own bounded cache for the early deferral; both give the same answer.)
+static NSMapTable<NSString *, NSNumber *> *g_vlink_memo;
+static os_unfair_lock g_vlink_memo_lock = OS_UNFAIR_LOCK_INIT;
+static BOOL nvmtl_needs_visible_link_uncached(NSString *air, NSString *why, BOOL *definite);
 BOOL nvmtl_needs_visible_link(NSString *air, NSString *why)
 {
+    if (!air.length) return nvmtl_needs_visible_link_uncached(air, why, NULL);
+    os_unfair_lock_lock(&g_vlink_memo_lock);
+    if (!g_vlink_memo) g_vlink_memo = [NSMapTable weakToStrongObjectsMapTable];
+    NSNumber *hit = [g_vlink_memo objectForKey:air];
+    os_unfair_lock_unlock(&g_vlink_memo_lock);
+    if (hit) return hit.boolValue;
+    BOOL definite = NO;
+    const BOOL r = nvmtl_needs_visible_link_uncached(air, why, &definite);
+    if (definite) {
+        os_unfair_lock_lock(&g_vlink_memo_lock);
+        [g_vlink_memo setObject:@(r) forKey:air];
+        os_unfair_lock_unlock(&g_vlink_memo_lock);
+    }
+    return r;
+}
+static BOOL nvmtl_needs_visible_link_uncached(NSString *air, NSString *why, BOOL *definite)
+{
+    if (definite) *definite = NO;
     if (air.length && nvmtl_xlate_ready() && xlate_vrefs) {
         uint8_t *out = NULL; size_t len = 0; char e[256] = {0};
         if (xlate_vrefs(air.UTF8String, &out, &len, e, sizeof e) == 0) {
@@ -2884,8 +2930,10 @@ BOOL nvmtl_needs_visible_link(NSString *air, NSString *why)
             xlate_free(out, len);
             // the query lists direct references only; a function that calls through a visible or intersection
             // function table has none, and nvmtl_link_stage links it from the table candidates
-            if ([refs isKindOfClass:[NSArray class]])
+            if ([refs isKindOfClass:[NSArray class]]) {
+                if (definite) *definite = YES;
                 return [(NSArray *)refs count] > 0 || nvmtl_air_reads_function_table(air);
+            }
         }
     }
     return why && ([why rangeOfString:@"visible function reference"].location != NSNotFound

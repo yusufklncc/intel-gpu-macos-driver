@@ -164,14 +164,19 @@ public sealed class EfiVectorTests
         return $@"PCI\VEN_{p[0].ToUpperInvariant()}&DEV_{p[1].ToUpperInvariant()}&SUBSYS_00000000&REV_00\4&0&0&0008";
     }
 
-    /// Device Manager's Location path: the port's ACPI names, then one PCI part per level down to the GPU ("none": the
-    /// port is a PCI part too).
+    /// Device Manager's Location path: the port's ACPI names, then one PCI part per level down to the GPU. ROOT#PCI(DDFF):
+    /// the port is that PCI part below the root port ROOT; "none": the port and the root port above it are PCI parts.
     static string LocationPath(string port, long levels)
     {
         var parts = new List<string>();
         long pci = levels;
-        if (port == "none") { parts.AddRange(["ACPI(_SB_)", "ACPI(PC00)"]); pci = levels + 1; }
-        else parts.AddRange(port.TrimStart('\\').Split('.').Select(s => $"ACPI({s.PadRight(4, '_')})"));
+        if (port == "none") { parts.AddRange(["ACPI(_SB_)", "ACPI(PC00)"]); pci = levels + 2; }
+        else
+        {
+            var hash = port.IndexOf('#');
+            parts.AddRange((hash < 0 ? port : port[..hash]).TrimStart('\\').Split('.').Select(s => $"ACPI({s.PadRight(4, '_')})"));
+            if (hash >= 0) parts.Add(port[(hash + 1)..]);
+        }
         for (int i = 0; i < pci; i++) parts.Add("PCI(0000)");
         return string.Join("#", parts);
     }

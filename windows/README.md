@@ -136,6 +136,9 @@ starts it again elevated (Windows asks), with your folders filled in.
    path with more or fewer parts, the lengths), checks the result and copies it ("the package's table adapted to
    this card's port" in the plan); the bytes are those `efi.sh` writes. Your own `SSDT-ARCOFF.aml` that names the
    card's path stays. Only a table the tool cannot read as the shipped one is left to you (the plan says why).
+   **When only the root port has a name** (AMD B550 and others: `ACPI(_SB_)#ACPI(PCI0)#ACPI(GPP8)#PCI(0000)#PCI(0100)#PCI(0000)`,
+   three `PCI(...)` parts after the last `ACPI(...)`), the path is `\_SB.PCI0.GPP8#PCI(0000)` and the table declares
+   the card's upstream port too, as `Device (BRG0)` with that `_ADR` ("adapted (3 levels)" in the plan).
 7. **Undo last change...** puts back, from the newest backup, the files that change touched (`config.plist`,
    `IntelXe.kext`, `HybridPM.kext`, `SSDT-ARCOFF.aml`); each undo goes one change further back. It warns when `config.plist` was edited
    after that change (putting it back loses those edits). The backups stay.

@@ -266,7 +266,10 @@ got=$(env -u INTELXE_CARD_ACPI_PATH INTELXE_IOREG_FILE="$ROOT/ioreg" "$S" --pack
 [ "$got" = '\_SB.PC00.PEG1.PEGP' ] && ok "ioreg: the card's port is $got" || bad "ioreg: card_acpi_path=$got"
 sed '/PEG1@10000\/PEGP@0/d' "$ROOT/ioreg" > "$ROOT/ioreg2"
 got=$(env -u INTELXE_CARD_ACPI_PATH INTELXE_IOREG_FILE="$ROOT/ioreg2" "$S" --package "$P" --efi "$F" --status | sed -n 's/^card_acpi_path=//p')
-[ "$got" = none ] && ok "ioreg: a port without an ACPI name is 'none'" || bad "ioreg without the port's name: $got"
+[ "$got" = '\_SB.PC00.PEG1#PCI(0000)' ] && ok "ioreg: a port without an ACPI name is the root port's path and its address: $got" || bad "ioreg without the port's name: $got"
+sed '/PEG1@10000/d' "$ROOT/ioreg" > "$ROOT/ioreg2n"   # neither the port nor the root port above it named
+got=$(env -u INTELXE_CARD_ACPI_PATH INTELXE_IOREG_FILE="$ROOT/ioreg2n" "$S" --package "$P" --efi "$F" --status | sed -n 's/^card_acpi_path=//p')
+[ "$got" = none ] && ok "ioreg: the port and the root port without an ACPI name: 'none'" || bad "ioreg without both names: $got"
 sed 's/<0be20000>/<0ce20000>/' "$ROOT/ioreg" > "$ROOT/ioreg4"   # an Arc B570 (8086:e20c) in the same slot
 got=$(env -u INTELXE_CARD_ACPI_PATH INTELXE_IOREG_FILE="$ROOT/ioreg4" "$S" --package "$P" --efi "$F" --status | sed -n 's/^card_acpi_path=//p')
 [ "$got" = '\_SB.PC00.PEG1.PEGP' ] && ok "ioreg: a B570's port is $got" || bad "ioreg with a B570: card_acpi_path=$got"
@@ -294,7 +297,7 @@ if [ $# = 0 ]; then
     printf "$(printf '%s' "$h" | sed 's/../\\x&/g')" > "$PA/EFI/OC/ACPI/SSDT-ARCOFF.aml"
 fi
 PAML=$PA/EFI/OC/ACPI/SSDT-ARCOFF.aml
-eval "$(sed -n '/^hexof()/p; /^namepath_hex()/,/^}/p; /^aml_names_card()/,/^}/p' "$S")"   # efi.sh's own check
+eval "$(sed -n '/^hexof()/p; /^namepath_hex()/,/^}/p; /^card_split()/,/^}/p; /^adr_hex()/,/^}/p; /^aml_names_card()/,/^}/p' "$S")"   # efi.sh's own check
 PORTRE=$(plutil -extract ssdt.port_pattern raw -o - "$R/templates/efi-rules.json")             # ... with its rule
 names() { CARD=$1 aml_names_card "$2"; }
 sum_ok() { [ $(( $(od -An -v -tu1 "$1" | tr -s ' \n' '+' | sed 's/^+//; s/+$//') & 255 )) = 0 ]; }
@@ -358,6 +361,94 @@ for cpath in '\_SB.PCI0.GPP8' '\_SB.PCI0.GPP8.UP00.DP40.UP00' '\PEGP'; do
     fi
     INTELXE_CARD_ACPI_PATH=$cpath efi2 --undo > /dev/null 2>&1
 done
+
+# three levels: an Arc B570 on an AMD B550 board (issue #1), where only the root port GPP8 has an ACPI name. The table
+# then declares the card's upstream port too, Device (BRG0) with its _ADR, in the root port: the bytes iasl builds from
+# SSDT-ARCOFF.dsl with that Device added (224 bytes from the 0.1.3 table)
+cat > "$ROOT/ioreg-b550" <<'EOF'
++-o Root  <class IORegistryEntry, id 0x100000100, retain 30>
+  +-o PCI0@0  <class IOACPIPlatformDevice, id 0x100000180, registered, matched, active, busy 0 (1 ms), retain 40>
+  | +-o AppleACPIPCI  <class AppleACPIPCI, id 0x1000001a0, registered, matched, active, busy 0 (1 ms), retain 30>
+  |   +-o GPP8@3,1  <class IOPCIDevice, id 0x100000300, registered, matched, active, busy 0 (1 ms), retain 12>
+  |   | | {
+  |   | |   "acpi-path" = "IOACPIPlane:/_SB/PCI0@0/GPP8@30001"
+  |   | |   "vendor-id" = <22100000>
+  |   | |   "device-id" = <33140000>
+  |   | | }
+  |   | +-o IOPP  <class IOPCI2PCIBridge, id 0x100000310, registered, matched, active, busy 0 (1 ms), retain 8>
+  |   |   +-o pci-bridge@0  <class IOPCIDevice, id 0x100000400, registered, matched, active, busy 0 (1 ms), retain 12>
+  |   |   | | {
+  |   |   | |   "vendor-id" = <86800000>
+  |   |   | |   "device-id" = <e2e20000>
+  |   |   | | }
+  |   |   | +-o IOPP  <class IOPCI2PCIBridge, id 0x100000410, registered, matched, active, busy 0 (1 ms), retain 8>
+  |   |   |   +-o pci-bridge@1  <class IOPCIDevice, id 0x100000500, registered, matched, active, busy 0 (1 ms), retain 12>
+  |   |   |   | | {
+  |   |   |   | |   "vendor-id" = <86800000>
+  |   |   |   | |   "device-id" = <e3e20000>
+  |   |   |   | | }
+  |   |   |   | +-o IOPP  <class IOPCI2PCIBridge, id 0x100000510, registered, matched, active, busy 0 (1 ms), retain 8>
+  |   |   |   |   +-o display@0  <class IOPCIDevice, id 0x100000600, registered, matched, active, busy 0 (1 ms), retain 12>
+  |   |   |   |   | {
+  |   |   |   |   |   "device-id" = <0ce20000>
+  |   |   |   |   |   "vendor-id" = <86800000>
+  |   |   |   |   | }
+  |   |   |   |   +-o pci8086,e2f7@0,1  <class IOPCIDevice, id 0x100000700, registered, matched, active, busy 0 (1 ms), retain 9>
+  |   +-o GPP9@3,2  <class IOPCIDevice, id 0x100000800, registered, matched, active, busy 0 (1 ms), retain 12>
+EOF
+# the same machine once that table is loaded: macOS names the port, the downstream port and the GPU after it
+awk '
+    /\+-o pci-bridge@0 / { print; getline; print; print "  |   |   | |   \"acpi-path\" = \"IOACPIPlane:/_SB/PCI0@0/GPP8@30001/BRG0@0\""; next }
+    /\+-o pci-bridge@1 / { print; getline; print; print "  |   |   |   | |   \"acpi-path\" = \"IOACPIPlane:/_SB/PCI0@0/GPP8@30001/BRG0@0/BRG1@10000\""; next }
+    /\+-o display@0 / { print; getline; print; print "  |   |   |   |   |   \"acpi-path\" = \"IOACPIPlane:/_SB/PCI0@0/GPP8@30001/BRG0@0/BRG1@10000/GFX0@0\""; next }
+    { print }' "$ROOT/ioreg-b550" > "$ROOT/ioreg-b550-loaded"
+B3='\_SB.PCI0.GPP8#PCI(0000)'
+export INTELXE_IOREG_FILE=$ROOT/ioreg-b550; unset INTELXE_CARD_ACPI_PATH
+fresh
+[ "$(state2 card_acpi_path)" = "$B3" ] && ok "ioreg (B550): the card's port is $B3" || bad "ioreg (B550): card_acpi_path=$(state2 card_acpi_path)"
+[ "$(state2 ssdt_package_names_card)" = adaptable ] && [ "$(state2 ssdt_levels)" = 3 ] && ok "status (B550): adaptable, ssdt_levels=3" \
+    || bad "status (B550): $(efi2 --status | grep -E '^ssdt_(package|levels)' | tr '\n' ' ')"
+efi2 --plan > "$ROOT/plan4" 2>&1 || bad "--plan (B550) exited with an error"
+has "plan (B550): the table adapted, 3 levels" "$ROOT/plan4" "copy     EFI/OC/ACPI/SSDT-ARCOFF.aml (the package's table adapted (3 levels) to this card's port, which has no ACPI name: declares it as BRG0, _ADR 0x00000000, in \\_SB.PCI0.GPP8 instead of naming \\_SB.PC00.PEG1.PEGP)"
+hasnt "plan (B550): no note about the table" "$ROOT/plan4" "SSDT-ARCOFF.aml. The"
+efi2 --apply --expect "$(hash "$ROOT/plan4")" > "$ROOT/out" 2>&1 || { bad "--apply (B550) exited with an error"; cat "$ROOT/out"; }
+CARD=$B3 aml_names_card "$AD" BRG0 && sum_ok "$AD" && len_ok "$AD" && ok "the EFI's table declares BRG0 (_ADR 0) in \\_SB.PCI0.GPP8, checksum and length valid" || bad "the B550 table is wrong"
+names '\_SB.PCI0.GPP8' "$PAML" && bad "the package's table names GPP8" || true
+CARD=$B3 aml_names_card "$PAML" && bad "the package's two-level table counts as naming $B3" || ok "the package's two-level table does not count as naming $B3"
+[ $# = 0 ] && { [ "$(wc -c < "$AD" | tr -d ' ')" = 224 ] && ok "224 bytes, as the table of issue #1" || bad "the B550 table is $(wc -c < "$AD" | tr -d ' ') bytes"; }
+[ "$(state2 ssdt_file)" = same ] && [ "$(state2 plan_changes)" = 0 ] && ok "after --apply (B550): the same table, nothing left to change" || bad "after --apply (B550): $(efi2 --status | grep -E '^(ssdt|plan)' | tr '\n' ' ')"
+export INTELXE_IOREG_FILE=$ROOT/ioreg-b550-loaded
+[ "$(state2 card_acpi_path)" = "$B3" ] && [ "$(state2 ssdt_file)" = same ] && [ "$(state2 plan_changes)" = 0 ] \
+    && ok "with the table loaded (the port named BRG0 by it): still $B3, the same table, nothing to change" || bad "with the table loaded: $(efi2 --status | grep -E '^(card|ssdt|plan)' | tr '\n' ' ')"
+if [ -n "$IASL" ]; then
+    rm -rf "$ROOT/dis"; mkdir "$ROOT/dis"; cp "$AD" "$ROOT/dis/b.aml"
+    "$IASL" -d "$ROOT/dis/b.aml" > "$ROOT/dis/log" 2>&1 || bad "iasl -d (B550) failed: $(tail -3 "$ROOT/dis/log")"
+    # what it must disassemble to: SSDT-ARCOFF.dsl with GPP8's path and Device (BRG0) { Name (_ADR, Zero) ... } around BRG1
+    awk '/External \(_SB_\.PC00\.PEG1\.PEGP/ { sub(/_SB_\.PC00\.PEG1\.PEGP/, "_SB_.PCI0.GPP8") }
+         /Scope \(\\_SB\.PC00\.PEG1\.PEGP\)/ { sub(/\\_SB\.PC00\.PEG1\.PEGP/, "\\_SB.PCI0.GPP8"); scope = 1 }
+         scope && /Device \(BRG1\)/ { print "            Device (BRG0)"; print "            {"; print "                Name (_ADR, Zero)  // _ADR: Address"; inside = 1 }
+         { print }
+         inside && /^            }$/ { print "            }"; inside = 0 }' "$R/../efi/SSDT-ARCOFF.dsl" > "$ROOT/dis/x.dsl"
+    "$IASL" -p "$ROOT/dis/x" "$ROOT/dis/x.dsl" > "$ROOT/dis/log" 2>&1 || bad "iasl could not compile the B550 .dsl: $(tail -3 "$ROOT/dis/log")"
+    x=$(hexof "$ROOT/dis/x.aml"); a=$(hexof "$AD")
+    [ "${x:0:27}${x:30:66}${x:108}" = "${a:0:27}${a:30:66}${a:108}" ] && ok "B550: the bytes iasl builds from the .dsl with BRG0 added" || { bad "B550: differs from iasl's"; cmp -l "$ROOT/dis/x.aml" "$AD" | head; }
+    sed -n '/^{/,$p' "$ROOT/dis/b.dsl" | tr -s ' ' | grep -E 'External|Scope|Device \(|_ADR' | tr '\n' '|' > "$ROOT/dis/got"
+    want='External (_SB_.PCI0.GPP8, DeviceObj)| Scope (\_SB.PCI0.GPP8)| Device (BRG0)| Name (_ADR, Zero) // _ADR: Address| Device (BRG1)| Name (_ADR, 0x00010000) // _ADR: Address| Device (GFX0)| Name (_ADR, Zero) // _ADR: Address|'
+    [ "$(sed 's/^ //' "$ROOT/dis/got")" = "$want" ] && ok "iasl -d (B550): Scope (\\_SB.PCI0.GPP8) { BRG0 (_ADR Zero) { BRG1 (_ADR 0x00010000) { GFX0 (_ADR Zero) } } }" \
+        || { bad "iasl -d (B550) reads:"; cat "$ROOT/dis/got"; echo; }
+fi
+efi2 --undo > /dev/null 2>&1
+# with that ioreg but no table of ours in the EFI, the port counts as named (\_SB.PCI0.GPP8.BRG0): only a table that
+# declares BRG0 in GPP8 makes it the three-level port
+fresh
+[ "$(state2 card_acpi_path)" = '\_SB.PCI0.GPP8.BRG0' ] && ok "a named BRG0 without our table in the EFI: two levels" || bad "loaded, no table: $(state2 card_acpi_path)"
+# a function number, and one more unnamed level: none
+INTELXE_CARD_ACPI_PATH='\_SB.PCI0.GPP8#PCI(0102)' efi2 --plan > "$ROOT/plan5" 2>&1
+has "_ADR from PCI(0102): 0x00010002" "$ROOT/plan5" "declares it as BRG0, _ADR 0x00010002, in \\_SB.PCI0.GPP8"
+sed -e '/GPP8@30001"/d' "$ROOT/ioreg-b550" > "$ROOT/ioreg-b550n"
+INTELXE_IOREG_FILE=$ROOT/ioreg-b550n efi2 --plan > "$ROOT/plan5" 2>&1
+has "B550 without GPP8's name: more than one level, a note" "$ROOT/plan5" "has no ACPI name on this board, and neither has the PCI bridge above it"
+unset INTELXE_IOREG_FILE
 export INTELXE_CARD_ACPI_PATH='\_SB.PC00.PEG1.PEGP'
 
 # the Safari setting (system-volume copy): SecureBootModel to Disabled, apart from stage 2, and back

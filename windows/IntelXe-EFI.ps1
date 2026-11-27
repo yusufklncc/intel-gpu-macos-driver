@@ -46,7 +46,9 @@ of less than 2 GB, %LOCALAPPDATA%\intel-gpu-macos-driver\efi-backups). Undo look
 -CardAcpiPath: SSDT-ARCOFF.aml is added only with it, after macOS is installed and install.sh --apply has run:
 the ACPI path of the B580's upstream port, e.g. \_SB.PC00.PEG1.PEGP (the shipped table's), or the "ACPI(...)" line of
 Device Manager > the B580 > Properties > Details > Location paths. For another path than the shipped table's, the
-table is adapted to it (the same bytes as efi.sh writes on macOS).
+table is adapted to it (the same bytes as efi.sh writes on macOS). When the upstream port has no ACPI name but the
+root port above it has (AMD B550 and others), the path is the root port's and the port's PCI part, e.g.
+\_SB.PCI0.GPP8#PCI(0000), and the table declares the port too (3 levels).
 HybridPM.kext: on a 12th-14th gen Intel CPU with efficiency cores (by its name, Win32_Processor.Name; the CPU of the
 PC this runs on), stage 4 also copies it and puts its entry right below Lilu.kext's, when the EFI loads Lilu.kext.
 INTELXE_CPU_BRAND in the environment names another CPU (the tests).
@@ -810,9 +812,39 @@ namespace IntelXeEfi
     ///       Scope (10) PkgLength NamePath  Device (BRG1) { ... }
     /// and ends with the Scope. Adapt finds those parts, builds the table again from them with the package's path and
     /// goes on only when that gives the package's table byte for byte; then it builds it with the card's path (a
-    /// longer or shorter path changes the three PkgLengths and the length, which the build computes).
+    /// longer or shorter path changes the three PkgLengths and the length, which the build computes). For a port
+    /// without an ACPI name (ROOT#PCI(DDFF), three levels) the Scope names the root port and holds
+    /// Device (5b 82) PkgLength "BRG0" Name (08) "_ADR" address, then the package's Scope body: the bytes iasl builds
+    /// from SSDT-ARCOFF.dsl with that Device added.
     public static class Aml
     {
+        /// The name the three-level table gives the card's upstream port when that port has no ACPI name.
+        public const string BridgeName = "BRG0";
+
+        /// A card's port as the table needs it: the ACPI path its Scope names, and the PCI address (_ADR) of the port
+        /// it declares inside that Scope, -1 for a named port (two levels). \_SB.PCI0.GPP8#PCI(0000) is the root port
+        /// \_SB.PCI0.GPP8 and an unnamed upstream port at device 0, function 0 (three levels; the form of a Location path).
+        public static string SplitCard(string card, out long adr)
+        {
+            adr = -1;
+            if (card == null) return null;
+            Match m = Regex.Match(card, @"^(.*)#PCI\(([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})\)$", RegexOptions.IgnoreCase);
+            if (!m.Success) return card;
+            adr = (long)Convert.ToInt32(m.Groups[2].Value, 16) << 16 | (long)Convert.ToInt32(m.Groups[3].Value, 16);
+            return m.Groups[1].Value;
+        }
+
+        /// The AML integer iasl writes for n: Zero (00), One (01), a byte (0a), a word (0b) or a dword (0c).
+        public static byte[] Integer(long n)
+        {
+            if (n == 0) return new byte[] { 0x00 };
+            if (n == 1) return new byte[] { 0x01 };
+            int k = n <= 255 ? 1 : n <= 65535 ? 2 : 4;
+            var r = new byte[k + 1];
+            r[0] = (byte)(k == 1 ? 0x0a : k == 2 ? 0x0b : 0x0c);
+            for (int j = 0; j < k; j++) r[j + 1] = (byte)((n >> (8 * j)) & 255);
+            return r;
+        }
         /// The NamePath of an absolute ACPI path (one that matches pattern, ssdt.port_pattern: \NAME(.NAME)*, each
         /// 1-4 of A-Z 0-9 _), or null for anything that is not one.
         public static byte[] NamePath(string path, string pattern)
@@ -829,13 +861,28 @@ namespace IntelXeEfi
         }
 
         /// Do the table's bytes name the path? Its NamePath with "\" or without (before a Dual- or MultiNamePrefix), the
-        /// prefix and the count included, so that a shorter path inside a longer one does not match.
-        public static bool NamesPath(byte[] table, string path, string pattern)
+        /// prefix and the count included, so that a shorter path inside a longer one does not match. For a port without
+        /// a name (ROOT#PCI(DDFF), SplitCard) the table must declare it right inside its Scope: the root port's NamePath,
+        /// then a Device (any name, or seg when given) whose first term is Name (_ADR, the port's address).
+        public static bool NamesPath(byte[] table, string path, string pattern) { return NamesPath(table, path, pattern, null); }
+        public static bool NamesPath(byte[] table, string path, string pattern, string seg)
         {
-            byte[] np = NamePath(path, pattern);
+            long adr;
+            byte[] np = NamePath(SplitCard(path, out adr), pattern);
             if (np == null || table == null) return false;
             if (np[1] == 0x2e || np[1] == 0x2f) np = Slice(np, 1, np.Length - 1);
-            return Util.Contains(table, np);
+            if (adr < 0) return Util.Contains(table, np);
+            var tail = new List<byte>(new byte[] { 0x08, 0x5f, 0x41, 0x44, 0x52 });   // Name (_ADR, adr)
+            tail.AddRange(Integer(adr));
+            byte[] t = tail.ToArray(), name = seg == null ? null : Encoding.ASCII.GetBytes(seg.PadRight(4, '_'));
+            for (int i = Util.Find(table, np, 0); i >= 0; i = Util.Find(table, np, i + 1))
+            {
+                int d = i + np.Length;
+                if (d + 1 >= table.Length || table[d] != 0x5b || table[d + 1] != 0x82) continue;
+                for (int k = 1; k <= 4; k++)   // the Device's PkgLength, then its NameSeg, then Name (_ADR, adr)
+                    if (d + 2 < table.Length && (table[d + 2] >> 6) == k - 1 && At(table, t, d + 2 + k + 4) && (name == null || At(table, name, d + 2 + k))) return true;
+            }
+            return false;
         }
 
         static byte[] Slice(byte[] b, int start, int count)
@@ -936,7 +983,8 @@ namespace IntelXeEfi
         /// The package's table h naming card instead of the shipped path, or null with why it cannot be.
         public static byte[] Adapt(byte[] h, string card, string shipped, string pattern, string tableName, out string why)
         {
-            byte[] ec = NamePath(card, pattern), ep = NamePath(shipped, pattern);
+            long adr;
+            byte[] ec = NamePath(SplitCard(card, out adr), pattern), ep = NamePath(shipped, pattern);
             if (ec == null) { why = card + " is not an ACPI path this script can write into the table"; return null; }
             why = "the package's " + tableName + " is not laid out as SSDT-ARCOFF.dsl builds it";
             int n = h == null ? 0 : h.Length;
@@ -975,6 +1023,19 @@ namespace IntelXeEfi
             parts.Body = Slice(h, q + ep.Length, n - q - ep.Length);
             if (!Util.SameBytes(Build(parts, ep), h)) return null;   // the parts make the package's table again
             why = "the table built for " + card + " did not read back as built";
+            if (adr >= 0)   // three levels: Device (BRG0) { Name (_ADR, adr) <the Scope's body> } in the root port
+            {
+                var dev = new List<byte>(Encoding.ASCII.GetBytes(BridgeName.PadRight(4, '_')));
+                dev.AddRange(new byte[] { 0x08, 0x5f, 0x41, 0x44, 0x52 });
+                dev.AddRange(Integer(adr));
+                dev.AddRange(parts.Body);
+                byte[] pl = PkgLength(dev.Count);
+                if (pl == null) return null;
+                var body = new List<byte>(new byte[] { 0x5b, 0x82 });
+                body.AddRange(pl);
+                body.AddRange(dev);
+                parts.Body = body.ToArray();
+            }
             byte[] t = Build(parts, ec);
             if (t == null || Sum(t) != 0 || !NamesPath(t, card, pattern)) return null;
             why = "";
@@ -1135,7 +1196,8 @@ namespace IntelXeEfi
         /// The CPU's name (Win32_Processor.Name): HybridPM.kext is added for a hybrid one ("" until it is set).
         public string Cpu = "";
         public string BackupRoot, BackupKey;
-        /// The card's upstream port as the user confirmed it ("" until then; "none" when it has no ACPI name).
+        /// The card's upstream port as the user confirmed it ("" until then; ROOT#PCI(DDFF) when it has no ACPI name but
+        /// the root port above it has one; "none" when neither has one).
         public string Card = "";
         /// What Windows reports for the card on this PC, for the notes only ("" when there is no B580 here).
         public string CardDetected = "";
@@ -1257,7 +1319,11 @@ namespace IntelXeEfi
 
         /// Device Manager's "Location paths" line, ACPI(_SB_)#ACPI(PC00)#ACPI(PEG1)#ACPI(PEGP)#PCI(0100)#PCI(0000),
         /// as the ACPI path of the bridge levels (cards.port_levels_above_gpu: two) PCI levels above the GPU
-        /// (\_SB.PC00.PEG1.PEGP); "none" when that bridge has no ACPI name; null when the line is not such a path.
+        /// (\_SB.PC00.PEG1.PEGP). When that bridge has no ACPI name but the root port above it has one (an AMD B550:
+        /// ACPI(_SB_)#ACPI(PCI0)#ACPI(GPP8)#PCI(0000)#PCI(0100)#PCI(0000)), the root port's path and the bridge's PCI
+        /// part, \_SB.PCI0.GPP8#PCI(0000) (the table then declares the bridge too: three levels). "none" when neither has
+        /// one (the root port is the third ACPI part at the earliest: _SB_, the host bridge, the root port); null when
+        /// the line is not such a path.
         public static string ConvertLocationPath(string line, long levels)
         {
             string[] parts = line.Trim().Split('#');
@@ -1273,6 +1339,14 @@ namespace IntelXeEfi
             }
             if (names.Count == 0 || parts.Length < levels + 1) return null;
             int up = parts.Length - 1 - (int)levels;   // the GPU is the last part, its switch's downstream port the one before
+            if (up == names.Count && names.Count >= 3)
+            {
+                Match a = Regex.Match(parts[up].Trim(), @"^PCI\(([0-9A-Fa-f]{4})\)$", RegexOptions.IgnoreCase);
+                if (!a.Success) return "none";
+                var root = new List<string>();
+                foreach (string n in names) root.Add(Unpad(n));
+                return "\\" + string.Join(".", root.ToArray()) + "#PCI(" + a.Groups[1].Value.ToUpperInvariant() + ")";
+            }
             if (up >= names.Count) return "none";
             var path = new List<string>();
             for (int i = 0; i <= up; i++) path.Add(Unpad(names[i]));
@@ -1280,12 +1354,15 @@ namespace IntelXeEfi
             return "\\" + string.Join(".", path.ToArray());
         }
 
-        /// \_SB.PC00.PEG1.PEGP, \_SB_.PC00.PEG1.PEGP (Linux) or a Location paths line, as \_SB.PC00.PEG1.PEGP.
+        /// \_SB.PC00.PEG1.PEGP, \_SB_.PC00.PEG1.PEGP (Linux) or a Location paths line, as \_SB.PC00.PEG1.PEGP; a root
+        /// port's path and an unnamed bridge's PCI part, \_SB.PCI0.GPP8#PCI(0000), as that (ConvertLocationPath).
         public static string NormalizeCard(string input, long levels)
         {
             if (input == null || input.Trim().Length == 0) return "";
             string s = input.Trim().Trim('"', '\'');
             if (s.Equals("none", StringComparison.OrdinalIgnoreCase)) return "none";
+            Match three = Regex.Match(s, @"^(\\?[A-Za-z0-9_]{1,4}(\.[A-Za-z0-9_]{1,4}){2,})#PCI\(([0-9A-Fa-f]{4})\)$", RegexOptions.IgnoreCase);
+            if (three.Success) return NormalizeCard(three.Groups[1].Value, levels) + "#PCI(" + three.Groups[3].Value.ToUpperInvariant() + ")";
             if (s.IndexOf('#') >= 0 || s.StartsWith("ACPI(", StringComparison.OrdinalIgnoreCase) || s.StartsWith("PCIROOT(", StringComparison.OrdinalIgnoreCase))
             {
                 string r = ConvertLocationPath(s, levels);
@@ -1559,13 +1636,13 @@ namespace IntelXeEfi
             if (Card == "")
             {
                 string seen = "";
-                if (CardDetected == "none") seen = " Windows reports a Location path for the B580 here in which the card's port has no ACPI name.";
+                if (CardDetected == "none") seen = " Windows reports a Location path for the B580 here in which neither the card's port nor the root port above it has an ACPI name.";
                 else if (CardDetected != "") seen = " Windows reports the card's port here as " + CardDetected + ".";
                 p.Notes.Add("not added: " + SsdtName + ". Add it only after macOS is installed and install.sh --apply has run (stage 3), and only for your card's ACPI path: the package's table is for " + ShippedPath +
                     " (for another path it is adapted to that one). Check it in Device Manager (the B580 > Properties > Details > Location paths), then confirm it (-CardAcpiPath, or the SSDT-ARCOFF box in the window); stage 4, step 2 of README-INSTALL.md." + seen);
             }
             else if (Card == "none")
-                p.Notes.Add("not added: " + SsdtName + ". The B580's upstream port has no ACPI name on this board; the table needs one more bridge level (stage 4, step 2 of README-INSTALL.md; please open an issue)");
+                p.Notes.Add("not added: " + SsdtName + ". The B580's upstream port has no ACPI name on this board, and neither has the PCI bridge above it; the table would need more than one more bridge level (stage 4, step 2 of README-INSTALL.md; please open an issue)");
             else if (!efiok && adapt == "no")
                 p.Notes.Add("not added: " + SsdtName + ". The package's table is for " + ShippedPath + "; the card's port here is " + Card + ", and " + adaptWhy + ". Put that path into SSDT-ARCOFF.dsl, compile it with iasl and copy it to EFI/OC/" + dir + " (stage 4, step 2 of README-INSTALL.md); then this adds its entry");
             else
@@ -1576,7 +1653,14 @@ namespace IntelXeEfi
                 else if (ss != "same")
                 {
                     string verb = (ss == "absent" ? "copy" : "replace").PadRight(8);
-                    if (adapt == "adapted")
+                    long adr;
+                    string root = Aml.SplitCard(Card, out adr);
+                    if (adapt == "adapted" && adr >= 0)
+                    {
+                        p.Lines.Add(verb + " EFI/OC/" + SsdtRel + " (the package's table adapted (3 levels) to this card's port, which has no ACPI name: declares it as " + Aml.BridgeName + ", _ADR 0x" + adr.ToString("X8") + ", in " + root + " instead of naming " + ShippedPath + ")");
+                        p.Ops.Add(Op.CopyBytes(ssdtTable, SsdtRel));
+                    }
+                    else if (adapt == "adapted")
                     {
                         p.Lines.Add(verb + " EFI/OC/" + SsdtRel + " (the package's table adapted to this card's port: names " + Card + " instead of " + ShippedPath + ")");
                         p.Ops.Add(Op.CopyBytes(ssdtTable, SsdtRel));
@@ -2015,6 +2099,9 @@ namespace IntelXeEfi
             s.Add("lilu_entry=" + EntryState(cfg, KernelAdd, "BundlePath", LiluName));
             PrepareSsdt();
             s.Add("ssdt_package_names_card=" + (adapt == "yes" ? "yes" : adapt == "adapted" ? "adaptable" : "no"));
+            long cadr;   // the levels the table declares below its Scope: 3 for a port without an ACPI name (ROOT#PCI(DDFF))
+            Aml.SplitCard(Card, out cadr);
+            s.Add("ssdt_levels=" + (Card == "" || Card == "none" ? "" : cadr >= 0 ? "3" : "2"));
             string pc = "", sc = "";
             if (OpenCore && Readable)
             {
@@ -2476,7 +2563,8 @@ function Show-Window {
         $path = [IntelXeEfi.EfiFolder]::ConvertLocationPath($loc, (Get-EfiRules).Int('cards.port_levels_above_gpu'))
         $cardBox.Text = $loc
         $say.Invoke("Windows: the B580's Location path is $loc")
-        if ($path -eq 'none') { $say.Invoke("The card's upstream port has no ACPI name in it: the shipped table cannot be used (stage 4, step 2 of README-INSTALL.md).") }
+        if ($path -eq 'none') { $say.Invoke("Neither the card's upstream port nor the root port above it has an ACPI name in it: the table cannot be adapted (stage 4, step 2 of README-INSTALL.md).") }
+        elseif ($path -like '*#PCI(*') { $say.Invoke("The card's upstream port has no ACPI name in it; the root port above it has: $path. The table is adapted with one more level, which declares that port (3 levels).") }
         else { $say.Invoke("That is the ACPI path $path$(if ($path -eq $ShippedPath) { ', the shipped table''s' } else { ', not the shipped table''s: the table is adapted to it' }).") }
     })
     $ssdtCheck.Add_CheckedChanged({

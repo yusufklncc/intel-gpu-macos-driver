@@ -16,7 +16,8 @@
   "tables": {
     "stand-in": "535344542f045f53425f504330305045473150454750207374616e642d696e",
     "own-peg0": "535344542f045f53425f504330305045473050454750206d79206f776e206275696c64",
-    "arcoff-0-1-3": "53534454da000000024c5745580000004152434f4646000000100000494e544c08042620a01800155c2f045f53425f5043303050454731504547500600a04c09905b125c5f4f5349605f4f53490d44617277696e001044085c2f045f53425f5043303050454731504547505b824d0642524731085f4144520c000001005b824b0547465830085f41445200144e045f44534d04a009936a00a411030103a4123b060d6e616d6500110c0a0923646973706c6179000d494f4e616d65000d23646973706c6179000d636c6173732d636f64650011070a04ffffffff"
+    "arcoff-0-1-3": "53534454da000000024c5745580000004152434f4646000000100000494e544c08042620a01800155c2f045f53425f5043303050454731504547500600a04c09905b125c5f4f5349605f4f53490d44617277696e001044085c2f045f53425f5043303050454731504547505b824d0642524731085f4144520c000001005b824b0547465830085f41445200144e045f44534d04a009936a00a411030103a4123b060d6e616d6500110c0a0923646973706c6179000d494f4e616d65000d23646973706c6179000d636c6173732d636f64650011070a04ffffffff",
+    "arcoff-b550": "53534454e000000002d15745580000004152434f4646000000100000494e544c08042620a01400155c2f035f53425f50434930475050380600a0460a905b125c5f4f5349605f4f53490d44617277696e00104e085c2f035f53425f50434930475050385b824b0742524730085f414452005b824d0642524731085f4144520c000001005b824b0547465830085f41445200144e045f44534d04a009936a00a411030103a4123b060d6e616d6500110c0a0923646973706c6179000d494f4e616d65000d23646973706c6179000d636c6173732d636f64650011070a04ffffffff"
   },
   "package": [
     {"file": "Kexts/IntelXe.kext", "type": "kext", "executable": "Contents/MacOS/IntelXe", "text": "stand-in IntelXe executable", "bundle_id": "", "version": "9.9.9"},
@@ -1251,6 +1252,38 @@
       }
     },
     {
+      "name": "ssdt-adapt-3-levels-b550",
+      "about": "an Arc B570 on an AMD B550 board (issue #1): only the root port \\_SB.PCI0.GPP8 has an ACPI name, not the card's upstream port (PCI device 0, function 0); the 0.1.3 table adapted with three levels, Device (BRG0) { Name (_ADR, Zero) } around BRG1 in GPP8 (arcoff-b550: the bytes iasl builds from SSDT-ARCOFF.dsl with that Device added, 224 bytes)",
+      "plan": "driver",
+      "package": [
+        {"file": "ACPI/SSDT-ARCOFF.aml", "type": "table", "table": "arcoff-0-1-3"}
+      ],
+      "facts": {
+        "card": {"pci": "8086:e20c", "port": "\\_SB.PCI0.GPP8#PCI(0000)"},
+        "cpu": "Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz",
+        "boot_path_recorded": false
+      },
+      "expect": {
+        "status": {"card_acpi_path": "\\_SB.PCI0.GPP8#PCI(0000)", "ssdt_package_names_card": "adaptable", "ssdt_levels": "3"},
+        "ops": [
+          {"op": "copy", "to": "Kexts/IntelXe.kext", "from": "package"},
+          {"op": "set", "path": "Kernel.Add.15.Enabled", "type": "bool", "value": true},
+          {"op": "copy", "to": "ACPI/SSDT-ARCOFF.aml", "from": "adapted"},
+          {"op": "set", "path": "ACPI.Add.5.Enabled", "type": "bool", "value": true},
+          {"op": "set", "path": "Misc.Security.ExposeSensitiveData", "type": "integer", "value": 7}
+        ],
+        "notes": [],
+        "after": {
+          "files": [
+            {"file": "ACPI/SSDT-ARCOFF.aml", "table": "arcoff-b550"}
+          ],
+          "changed": ["Kexts/IntelXe.kext", "ACPI/SSDT-ARCOFF.aml", "config.plist"],
+          "status": {"ssdt_file": "same", "ssdt_levels": "3", "plan_changes": "0"}
+        },
+        "undo": true
+      }
+    },
+    {
       "name": "ssdt-adapt-deep",
       "about": "the 0.1.3 table adapted to the port \\_SB.PCI0.GPP8.UP00.DP40.UP00 (the same bytes as iasl builds from SSDT-ARCOFF.dsl with that path, checksum and iasl's version aside)",
       "plan": "driver",
@@ -1306,7 +1339,7 @@
     },
     {
       "name": "ssdt-port-none",
-      "about": "the card's upstream port has no ACPI name: a note",
+      "about": "neither the card's upstream port nor the root port above it has an ACPI name (more than one more bridge level): a note",
       "plan": "driver",
       "facts": {
         "card": {"pci": "8086:e20b", "port": "none"},

@@ -212,8 +212,11 @@ hpm_state() { # same|different|absent|unknown, as kext_state; "different" also f
 
 # the cards efi.sh looks for: PCI device ids (vendor 8086), cards.device_ids of the rules, the same list as
 # data/platforms.json "supported" (tools/parity/devices.py checks it). The ACPI path of the B580's upstream port (the
-# bridge cards.port_levels_above_gpu PCI levels above the GPU, two), e.g. \_SB.PC00.PEG1.PEGP; "none" when that port
-# has no ACPI name, nothing when there is no B580
+# bridge cards.port_levels_above_gpu PCI levels above the GPU, two), e.g. \_SB.PC00.PEG1.PEGP; when that port has no
+# ACPI name but the PCI bridge above it (the root port) has one, that bridge's path and the port's PCI address as
+# Windows writes it in a Location path, e.g. \_SB.PCI0.GPP8#PCI(0000) (device 0, function 0: the table then declares
+# the port too, three levels); "none" when neither has one, nothing when there is no B580. For a named port whose
+# parent has a name too, a tab and that second form follow (card_port below picks one).
 card_acpi_path() {
     if [ -n "${INTELXE_CARD_ACPI_PATH+x}" ]; then printf '%s\n' "$INTELXE_CARD_ACPI_PATH"; return 0; fi
     { if [ -n "${INTELXE_IOREG_FILE:-}" ]; then cat "$INTELXE_IOREG_FILE"; else ioreg -p IOService -w0 -l 2>/dev/null || true; fi; } | awk -v ids="${CARD_IDS[*]}" -v levels="$LEVELS" '
@@ -222,10 +225,22 @@ card_acpi_path() {
             for (i = 1; i <= k; i++) re = re (i > 1 ? "|" : "") substr(a[i], 3, 2) substr(a[i], 1, 2) "0000"
             re = "\"device-id\" = <(" re ")>"
         }
+        function path(s,   m, i, p, out) {   # IOACPIPlane:/_SB/PC00@0/PEG1@10000/PEGP@0 -> \_SB.PC00.PEG1.PEGP
+            sub(/^IOACPIPlane:\//, "", s); m = split(s, parts, "/"); out = ""
+            for (i = 1; i <= m; i++) { p = parts[i]; sub(/@.*/, "", p); out = out (i > 1 ? "." : "") p }
+            return "\\" out
+        }
+        function pcipart(l,   d, f) {    # the PCI address ioreg shows after "@" (device[,function], hex) as PCI(DDFF)
+            if (l !~ /^[0-9a-fA-F]+(,[0-9a-fA-F]+)?$/) return ""
+            d = l; f = "0"; if (index(l, ",")) { d = substr(l, 1, index(l, ",") - 1); f = substr(l, index(l, ",") + 1) }
+            if (length(d) > 2 || length(f) > 2) return ""
+            return "#PCI(" toupper(substr("0" d, length(d), 2) substr("0" f, length(f), 2)) ")"
+        }
         /\+-o / {
             c = index($0, "+-o")
             while (n > 0 && col[n] >= c) n--
             n++; col[n] = c; pci[n] = ($0 ~ /<class IOPCIDevice[,>]/); acpi[n] = ""; did[n] = 0; vid[n] = 0
+            l = substr($0, c + 4); sub(/ .*/, "", l); loc[n] = index(l, "@") ? substr(l, index(l, "@") + 1) : ""
             next
         }
         n == 0 || done { next }
@@ -235,23 +250,56 @@ card_acpi_path() {
         pci[n] && did[n] && vid[n] {
             done = 1; up = 0
             for (k = n - 1; k > 0; k--) if (pci[k] && ++up == levels) break
-            s = k > 0 ? acpi[k] : ""
-            if (s == "") { print "none"; exit }
-            sub(/^IOACPIPlane:\//, "", s); m = split(s, parts, "/"); out = ""
-            for (i = 1; i <= m; i++) { p = parts[i]; sub(/@.*/, "", p); out = out (i > 1 ? "." : "") p }
-            print "\\" out; exit
+            if (k == 0) { print "none"; exit }
+            for (p = k - 1; p > 0; p--) if (pci[p]) break   # the PCI bridge above the port: the root port
+            alt = (p > 0 && acpi[p] != "" && pcipart(loc[k]) != "") ? path(acpi[p]) pcipart(loc[k]) : ""
+            if (acpi[k] != "") { print path(acpi[k]) (alt != "" ? "\t" alt : ""); exit }
+            print (alt != "" ? alt : "none"); exit
         }'
 }
-CARD=$(card_acpi_path)
-# an AML table names \_SB.PC00.PEG1.PEGP as the bytes 2f 04 "_SB_PC00PEG1PEGP" (after "\" or not; namepath_hex below):
-# do the table's bytes name the card's port? The count keeps a shorter path inside a longer one from matching.
-aml_names_card() {
-    local np
-    np=$(namepath_hex "$CARD") || return 1
-    case $np in " 5c 2e"*|" 5c 2f"*) np=${np# 5c};; esac
-    [[ "$(hexof "$1")" == *"$np"* ]]
+# CARD as two parts: CPORT, the ACPI path the table's Scope names, and CADR, the PCI address (_ADR) of the port the
+# table declares under it (three levels), empty for a named port (two levels)
+CPORT="" CADR=""
+card_split() {
+    CPORT=$CARD CADR=""
+    if [[ "$CARD" =~ ^(.*)#[Pp][Cc][Ii]\(([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})\)$ ]]; then
+        CPORT=${BASH_REMATCH[1]} CADR=$((16#${BASH_REMATCH[2]} << 16 | 16#${BASH_REMATCH[3]}))
+    fi
 }
-
+adr_hex() { # the AML integer iasl writes for N: Zero (00), One (01), a byte (0a), word (0b) or dword (0c), " hh" bytes
+    local n=$1 k=0 b=0a
+    if [ "$n" = 0 ]; then printf ' 00'; return 0; elif [ "$n" = 1 ]; then printf ' 01'; return 0; fi
+    if [ "$n" -le 255 ]; then k=1; elif [ "$n" -le 65535 ]; then k=2 b=0b; else k=4 b=0c; fi
+    printf ' %s' $b; for ((; k > 0; k--)); do printf ' %02x' $((n & 255)); n=$((n >> 8)); done
+}
+BRGNAME=BRG0   # the name the three-level table gives the card's upstream port
+# an AML table names \_SB.PC00.PEG1.PEGP as the bytes 2f 04 "_SB_PC00PEG1PEGP" (after "\" or not; namepath_hex below):
+# do the table's bytes name the card's port? The count keeps a shorter path inside a longer one from matching. For a
+# port without a name (CADR), the table must declare it right inside its Scope: the root port's NamePath, then a
+# Device (any name, or SEG when given) whose first term is Name (_ADR, CADR).
+aml_names_card() { # aml_names_card FILE [SEG]
+    local np re
+    card_split
+    np=$(namepath_hex "$CPORT") || return 1
+    case $np in " 5c 2e"*|" 5c 2f"*) np=${np# 5c};; esac
+    if [ -z "$CADR" ]; then [[ "$(hexof "$1")" == *"$np"* ]]; return; fi
+    if [ -n "${2:-}" ]; then re=$(printf '%-4s' "$2" | tr ' ' _ | hexof); else re="( [0-9a-f]{2}){4}"; fi
+    re="$np 5b 82( [0-9a-f]{2}){1,4}$re 08 5f 41 44 52$(adr_hex "$CADR")"
+    [[ "$(hexof "$1")" =~ $re ]]
+}
+# A named port whose root port has a name too: the three-level form when the EFI's own table declares that very port
+# under the root port, as this script's three-level table does (BRG0). Once that table is loaded, macOS names the port
+# (\_SB.PCI0.GPP8.BRG0), and the table for it is still the three-level one, not one that scopes into its own device.
+card_port() {
+    local raw alt
+    raw=$(card_acpi_path); CARD=${raw%%$'\t'*}; alt=""
+    [ "$raw" = "$CARD" ] || alt=${raw#*$'\t'}
+    if [ -n "$alt" ] && [ "$READABLE" = yes ] && [ -f "$E/$SSDTDIR/$SSDT" ]; then
+        raw=$CARD CARD=$alt
+        aml_names_card "$E/$SSDTDIR/$SSDT" "${raw##*.}" || CARD=$raw
+    fi
+    card_split
+}
 # ---- SSDT-ARCOFF adapted to the card's port -------------------------------------------------------------------------
 # The package's table (efi/SSDT-ARCOFF.dsl) names the port twice, both times as an absolute NamePath: "\" (5c), then for
 # one NameSeg nothing, for two DualNamePrefix (2e), for more MultiNamePrefix (2f) and the count, then the 4-byte NameSegs
@@ -264,6 +312,10 @@ aml_names_card() {
 # from them with the package's path and goes on only when that gives the package's table byte for byte; then it builds
 # the table with the card's path. With as many NameSegs that only swaps NameSegs and the checksum; a longer or shorter
 # path also changes the three PkgLengths (both Ifs, the Scope) and the header's length, which the build computes.
+# For a port without an ACPI name (CADR, three levels) the Scope names the root port above it and holds
+#   Device (5b 82) PkgLength "BRG0"  Name (08) "_ADR" CADR  Device (BRG1) { ... }
+# that is Device (BRG0) { Name (_ADR, CADR) ... } around the package's Scope body: the bytes iasl builds from
+# SSDT-ARCOFF.dsl with that Device added (README-INSTALL.md, stage 4, step 2), the integer as iasl writes it (adr_hex).
 hexof() { od -An -v -tx1 "$@" | tr -s ' \n' '  ' | sed 's/ $//'; }   # a file (or stdin) as " hh" bytes
 namepath_hex() { # the NamePath of an absolute ACPI path, " hh" bytes; fails for anything that is not one
     local re=$PORTRE s n=0 out=""   # ssdt.port_pattern: \NAME(.NAME)*, each 1-4 of A-Z 0-9 _
@@ -292,10 +344,10 @@ pkglen_at() { # pkglen_at I: "VALUE SIZE" of the PkgLength at byte I of AB
     echo "$v $((k + 1))"
 }
 hex_sum() { local b s=0; for b in $1; do s=$((s + 16#$b)); done; echo $((s & 255)); }
-build_ssdt() { # build_ssdt NAMEPATH: the table from the parts adapt_ssdt found, naming NAMEPATH; " hh" bytes
+build_ssdt() { # build_ssdt NAMEPATH [BODY]: the table from the parts adapt_ssdt found, naming NAMEPATH; " hh" bytes
     local ext scope ifb body len hd="" i
     ext=" 00 15$1$AXT"; ext=" a0$(pkglen_hex $((${#ext} / 3)))$ext"
-    scope="$1$ABODY"; scope=" 10$(pkglen_hex $((${#scope} / 3)))$scope"
+    scope="$1${2-$ABODY}"; scope=" 10$(pkglen_hex $((${#scope} / 3)))$scope"
     ifb="$APRED$scope"; ifb=" a0$(pkglen_hex $((${#ifb} / 3)))$ifb"
     body=$ext$ifb; len=$((36 + ${#body} / 3))
     for ((i = 0; i < 36; i++)); do
@@ -305,8 +357,8 @@ build_ssdt() { # build_ssdt NAMEPATH: the table from the parts adapt_ssdt found,
 }
 ADAPTWHY=""
 adapt_ssdt() { # adapt_ssdt OUT: the package's SSDT-ARCOFF naming the card's port, written to OUT and read back; ADAPTWHY when not
-    local ep ec h n i q k v s rest p1 sc=0 got
-    ec=$(namepath_hex "$CARD") || { ADAPTWHY="$CARD is not an ACPI path this script can write into the table"; return 1; }
+    local ep ec h n i q k v s rest p1 sc=0 got dev
+    ec=$(namepath_hex "$CPORT") || { ADAPTWHY="$CARD is not an ACPI path this script can write into the table"; return 1; }
     ep=$(namepath_hex "$PKGPATH")
     ADAPTWHY="the package's $SSDT is not laid out as SSDT-ARCOFF.dsl builds it"
     h=$(hexof "$PS"); read -r -a AB <<< "$h"; n=${#AB[@]}
@@ -334,7 +386,10 @@ adapt_ssdt() { # adapt_ssdt OUT: the package's SSDT-ARCOFF naming the card's por
     ABODY=${s}
     [ "$(build_ssdt "$ep")" = "$h" ] || return 1             # the parts make the package's table again
     ADAPTWHY="the table built for $CARD did not read back as built"
-    s=$(build_ssdt "$ec")
+    if [ -n "$CADR" ]; then   # three levels: Device (BRG0) { Name (_ADR, CADR) <the Scope's body> } in the root port
+        dev=$(printf '%-4s' "$BRGNAME" | tr ' ' _ | hexof)" 08 5f 41 44 52$(adr_hex "$CADR")$ABODY"
+        s=$(build_ssdt "$ec" " 5b 82$(pkglen_hex $((${#dev} / 3)))$dev")
+    else s=$(build_ssdt "$ec"); fi
     printf "$(printf '%s' "$s" | sed 's/ /\\x/g')" > "$1"
     got=$(hexof "$1")
     [ "$got" = "$s" ] && [ "$(hex_sum "$got")" = 0 ] && aml_names_card "$1" || return 1
@@ -342,6 +397,7 @@ adapt_ssdt() { # adapt_ssdt OUT: the package's SSDT-ARCOFF naming the card's por
 }
 # SSDTSRC: the table this card needs, the package's or one adapted from it. ADAPT: yes (the package's names the card's
 # port), adapted, or no
+card_port
 SSDTSRC=$PS ADAPT=no
 if aml_names_card "$PS"; then ADAPT=yes
 elif [ -n "$CARD" ] && [ "$CARD" != none ] && adapt_ssdt "$T/$SSDT"; then ADAPT=adapted SSDTSRC=$T/$SSDT; fi
@@ -423,7 +479,7 @@ plan_files() {
     if [ -z "$CARD" ]; then
         NOTES+=("not added: $SSDT. No Arc B580 found on this machine, so its ACPI path cannot be checked (stage 4, step 2 of README-INSTALL.md)")
     elif [ "$CARD" = none ]; then
-        NOTES+=("not added: $SSDT. The B580's upstream port has no ACPI name on this board; the table needs one more bridge level (stage 4, step 2 of README-INSTALL.md; please open an issue)")
+        NOTES+=("not added: $SSDT. The B580's upstream port has no ACPI name on this board, and neither has the PCI bridge above it; the table would need more than one more bridge level (stage 4, step 2 of README-INSTALL.md; please open an issue)")
     elif [ $efiok = no ] && [ $ADAPT = no ]; then
         NOTES+=("not added: $SSDT. The package's table is for $PKGPATH; the card's port here is $CARD, and $ADAPTWHY. Put that path into SSDT-ARCOFF.dsl, compile it with iasl and copy it to EFI/OC/$SSDTDIR (stage 4, step 2 of README-INSTALL.md); then this adds its entry")
     else
@@ -432,7 +488,9 @@ plan_files() {
             NOTES+=("kept: EFI/OC/$SSDTDIR/$SSDT differs from $cur but names this card's port ($CARD): yours stays")
         elif [ "$ss" != same ]; then
             if [ "$ss" = absent ]; then cur=copy; else cur=replace; fi
-            if [ $ADAPT = adapted ]; then
+            if [ $ADAPT = adapted ] && [ -n "$CADR" ]; then
+                PLAN+=("$(printf '%-8s' $cur) EFI/OC/$SSDTDIR/$SSDT (the package's table adapted (3 levels) to this card's port, which has no ACPI name: declares it as $BRGNAME, _ADR $(printf '0x%08X' "$CADR"), in $CPORT instead of naming $PKGPATH)")
+            elif [ $ADAPT = adapted ]; then
                 PLAN+=("$(printf '%-8s' $cur) EFI/OC/$SSDTDIR/$SSDT (the package's table adapted to this card's port: names $CARD instead of $PKGPATH)")
             else
                 PLAN+=("$(printf '%-8s' $cur) EFI/OC/$SSDTDIR/$SSDT (names $CARD, this card's port)")
@@ -754,6 +812,9 @@ status() {
     [ "$READABLE" = yes ] && [ -e "$E/$HPMDIR/$HPM" ] && echo "hybridpm_version_efi=$(kext_version "$E/$HPMDIR/$HPM")" || echo "hybridpm_version_efi="
     echo "lilu_entry=$(entry_state Kernel.Add BundlePath "$LILU")"
     case $ADAPT in yes) echo "ssdt_package_names_card=yes";; adapted) echo "ssdt_package_names_card=adaptable";; *) echo "ssdt_package_names_card=no";; esac
+    # the levels the table declares below the Scope it names: 2 (the downstream port, the GPU), 3 (the card's upstream
+    # port too, which has no ACPI name: card_acpi_path is then ROOTPORT#PCI(DDFF)); empty without a card's port
+    if [ -n "$CADR" ]; then echo "ssdt_levels=3"; elif [ -n "$CARD" ] && [ "$CARD" != none ]; then echo "ssdt_levels=2"; else echo "ssdt_levels="; fi
     if [ "$READABLE" = yes ]; then
         PLAN=() OPS=() NOTES=(); plan_files; echo "plan_changes=${#PLAN[@]}"
         PLAN=() OPS=() NOTES=(); plan_settings; echo "settings_changes=${#PLAN[@]}"

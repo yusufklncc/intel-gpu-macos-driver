@@ -422,7 +422,8 @@ seçenekleri görmek için yalnızca `./efi.sh` yazın; `--settings-plan` / `--s
 **`efi.sh` neyi değiştirir.** OpenCore'un açıldığı EFI'yi bulur ve EFI klasörünün tamamını yedekler. Sonra dosyaları
 kopyalar ve `config.plist`'teki kayıtlarını etkinleştirir. Kartınızın ACPI yolunu (2. madde) I/O Registry'den okur. Yol
 paketteki tablonunkinden farklıysa `SSDT-ARCOFF.aml`'in bir kopyasına sizin yolunuzu yazıp onu ekler; plan bunu
-"adapted to this card's port" diye belirtir. Böylece sizin düzenleyip derlemeniz gereken bir tablo kalmaz. 12.-14. nesil
+"adapted to this card's port" diye belirtir. Kartın üst portunun ACPI adı yoksa kopya o portu da tanımlar ("adapted (3
+levels)", 2. madde). Böylece sizin düzenleyip derlemeniz gereken bir tablo kalmaz. 12.-14. nesil
 hibrit bir Intel işlemcide `HybridPM.kext`'i de ekler (aşağıda, "Hibrit Intel işlemciler").
 
 **Windows'ta** Windows için IntelXe Manager ya da `-efi.zip`'teki `IntelXe-EFI.ps1` 1. ve 3. maddeleri seçtiğiniz
@@ -460,8 +461,15 @@ yeniden açılmadan önce yapın.
      yazın. Sonra `iasl SSDT-ARCOFF.dsl` ile derleyin.
    - Derlemek istemiyor musunuz? macOS'ta tabloyu `efi.sh` ya da uygulamanın EFI sayfası uyarlasın (yukarıda). İkisi de
      yol ne uzunlukta olursa olsun bunu yapabilir.
-   - Hiçbir `ACPI(...)` parçası kartın üst portunu adlandırmıyorsa (son `ACPI(...)` parçasından sonra iki değil üç
-     `PCI(...)` geliyorsa) tablonun bir köprü seviyesi daha içermesi gerekir: Konum yolları satırınızla bir issue açın.
+   - **Yalnızca kök portun mu adı var?** AMD anakartlar (örneğin B550) ve başka bazı anakartlar yalnızca kök portu
+     adlandırır: son `ACPI(...)` parçasından sonra iki değil üç `PCI(...)` gelir, örneğin
+     `ACPI(_SB_)#ACPI(PCI0)#ACPI(GPP8)#PCI(0000)#PCI(0100)#PCI(0000)`. Araçlar bunu halleder: `efi.sh`, uygulamanın EFI
+     sayfası, Windows için IntelXe Manager ve `IntelXe-EFI.ps1` kartın üst portunu da tabloda tanımlar, bir seviye daha
+     (`Device (BRG0)`; `_ADR`'si ilk `PCI(...)` parçasından gelir). Plan bunu "adapted (3 levels)" diye belirtir.
+     Windows'ta satırın tamamını yapıştırın ya da `\_SB.PCI0.GPP8#PCI(0000)` yazın. Elle: `SSDT-ARCOFF.dsl`'deki iki
+     yere kök portun yolunu yazın ve `Device (BRG1)`'i `Device (BRG0) { Name (_ADR, Zero) ... }` içine alın
+     (`PCI(0000)` `Zero`, `PCI(0102)` `0x00010002` demektir).
+   - Kök portun da `ACPI(...)` adı yoksa Konum yolları satırınızla bir issue açın.
 3. `.aml` dosyasını `EFI/OC/ACPI/` klasörüne kopyalayın ve `ACPI > Add` altına ekleyin (`Path SSDT-ARCOFF.aml`, `Enabled true`).
 4. Yeniden başlatın ve kontrol edin:
    - Masaüstü artık hızlandırmalı çalışmalı: saydamlık ve bulanıklık, akıcı pencere sürükleme.
@@ -469,6 +477,9 @@ yeniden açılmadan önce yapın.
    - Terminal'de `kmutil showloaded | grep -i intelxe` `IntelXe` ve `IntelXeFB`'yi listeler, `sysctl debug.nmxaccelfb`
      de `1` yazar.
    - IntelXe Manager'ın Genel bakış sayfası sürücünün çalıştığını söylemeli.
+   - Sistem Bilgisi (PCI) GPU'nun bağlantısını Gen1 x1 (2,5 GT/s) gösterir. Bu normaldir: kartın kendi PCIe
+     anahtarının içindeki bağlantıdır. Yuvanın bağlantısı kartın üst portundadır. IntelXe Manager'ın tanılama raporu onu
+     özetinde verir (Rapor sayfası; tam rapor için *Administrator mode*'u açın).
 
    Kurulumdan sonraki ilk girişte masaüstü birkaç saniye daha az akıcıdır: macOS masaüstünün shader'larını bir kez
    derleyip saklar.

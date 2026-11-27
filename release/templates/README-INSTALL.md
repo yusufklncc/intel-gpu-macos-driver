@@ -409,7 +409,8 @@ option; `--settings-plan` / `--settings-apply` do stage 2.
 **What `efi.sh` changes.** It finds the EFI OpenCore booted from and backs up the whole EFI folder. Then it copies the
 files and enables their `config.plist` entries. It reads your card's ACPI path (step 2) from the I/O Registry. When the
 path is not the shipped table's, it writes your path into a copy of `SSDT-ARCOFF.aml` and adds that; the plan says
-"adapted to this card's port". So there is no table to edit or compile. On a 12th-14th gen hybrid Intel CPU it adds
+"adapted to this card's port". When the card's upstream port has no ACPI name, the copy declares that port too
+("adapted (3 levels)", step 2). So there is no table to edit or compile. On a 12th-14th gen hybrid Intel CPU it adds
 `HybridPM.kext` as well ([below](#hybrid-intel-cpus-12th-14th-gen-hybridpmkext)).
 
 **On Windows**, IntelXe Manager for Windows or `IntelXe-EFI.ps1` in the `-efi.zip` does steps 1 and 3 in the EFI you
@@ -445,8 +446,15 @@ only when you confirm your card's path. For a path other than the shipped table'
      `Scope` line. Then compile it with `iasl SSDT-ARCOFF.dsl`.
    - Rather not compile? On macOS, let `efi.sh` or the app's EFI page adapt it (above). It does this for a path of any
      length.
-   - If no `ACPI(...)` part names the card's upstream port (the last `ACPI(...)` part is followed by three `PCI(...)`
-     parts instead of two), the table needs one more bridge level: open an issue with your Location paths line.
+   - **Only the root port has a name?** AMD boards (the B550, for example) and some others name only the root port: the
+     last `ACPI(...)` part is followed by three `PCI(...)` parts instead of two, as in
+     `ACPI(_SB_)#ACPI(PCI0)#ACPI(GPP8)#PCI(0000)#PCI(0100)#PCI(0000)`. The tools handle this: `efi.sh`, the app's EFI
+     page, IntelXe Manager for Windows and `IntelXe-EFI.ps1` declare the card's upstream port in the table too, one more
+     level (`Device (BRG0)`, its `_ADR` from the first `PCI(...)` part), and the plan says "adapted (3 levels)". On
+     Windows, paste the whole line, or give `\_SB.PCI0.GPP8#PCI(0000)`. By hand: put the root port's path in the two
+     places of `SSDT-ARCOFF.dsl`, and put `Device (BRG1)` inside `Device (BRG0) { Name (_ADR, Zero) ... }` (`PCI(0000)`
+     is `Zero`, `PCI(0102)` is `0x00010002`).
+   - If the root port has no `ACPI(...)` name either, open an issue with your Location paths line.
 3. Copy the `.aml` to `EFI/OC/ACPI/` and add it under `ACPI > Add` (`Path SSDT-ARCOFF.aml`, `Enabled true`).
 4. Reboot and check:
    - The desktop should now be accelerated: transparency and blur, smooth window dragging.
@@ -454,6 +462,9 @@ only when you confirm your card's path. For a path other than the shipped table'
    - In Terminal, `kmutil showloaded | grep -i intelxe` lists `IntelXe` and `IntelXeFB`, and `sysctl debug.nmxaccelfb`
      prints `1`.
    - IntelXe Manager's Overview should say the driver is working.
+   - System Information (PCI) shows the GPU's link as Gen1 x1 (2.5 GT/s). That is normal: it is the link inside the
+     card's own PCIe switch. The slot's link is on the card's upstream port. IntelXe Manager's diagnostics report gives
+     it in its summary (the Report page; turn on *Administrator mode* for the full report).
 
    The first login after an install is a few seconds less smooth: macOS compiles the desktop's shaders once and keeps
    them.

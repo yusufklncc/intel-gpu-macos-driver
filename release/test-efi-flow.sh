@@ -297,7 +297,7 @@ if [ $# = 0 ]; then
     printf "$(printf '%s' "$h" | sed 's/../\\x&/g')" > "$PA/EFI/OC/ACPI/SSDT-ARCOFF.aml"
 fi
 PAML=$PA/EFI/OC/ACPI/SSDT-ARCOFF.aml
-eval "$(sed -n '/^hexof()/p; /^namepath_hex()/,/^}/p; /^card_split()/,/^}/p; /^adr_hex()/,/^}/p; /^aml_names_card()/,/^}/p' "$S")"   # efi.sh's own check
+eval "$(sed -n '/^hexof()/p; /^namepath_hex()/,/^}/p; /^card_split()/,/^}/p; /^adr_hex()/,/^}/p; /^aml_names_card()/,/^}/p; /^aml_hex_names_card()/,/^}/p' "$S")"   # efi.sh's own check
 PORTRE=$(plutil -extract ssdt.port_pattern raw -o - "$R/templates/efi-rules.json")             # ... with its rule
 names() { CARD=$1 aml_names_card "$2"; }
 sum_ok() { [ $(( $(od -An -v -tu1 "$1" | tr -s ' \n' '+' | sed 's/^+//; s/+$//') & 255 )) = 0 ]; }
@@ -412,6 +412,7 @@ efi2 --plan > "$ROOT/plan4" 2>&1 || bad "--plan (B550) exited with an error"
 has "plan (B550): the table adapted, 3 levels" "$ROOT/plan4" "copy     EFI/OC/ACPI/SSDT-ARCOFF.aml (the package's table adapted (3 levels) to this card's port, which has no ACPI name: declares it as BRG0, _ADR 0x00000000, in \\_SB.PCI0.GPP8 instead of naming \\_SB.PC00.PEG1.PEGP)"
 hasnt "plan (B550): no note about the table" "$ROOT/plan4" "SSDT-ARCOFF.aml. The"
 efi2 --apply --expect "$(hash "$ROOT/plan4")" > "$ROOT/out" 2>&1 || { bad "--apply (B550) exited with an error"; cat "$ROOT/out"; }
+B550HEX=$(od -An -v -tx1 "$AD" | tr -d ' \n')   # the table as ioreg's "ACPI Tables" shows it once loaded (below)
 CARD=$B3 aml_names_card "$AD" BRG0 && sum_ok "$AD" && len_ok "$AD" && ok "the EFI's table declares BRG0 (_ADR 0) in \\_SB.PCI0.GPP8, checksum and length valid" || bad "the B550 table is wrong"
 names '\_SB.PCI0.GPP8' "$PAML" && bad "the package's table names GPP8" || true
 CARD=$B3 aml_names_card "$PAML" && bad "the package's two-level table counts as naming $B3" || ok "the package's two-level table does not count as naming $B3"
@@ -438,10 +439,33 @@ if [ -n "$IASL" ]; then
         || { bad "iasl -d (B550) reads:"; cat "$ROOT/dis/got"; echo; }
 fi
 efi2 --undo > /dev/null 2>&1
-# with that ioreg but no table of ours in the EFI, the port counts as named (\_SB.PCI0.GPP8.BRG0): only a table that
-# declares BRG0 in GPP8 makes it the three-level port
+# the table loaded but not in this EFI (another EFI, or one made again): AppleACPIPlatformExpert's "ACPI Tables" has it.
+# Only a table that looks like ours counts (OEM table ID ARCOFF, or "#display"): a board's own SSDT that declares BRG0
+# in GPP8 means the firmware names the port, two levels.
+FWHEX=53534454570000000279414d440000004750505441424c4501000000494e544c08042620a01400155c2f035f53425f50434930475050380600101d5c2f035f53425f50434930475050385b820b42524730085f41445200
+tables() { # tables "KEY=HEX,...": the AppleACPIPlatformExpert node with those tables, then the B550 tree with the table loaded
+    echo '+-o Root  <class IORegistryEntry, id 0x100000100, retain 30>'
+    echo '  +-o AppleACPIPlatformExpert  <class AppleACPIPlatformExpert, id 0x100000110, registered, matched, active, busy 0 (1 ms), retain 40>'
+    echo '  | {'
+    echo "  |   \"ACPI Tables\" = {\"FACP\"=<46414350>,$1,\"DSDT\"=<4453445400>}"
+    echo '  | }'
+    sed 1d "$ROOT/ioreg-b550-loaded"
+}
+tables "\"SSDT-ARCOFF\"=<$B550HEX>" > "$ROOT/ioreg-b550-tables"
+tables "\"SSDT-1\"=<$FWHEX>,\"SSDT-GPPTABLE\"=<$FWHEX>" > "$ROOT/ioreg-b550-fw"
+cp "$ROOT/ioreg-b550-tables" "$ROOT/ioreg-b550-tables-x"; sed -i '' 's/4152434f46460000/5858585858585858/' "$ROOT/ioreg-b550-tables-x"   # OEM table ID not ARCOFF: "#display" still says ours
 fresh
-[ "$(state2 card_acpi_path)" = '\_SB.PCI0.GPP8.BRG0' ] && ok "a named BRG0 without our table in the EFI: two levels" || bad "loaded, no table: $(state2 card_acpi_path)"
+[ "$(state2 card_acpi_path)" = '\_SB.PCI0.GPP8.BRG0' ] && [ -z "$(state2 card_port_declared_by)" ] && ok "a named BRG0 with no table of ours in the EFI or loaded: two levels" || bad "loaded, no table: $(state2 card_acpi_path)"
+export INTELXE_IOREG_FILE=$ROOT/ioreg-b550-tables
+[ "$(state2 card_acpi_path)" = "$B3" ] && [ "$(state2 card_port_declared_by)" = loaded ] && [ "$(state2 ssdt_levels)" = 3 ] \
+    && ok "our table loaded, none in the EFI: still $B3 (card_port_declared_by=loaded)" || bad "loaded table: $(efi2 --status | grep -E '^(card|ssdt_levels)' | tr '\n' ' ')"
+efi2 --plan > "$ROOT/plan6" 2>&1
+has "... and the plan copies the three-level table" "$ROOT/plan6" "copy     EFI/OC/ACPI/SSDT-ARCOFF.aml (the package's table adapted (3 levels)"
+hasnt "... never one that scopes into BRG0" "$ROOT/plan6" "GPP8.BRG0"
+[ "$(INTELXE_IOREG_FILE=$ROOT/ioreg-b550-tables-x state2 card_acpi_path)" = "$B3" ] && ok "a loaded table with another OEM table ID but our #display: three levels" || bad "loaded table, other OEM id"
+export INTELXE_IOREG_FILE=$ROOT/ioreg-b550-fw
+[ "$(state2 card_acpi_path)" = '\_SB.PCI0.GPP8.BRG0' ] && ok "the board's own SSDT declares BRG0 in GPP8: the firmware names the port, two levels" || bad "firmware SSDT: $(state2 card_acpi_path)"
+export INTELXE_IOREG_FILE=$ROOT/ioreg-b550-loaded
 # a function number, and one more unnamed level: none
 INTELXE_CARD_ACPI_PATH='\_SB.PCI0.GPP8#PCI(0102)' efi2 --plan > "$ROOT/plan5" 2>&1
 has "_ADR from PCI(0102): 0x00010002" "$ROOT/plan5" "declares it as BRG0, _ADR 0x00010002, in \\_SB.PCI0.GPP8"

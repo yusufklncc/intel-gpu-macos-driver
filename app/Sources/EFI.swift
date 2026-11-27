@@ -79,6 +79,39 @@ struct EFIStatus {
     var bootLogging: String { self["boot_logging"] }
     /// HybridPM.kext's rows on the EFI page: for a CPU that needs it, or when the EFI has it
     var showsHybridPM: Bool { self["hybridpm_needed"] == "yes" || ["same", "different"].contains(self["hybridpm_file"]) }
+    /// SSDT-ARCOFF declares three levels (ssdt_levels=3): the card's upstream port has no ACPI name, so the table names
+    /// the root port above it and declares the port too
+    var threeLevels: Bool { self["ssdt_levels"] == "3" }
+    /// That port as efi.sh writes it, ROOT#PCI(DDFF): the root port's ACPI path and the bridge as device.function
+    /// (\_SB.PCI0.GPP8#PCI(0000) is bridge 00.0 under \_SB.PCI0.GPP8); nil for any other path
+    var unnamedPort: (root: String, bridge: String)? {
+        let path = self["card_acpi_path"]
+        guard let at = path.range(of: "#PCI(", options: .caseInsensitive), path.hasSuffix(")") else { return nil }
+        let hex = path[at.upperBound..<path.index(before: path.endIndex)]
+        guard hex.count == 4, let device = Int(hex.prefix(2), radix: 16), let function = Int(hex.suffix(2), radix: 16) else { return nil }
+        return (String(path[..<at.lowerBound]), String(format: "%02x.%x", device, function))
+    }
+    /// The card's ACPI path as the EFI page shows it
+    var cardText: String {
+        let path = self["card_acpi_path"]
+        switch path {
+        case "": return String(localized: "No Arc B580 or B570 found")
+        case "none": return String(localized: "Neither the card's port nor the root port above it has an ACPI name")
+        default: break
+        }
+        if threeLevels {
+            let port = unnamedPort.map { String(localized: "PCI bridge \($0.bridge) under \($0.root)") } ?? path
+            switch self["ssdt_package_names_card"] {
+            case "adaptable": return String(localized: "\(port) (no ACPI name; the table declares it: the package's table adapted with 3 levels)")
+            default: return String(localized: "\(port) (no ACPI name; the package's table is for \\_SB.PC00.PEG1.PEGP)")
+            }
+        }
+        switch self["ssdt_package_names_card"] {
+        case "yes": return String(localized: "\(path) (the package's table is for it)")
+        case "adaptable": return String(localized: "\(path) (adapted to this card's port: the package's table is for \\_SB.PC00.PEG1.PEGP)")
+        default: return String(localized: "\(path) (the package's table is for \\_SB.PC00.PEG1.PEGP)")
+        }
+    }
 }
 
 /// A cheap fingerprint of what efi.sh reads in an EFI (EFI/OC/config.plist, ACPI, Kexts with their contents, Drivers):

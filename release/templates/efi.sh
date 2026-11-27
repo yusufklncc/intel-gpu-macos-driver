@@ -216,7 +216,9 @@ hpm_state() { # same|different|absent|unknown, as kext_state; "different" also f
 # ACPI name but the PCI bridge above it (the root port) has one, that bridge's path and the port's PCI address as
 # Windows writes it in a Location path, e.g. \_SB.PCI0.GPP8#PCI(0000) (device 0, function 0: the table then declares
 # the port too, three levels); "none" when neither has one, nothing when there is no B580. For a named port whose
-# parent has a name too, a tab and that second form follow (card_port below picks one).
+# parent has a name too, a tab and that second form follow, then one "table HEX" line for each SSDT macOS loaded that
+# looks like ours (AppleACPIPlatformExpert's "ACPI Tables": OEM table ID ARCOFF, or the "#display" name in it); card_port
+# below picks one of the two forms.
 card_acpi_path() {
     if [ -n "${INTELXE_CARD_ACPI_PATH+x}" ]; then printf '%s\n' "$INTELXE_CARD_ACPI_PATH"; return 0; fi
     { if [ -n "${INTELXE_IOREG_FILE:-}" ]; then cat "$INTELXE_IOREG_FILE"; else ioreg -p IOService -w0 -l 2>/dev/null || true; fi; } | awk -v ids="${CARD_IDS[*]}" -v levels="$LEVELS" '
@@ -243,6 +245,14 @@ card_acpi_path() {
             l = substr($0, c + 4); sub(/ .*/, "", l); loc[n] = index(l, "@") ? substr(l, index(l, "@") + 1) : ""
             next
         }
+        !done && /"ACPI Tables" = \{/ {   # the tables macOS loaded, as hex (readable without root)
+            s = $0
+            while (match(s, /"SSDT[^"]*"=<[0-9a-f]+>/)) {
+                t = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH); sub(/^[^<]*</, "", t); sub(/>$/, "", t)
+                if (substr(t, 33, 16) == "4152434f46460000" || index(t, "23646973706c6179")) tabs[++nt] = t
+            }
+            next
+        }
         n == 0 || done { next }
         /"acpi-path" = "/ { s = $0; sub(/.*"acpi-path" = "/, "", s); sub(/".*/, "", s); acpi[n] = s }
         $0 ~ re { did[n] = 1 }   # one of CARD_IDS
@@ -253,7 +263,11 @@ card_acpi_path() {
             if (k == 0) { print "none"; exit }
             for (p = k - 1; p > 0; p--) if (pci[p]) break   # the PCI bridge above the port: the root port
             alt = (p > 0 && acpi[p] != "" && pcipart(loc[k]) != "") ? path(acpi[p]) pcipart(loc[k]) : ""
-            if (acpi[k] != "") { print path(acpi[k]) (alt != "" ? "\t" alt : ""); exit }
+            if (acpi[k] != "") {
+                print path(acpi[k]) (alt != "" ? "\t" alt : "")
+                if (alt != "") for (i = 1; i <= nt; i++) print "table " tabs[i]
+                exit
+            }
             print (alt != "" ? alt : "none"); exit
         }'
 }
@@ -278,25 +292,38 @@ BRGNAME=BRG0   # the name the three-level table gives the card's upstream port
 # port without a name (CADR), the table must declare it right inside its Scope: the root port's NamePath, then a
 # Device (any name, or SEG when given) whose first term is Name (_ADR, CADR).
 aml_names_card() { # aml_names_card FILE [SEG]
+    aml_hex_names_card "$(hexof "$1")" "${2:-}"
+}
+aml_hex_names_card() { # aml_hex_names_card " hh" BYTES [SEG]: the same for a table's bytes
     local np re
     card_split
     np=$(namepath_hex "$CPORT") || return 1
     case $np in " 5c 2e"*|" 5c 2f"*) np=${np# 5c};; esac
-    if [ -z "$CADR" ]; then [[ "$(hexof "$1")" == *"$np"* ]]; return; fi
+    if [ -z "$CADR" ]; then [[ "$1" == *"$np"* ]]; return; fi
     if [ -n "${2:-}" ]; then re=$(printf '%-4s' "$2" | tr ' ' _ | hexof); else re="( [0-9a-f]{2}){4}"; fi
     re="$np 5b 82( [0-9a-f]{2}){1,4}$re 08 5f 41 44 52$(adr_hex "$CADR")"
-    [[ "$(hexof "$1")" =~ $re ]]
+    [[ "$1" =~ $re ]]
 }
-# A named port whose root port has a name too: the three-level form when the EFI's own table declares that very port
-# under the root port, as this script's three-level table does (BRG0). Once that table is loaded, macOS names the port
+# A named port whose root port has a name too: the three-level form when a table of ours declares that very port under
+# the root port, as this script's three-level table does (BRG0). Once that table is loaded, macOS names the port
 # (\_SB.PCI0.GPP8.BRG0), and the table for it is still the three-level one, not one that scopes into its own device.
+# The evidence: the EFI's own SSDT-ARCOFF.aml, or a loaded SSDT that looks like ours (card_acpi_path's "table" lines;
+# a board's own tables are left out, so a port the firmware names stays two levels). CARD_FROM: efi, loaded or empty.
+CARD_FROM=""
 card_port() {
-    local raw alt
-    raw=$(card_acpi_path); CARD=${raw%%$'\t'*}; alt=""
-    [ "$raw" = "$CARD" ] || alt=${raw#*$'\t'}
-    if [ -n "$alt" ] && [ "$READABLE" = yes ] && [ -f "$E/$SSDTDIR/$SSDT" ]; then
-        raw=$CARD CARD=$alt
-        aml_names_card "$E/$SSDTDIR/$SSDT" "${raw##*.}" || CARD=$raw
+    local out first named alt line
+    out=$(card_acpi_path); first=${out%%$'\n'*}; CARD=${first%%$'\t'*}; alt="" CARD_FROM=""
+    [ "$first" = "$CARD" ] || alt=${first#*$'\t'}
+    if [ -n "$alt" ]; then
+        named=$CARD CARD=$alt
+        if [ "$READABLE" = yes ] && [ -f "$E/$SSDTDIR/$SSDT" ] && aml_names_card "$E/$SSDTDIR/$SSDT" "${named##*.}"; then CARD_FROM=efi
+        else
+            while IFS= read -r line; do
+                case $line in "table "*) ;; *) continue;; esac
+                aml_hex_names_card "$(printf '%s' "${line#table }" | sed 's/../ &/g')" "${named##*.}" && { CARD_FROM=loaded; break; }
+            done <<< "$out"
+        fi
+        [ -n "$CARD_FROM" ] || CARD=$named
     fi
     card_split
 }
@@ -803,6 +830,7 @@ status() {
     echo "ssdt_file=$(ssdt_state)"
     echo "ssdt_entry=$(entry_state ACPI.Add Path "$SSDT")"
     echo "card_acpi_path=$CARD"
+    echo "card_port_declared_by=$CARD_FROM"   # three levels for a port macOS names: our table in the EFI (efi) or loaded (loaded)
     echo "hybridpm_needed=$HPMNEED"
     echo "hybridpm_cpu=$BRAND"
     echo "hybridpm_package=$HPMPKG"

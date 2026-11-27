@@ -430,6 +430,17 @@ func selfTest() {
     expect(!releaseSignatureValid(list: signedList, signature: goodSignature, keys: ["11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="]),
            "an app whose list no longer has the project's key refuses its signature")
 
+    // the card's port on the EFI page: two levels as before; three (ssdt_levels=3) as a PCI bridge under its root port
+    let two = EFIStatus(text: "card_acpi_path=\\_SB.PC00.RP05.PXSX\nssdt_package_names_card=adaptable\nssdt_levels=2\n")
+    expect(two.cardText == "\\_SB.PC00.RP05.PXSX (adapted to this card's port: the package's table is for \\_SB.PC00.PEG1.PEGP)" && !two.threeLevels,
+           "EFI page: a named port, two levels, the wording as before")
+    let three = EFIStatus(text: "card_acpi_path=\\_SB.PCI0.GPP8#PCI(0102)\nssdt_package_names_card=adaptable\nssdt_levels=3\n")
+    expect(three.threeLevels && three.unnamedPort?.root == "\\_SB.PCI0.GPP8" && three.unnamedPort?.bridge == "01.2"
+           && three.cardText == "PCI bridge 01.2 under \\_SB.PCI0.GPP8 (no ACPI name; the table declares it: the package's table adapted with 3 levels)",
+           "EFI page: a port without an ACPI name (AMD B550), three levels: \(three.cardText)")
+    expect(EFIStatus(text: "card_acpi_path=none\n").cardText == "Neither the card's port nor the root port above it has an ACPI name",
+           "EFI page: neither the port nor the root port named")
+
     let facts = SystemFacts.probe()
     print("facts macOS \(facts.macOS), \(facts.architecture), card \(facts.hasCard), kext \(facts.kextLoaded), metal '\(facts.metalDevice)', sip '\(facts.sipText)', installed \(facts.installedVersion ?? "-"), zink \(facts.zinkInstalled)/\(facts.zinkGlobal)")
     for check in facts.checks { print("check \(check.id): \(check.state) \(check.value)") }

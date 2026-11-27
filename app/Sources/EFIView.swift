@@ -336,6 +336,8 @@ struct EFIView: View {
     var ssdtText: String {
         let adapted = efi["ssdt_package_names_card"] == "adaptable"
         switch efi["ssdt_file"] {
+        case "same" where adapted && efi.threeLevels: return String(localized: "The package's, adapted with 3 levels to this card's port")
+        case "different" where adapted && efi.threeLevels: return String(localized: "Differs from the package's adapted with 3 levels to this card's port")
         case "same" where adapted: return String(localized: "The package's, adapted to this card's port")
         case "different" where adapted: return String(localized: "Differs from the package's adapted to this card's port")
         case let state: return fileText(state)
@@ -351,18 +353,9 @@ struct EFIView: View {
         }
     }
 
-    var cardText: String {
-        switch efi["card_acpi_path"] {
-        case "": return String(localized: "No Arc B580 or B570 found")
-        case "none": return String(localized: "The card's port has no ACPI name")
-        case let path:
-            switch efi["ssdt_package_names_card"] {
-            case "yes": return String(localized: "\(path) (the package's table is for it)")
-            case "adaptable": return String(localized: "\(path) (adapted to this card's port: the package's table is for \\_SB.PC00.PEG1.PEGP)")
-            default: return String(localized: "\(path) (the package's table is for \\_SB.PC00.PEG1.PEGP)")
-            }
-        }
-    }
+    /// The card's ACPI path: EFIStatus.cardText (a port without an ACPI name, ssdt_levels=3, as a PCI bridge under its
+    /// root port)
+    var cardText: String { efi.cardText }
 }
 
 /// efi.sh's plan as it prints it, without its first line (the EFI, shown above it).

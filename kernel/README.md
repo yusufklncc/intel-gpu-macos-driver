@@ -143,9 +143,16 @@ Scripts (`scripts/`):
 - `intelxefb-load.sh` + `io.github.yusufklncc.intelxefb.plist`: the LaunchDaemon loader for builds before boot1; a no-op with boot1.
 - `install-boot1.sh` / `rollback-boot1.sh`: switch the installed kexts to boot1 and back. Paths inside them are those of the development machine.
 
-Licence: `IntelXeFB.cpp` is derived from nullmoth's NMIntelFB/NVRMFB and is therefore PolyForm Noncommercial 1.0.0. `IntelXeLink.*`, `IntelXeEdid.*`, `IntelXeDisplayPlan.h` and `tests/` are MIT. See `IntelXeFB/LICENSE`.
+Licence: `IntelXeFB.cpp` is derived from nullmoth's NMIntelFB/NVRMFB and is therefore PolyForm Noncommercial 1.0.0. `IntelXeLink.*`, `IntelXeEdid.*`, `IntelXeDisplayPlan.h`, `IntelXeFBPacing.h` and `tests/` are MIT. See `IntelXeFB/LICENSE`.
 
 Host test of the second-pipe arithmetic: `cd kernel/IntelXeFB/tests && c++ -std=c++17 -Wall -Wextra -I.. -o plan_test plan_test.cpp ../IntelXeEdid.cpp && ./plan_test`.
+
+Display pacing (`sysctl debug.intelxefb_pacing`, any user): what paces the VBL thread (vblank interrupt, polling timer,
+VRR timer), the period, and since the last wake (or start) the vblank interrupts per pipe, the VBL thread's runs (from the
+interrupt or the timer), the calls per VBL client (IOFramebuffer, NMXAccel's display pipe) with their on/off state, when
+the clients and the flip completions came after the start of vblank, the falls back to polling and the VBL multiplier
+IOGraphics was given. NMXAccel's side of a frame is `sysctl debug.nmxaccel_present_us`. Host test of the text:
+`cd kernel/IntelXeFB/tests && c++ -std=c++17 -Wall -Wextra -Wconversion -Wsign-conversion -Werror -I.. -o pacing_test pacing_test.cpp && ./pacing_test`.
 
 EDID re-detection on a DP hotplug (edidhpd, in this tree, untested on hardware): a long HPD pulse on the panel's port runs
 Linux's full detection (`intel_dp_detect`: the sink's DPCD, the link state with a retrain if needed, the EDID again),

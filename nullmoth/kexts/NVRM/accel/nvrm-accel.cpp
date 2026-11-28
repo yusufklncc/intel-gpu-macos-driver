@@ -174,6 +174,7 @@ SYSCTL_INT(_debug, OID_AUTO, nvaccel_igpu, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG
 // without flips/pipe gamma is never asked for them. Off, or with one head, nothing here runs.
 #include "nmx_heads.h"
 #include "nmx_vbldue.h"
+#include "nmx_present_stats.h"
 #include <sys/kauth.h>   // debug.nmxaccel_heads is root-only: it calls into every framebuffer
 static int gNmxHeads = 0;
 struct NMXHead {
@@ -4304,9 +4305,20 @@ struct NMXIopAsync {
     bool awaitFlip; int flipKind;   // waiting for IntelXeFB's completion; 2 = flip to a slot, 3 = home after a copy
     bool finishPending;             // that completion came: the worker finishes the frame (never on IntelXeFB's VBL thread)
     uint64_t t0;
+    uint64_t armAt, seenAt;         // debug.nmxaccel_present_us: the flip armed, and seen on the panel (0: not this frame)
 };
 static NMXIopAsync gNmxAs[kNvMaxFB];
 static IOLock *gNmxAsLock, *gNmxCopyMtx;
+// debug.nmxaccel_present_us (nmx_present_stats.h): each stage of a presented frame, in microseconds, since the last
+// write to it. Diagnostics only: the worker, the VBL thread and WindowServer's present update it without a lock.
+static NmxStat gNmxSt[kNmxStCount];
+static uint64_t gNmxLastStartAbs;
+static void nmxStage(int st, uint64_t fromAbs, uint64_t toAbs)
+{
+    if (!fromAbs || toAbs < fromAbs || st < 0 || st >= kNmxStCount) return;
+    uint64_t ns = 0; absolutetime_to_nanoseconds(toAbs - fromAbs, &ns);
+    nmxStatAdd(gNmxSt[st], ns / 1000);
+}
 static uint64_t gNmx500ms;
 static bool nmxIopAsyncOn() { return gSurfGpuOn != 0; }
 static bool nmxIopAsyncBusy(const void *pipe)
@@ -4342,6 +4354,9 @@ static void nmxHomeAfterCopy(IOService *fb, unsigned head)
 // asks isTransactionComplete again. Returns true when a queued frame was handed over and inWorker (run it now).
 static bool nmxFinish(NMXIopAsync *e, bool inWorker)
 {
+    const uint64_t now = mach_absolute_time();
+    nmxStage(kNmxStTotal, e->t0, now);
+    if (e->seenAt) { nmxStage(kNmxStFinish, e->seenAt, now); e->seenAt = 0; }
     IOLockLock(gNmxAsLock);
     IOSurface *q = e->next;
     e->next = nullptr;
@@ -4366,6 +4381,10 @@ static void nmxFlipDone(void *ctx, unsigned long long cookie, int status)
     if (mine) { e->awaitFlip = false; e->finishPending = true; }
     IOLockUnlock(gNmxAsLock);
     if (!mine) return;   // completed by the lost-completion guard already
+    if (status == 0) {   // flip or home on the panel: how long it took after the arm, and the worker's hop after it
+        e->seenAt = mach_absolute_time();
+        nmxStage(kNmxStFlip, e->armAt, e->seenAt);
+    }
     if (status == 0 && kind == 2) {
         const SInt64 n = OSAddAtomic64(1, &gCntNmxFlips);
         OSAddAtomic64(1, &gCntIopOk); OSAddAtomic64(1, &gCntIopOkHead[e->head]);
@@ -4380,6 +4399,7 @@ static void nmxFlipDone(void *ctx, unsigned long long cookie, int status)
 static int nmxArm(NMXIopAsync *e, NMXScanout *r)
 {
     r->done = nmxFlipDone; r->ctx = e;
+    e->armAt = mach_absolute_time(); e->seenAt = 0;
     IOLockLock(gNmxAsLock);
     r->cookie = ++e->cookie; e->awaitFlip = true; e->flipKind = (int)r->op;
     IOLockUnlock(gNmxAsLock);
@@ -4440,6 +4460,7 @@ static void nmxVblMissed(void *ctx)
 static bool nmxPresent(NMXIopAsync *e, IOSurface *s)
 {
     const unsigned sid = s->getSurfaceID();
+    nmxStage(kNmxStTake, e->t0, mach_absolute_time());
     // dispboost: a frame still on the GPU gets a due time (the first start of vblank after the worker took it); if it is
     // still running then, the wait reports the miss to IntelXe, which may raise the GT's minimum clock for a while
     uint64_t due = 0;
@@ -4454,7 +4475,10 @@ static bool nmxPresent(NMXIopAsync *e, IOSurface *s)
         }
     }
     if (nvSurfPendingNow(sid)) due = nmxVblDueAbs(e);
-    if (!nvSurfWaitReadyDue(sid, due, nmxVblMissed, e)) {   // the composite did not finish in 100 ms: shown as it is (the plugin's GPU is hung)
+    const uint64_t markAt = mach_absolute_time();
+    const bool markReady = nvSurfWaitReadyDue(sid, due, nmxVblMissed, e);
+    nmxStage(kNmxStMark, markAt, mach_absolute_time());
+    if (!markReady) {   // the composite did not finish in 100 ms: shown as it is (the plugin's GPU is hung)
         const SInt64 n = OSAddAtomic64(1, &gCntNmxMarkLate);
         if (n < 8) ALOG("nmx: surface 0x%x not finished on the GPU after 100 ms -- presented anyway (%lld so far)", sid, (long long)n + 1);
     }
@@ -4465,7 +4489,10 @@ static bool nmxPresent(NMXIopAsync *e, IOSurface *s)
     if (gNmxFlip && !noFlip) {
         NMXScanBind b;
         if (nmxScanLookup(sid, &b) && !b.readback && b.w == s->getWidth() && b.h == s->getHeight()) {
-            if (nmxIntelXeCall("intelxeL2Flush", nullptr) != kIOReturnSuccess) {
+            const uint64_t l2At = mach_absolute_time();
+            const IOReturn l2 = nmxIntelXeCall("intelxeL2Flush", nullptr);
+            nmxStage(kNmxStL2, l2At, mach_absolute_time());
+            if (l2 != kIOReturnSuccess) {
                 // the slot may still be partly in the GPU's L2: never scan it out unflushed
                 OSAddAtomic64(1, &gCntNmxL2Fail);
                 NMXLOG("L2 flush failed -- copying surface 0x%x instead of flipping", sid);
@@ -4556,6 +4583,8 @@ static bool nmxIopAsyncStart(NVDisplayPipe *pipe, IOService *fb, unsigned head, 
     if (!e->call) e->call = thread_call_allocate(nmxIopAsyncRun, e);
     if (!e->call) return false;
     uint64_t now = mach_absolute_time();
+    nmxStage(kNmxStGap, gNmxLastStartAbs, now);
+    gNmxLastStartAbs = now;
     bool lost = false;
     IOSurface *drop = nullptr;
     IOLockLock(gNmxAsLock);
@@ -4628,6 +4657,21 @@ SYSCTL_PROC(_debug, OID_AUTO, nmxaccel_async, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG
 SYSCTL_PROC(_debug, OID_AUTO, nmxaccel_flip, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, NULL, 0, nmxaccel_flip_sysctl, "I",
             "stage 3: 1 = frames with a scan-out buffer are flipped to (PLANE_SURF) instead of copied; needs nmxaccel_async=1 (default 0)");
 NVACCEL_CNT(nmxaccel_async_frames,   gCntNmxFrames,      "frames the present worker completed");
+static int nmxaccel_present_us_sysctl SYSCTL_HANDLER_ARGS
+{
+    if (req->newptr) {   // any write starts the samples over
+        bzero(gNmxSt, sizeof gNmxSt);
+        gNmxLastStartAbs = 0;
+        return 0;
+    }
+    char b[640];
+    int n = nmxStatsFormat(b, sizeof b, gNmxSt);
+    if (n < 0) n = 0;
+    return SYSCTL_OUT(req, b, (size_t)n + 1);
+}
+SYSCTL_PROC(_debug, OID_AUTO, nmxaccel_present_us, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, nmxaccel_present_us_sysctl, "A",
+            "where a presented frame's time goes, us (n avg max): gap between presents, take (worker start), mark (GPU work), l2 "
+            "(write-back), flip (armed -> on the panel), finish (worker hop), total (present -> done); write anything to reset");
 SYSCTL_INT(_debug, OID_AUTO, nmxaccel_depth, CTLFLAG_RW | CTLFLAG_LOCKED, &gNmxDepth, 0, "nmx-tahoe2: 2 = WindowServer may present one frame while another is in flight (queued behind it), 0 = one at a time");
 NVACCEL_CNT(nmxaccel_async_queued,   gCntNmxQueued,      "presents that queued behind a frame still in flight past a refresh and a quarter");
 NVACCEL_CNT(nmxaccel_async_drop,     gCntNmxDrop,        "queued frames replaced by a newer one (never shown)");
@@ -4784,7 +4828,7 @@ static void nmxInstallSysctl()
     sysctl_register_oid(&sysctl__debug_nmxaccel_sv_hot_n);
     sysctl_register_oid(&sysctl__debug_nmxaccel_sv_cpu_waits); sysctl_register_oid(&sysctl__debug_nmxaccel_sv_cpu_wait_timeouts);
     sysctl_register_oid(&sysctl__debug_nmxaccel_async);          sysctl_register_oid(&sysctl__debug_nmxaccel_flip);
-    sysctl_register_oid(&sysctl__debug_nmxaccel_async_frames);   sysctl_register_oid(&sysctl__debug_nmxaccel_async_queued); sysctl_register_oid(&sysctl__debug_nmxaccel_depth);
+    sysctl_register_oid(&sysctl__debug_nmxaccel_async_frames);   sysctl_register_oid(&sysctl__debug_nmxaccel_present_us);   sysctl_register_oid(&sysctl__debug_nmxaccel_async_queued); sysctl_register_oid(&sysctl__debug_nmxaccel_depth);
     sysctl_register_oid(&sysctl__debug_nmxaccel_async_drop);     sysctl_register_oid(&sysctl__debug_nmxaccel_async_wait_us);
     sysctl_register_oid(&sysctl__debug_nmxaccel_async_lost);     sysctl_register_oid(&sysctl__debug_nmxaccel_marks);
     sysctl_register_oid(&sysctl__debug_nmxaccel_mark_waits);     sysctl_register_oid(&sysctl__debug_nmxaccel_mark_timeouts);

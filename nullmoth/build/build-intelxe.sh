@@ -194,6 +194,10 @@ if want tests || [ "$WHAT" = all ]; then
   # random meshes; given SPIR-V modules, the certifier's answer for each
   xcrun --sdk "$SDK" clang -isysroot "$SDK" -O1 -Wall -Wextra -Wno-unused-parameter -Werror -I"$NM/plugin" \
     -o "$OUT/fetchorder_check" "$REPO/user/tests/metal/fetchorder_check.c" && "$OUT/fetchorder_check" | tail -1
+  # host check of the plugin's non-throwing path conversion (plugin/nvmtl_fspath.h): empty, NUL, lone surrogate, too long
+  # -> no path and no exception (an exception there took Spotlight down on 0.1.7, XR-164F1A39)
+  xcrun --sdk "$SDK" clang -isysroot "$SDK" -fobjc-arc -O1 -Wall -Wextra -Werror -I"$NM/plugin" \
+    -o "$OUT/fspath_check" "$REPO/user/tests/plugin/fspath_check.m" -framework Foundation && "$OUT/fspath_check" | tail -1
   # refl_host: the plugin's pipeline reflection against Apple's answers, no GPU (refl_host NVMTLDriver.bundle refl)
   xcrun --sdk "$SDK" clang -isysroot "$SDK" -arch x86_64 -mmacosx-version-min=15.0 -fobjc-arc -O1 -g -Wall -I"$REPO/user/tests/metal" \
     -o "$OUT/refl_host" "$REPO/user/tests/plugin/refl_host.m" -framework Foundation -framework Metal

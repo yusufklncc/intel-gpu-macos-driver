@@ -203,9 +203,12 @@ logs and remove them from every file, and remove the value from OpenCore's "SSN/
   system-volume copy, the `/Library` copy, `NVMTLDriver.use-library`, the system-volume record), the boot guard and the
   driver's NVRAM keys, the HiDPI switch (NVRAM flag, display override, `DisplayResolutionEnabled`), the installed
   package and IntelXe Manager versions, Zink GL, the CPU power-management kexts (HybridPM, CpuTopologyRebuild), and
-  how many frames the display presented while the report ran; with root, the CPU clock from `powermetrics`;
+  how many frames the display presented in a 2-second sample (IntelXe Manager stops its own progress animation for
+  it); with root, the CPU clock from `powermetrics`;
 - the Metal plugin's own log, where a test build writes one (`/tmp/nvmtl.log`, the last 3000 lines);
-- our driver state: `debug.intelxe.*`, `debug.intelxefb_*` and `debug.nmxaccel*`. Only read-only values are read: never a screen capture (`intelxefb_thumb`/`crop`), register peeks or batch dumps. If the kernel has `debug.intelxe.dump`, that one call replaces the list;
+- our driver state: `debug.intelxe.*`, `debug.intelxefb_*` and `debug.nmxaccel*`, read first, before the slow parts
+  load the machine, each value with a 2-second limit (one that does not answer is marked `# name: no answer` in its
+  file). Only read-only values are read: never a screen capture (`intelxefb_thumb`/`crop`), register peeks or batch dumps. If the kernel has `debug.intelxe.dump`, that one call replaces the list;
 - the version and SHA-256 of each installed piece: kexts, NVMTLDriver.bundle, Mesa, the Vulkan loader and the VideoToolbox codecs;
 - `vulkaninfo --summary`, if installed;
 - kernel log lines from our kexts, Lilu, WhateverGreen/WhateverXe and IOGraphics, since the last boot (the first 2000 and the last 3000);

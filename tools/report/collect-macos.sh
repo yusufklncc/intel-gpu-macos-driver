@@ -21,7 +21,7 @@
 #                newest OpenCore logs (with the macOS boot loader's AAPL: lines) and the panics it saved (panic-*.txt)
 #   --out DIR    where to write the archive (default: the current directory)
 
-COLLECTOR_VERSION=3
+COLLECTOR_VERSION=4   # 4: the driver counters first, the timeout fix (v3 reports mark most commands as timed out)
 PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin
 export PATH
 LC_ALL=C
@@ -123,6 +123,10 @@ run_to() {
 		trap 'kill $_s 2>/dev/null; exit 0' TERM
 		sleep "$_t" & _s=$!
 		wait $_s
+		# the command ended in time: the parent wrote .done and then stopped this sleep. Without this check the
+		# watchdog woke from that kill and marked a timeout (b17eac9 to 0.1.8: nearly every command "timed out" and
+		# sysget dropped nearly every driver counter, issue #1)
+		[ -e "$_mark.done" ] && exit 0
 		: > "$_mark"
 		if [ -n "$RUN_TO_FIRST" ]; then pkill -TERM -P $_p "$RUN_TO_FIRST"; sleep 2; fi
 		pkill -TERM -P $_p; kill -TERM $_p
@@ -132,10 +136,12 @@ run_to() {
 	_w=$!
 	wait $_p
 	_rc=$?
+	: > "$_mark.done"
 	# the watchdog and its sleep with KILL, which cannot be ignored (TERM can be, see the top)
 	pkill -KILL -P $_w 2>/dev/null; kill -KILL $_w 2>/dev/null
 	wait $_w 2>/dev/null
-	if [ -e "$_mark" ]; then rm -f "$_mark"; _rc=124; fi
+	[ -e "$_mark" ] && _rc=124
+	rm -f "$_mark" "$_mark.done"
 	return $_rc
 }
 
@@ -172,6 +178,118 @@ say "Intel GPU macOS driver: collecting diagnostics ($ID), about a minute..."
 	echo "uid: $(id -u)"
 	echo
 } > "$LOG"
+
+# ---------------------------------------------------------------- driver counters (first)
+# The driver's own counters before anything slow (the log queries, ioreg -l, system_profiler) loads the machine, each
+# value with its own short time limit. XE_PL runs a command in a child with a time limit and keeps its output in a temp
+# file: a sysctl stuck in the kernel cannot be killed, and a child that still held the pipe of a $(...) would hold the
+# report with it. "run T cmd...": the command's output, status 124 when it did not end within T s. "list FORMAT T PREFIX
+# NAMES...": sysctl -n PREFIX+NAME for each name in one perl process (a run_to per value cost 30 ms, 130 ms on a busy
+# machine) as "name = value", or "== name" and the value when it has several lines or FORMAT is block; a value that
+# did not answer as "# name: no answer within T s" (its name on stderr); after 3 of those the rest is not tried.
+# XE_QSYS_SUDO=1: through sudo -n.
+XE_PL='
+use strict; use POSIX ();
+$SIG{ALRM} = "DEFAULT";
+sub run1 {
+	my ($t, $quiet, @c) = @_;
+	open(my $tmp, "+>", undef) or return (125, "");
+	my $pid = fork; return (125, "") unless defined $pid;
+	if (!$pid) {
+		open(STDOUT, ">&", $tmp) or POSIX::_exit(125);
+		open(STDERR, ">", "/dev/null") if $quiet;
+		exec { $c[0] } @c; POSIX::_exit(127);
+	}
+	my $ok = eval { local $SIG{ALRM} = sub { die "t\n" }; alarm $t; waitpid($pid, 0); alarm 0; 1 };
+	if (!$ok) { kill "KILL", $pid; return (124, "") }
+	my $rc = $? & 127 ? 128 + ($? & 127) : $? >> 8;
+	seek($tmp, 0, 0); local $/; my $out = <$tmp>; close $tmp;
+	return ($rc, defined $out ? $out : "");
+}
+my $m = shift;
+if ($m eq "run") { my $t = shift; my ($rc, $o) = run1($t, 0, @ARGV); binmode STDOUT; print $o; exit $rc }
+my ($fmt, $t, $pre, @names) = @ARGV;
+my @su = $ENV{XE_QSYS_SUDO} ? ("/usr/bin/sudo", "-n") : ();
+my $fails = 0;
+for my $n (@names) {
+	my $name = $pre . $n;
+	if ($fails >= 3) { print "# $name: not read (3 values gave no answer)\n"; next }
+	my ($rc, $v) = run1($t, 1, @su, "/usr/sbin/sysctl", "-n", $name);
+	if ($rc == 124) { $fails++; print "# $name: no answer within $t s\n"; print STDERR "$name\n"; next }
+	next if $rc;
+	$v =~ s/\n+\z//;
+	if ($fmt eq "block" || index($v, "\n") >= 0) { print "== $name\n$v\n\n" } else { print "$name = $v\n" }
+}'
+HAVE_PERL=0; [ -x /usr/bin/perl ] && HAVE_PERL=1
+# qto SECONDS cmd args...: run_to for one quick read (no watchdog processes; see XE_PL)
+qto() { if [ $HAVE_PERL = 1 ]; then /usr/bin/perl -e "$XE_PL" run "$@"; else run_to "$@"; fi; }
+# qsys FILE FORMAT PREFIX names...: the values into FILE (format line or block, see XE_PL); SUDO in front when set
+qsys() {
+	_f=$1; _fmt=$2; _pre=$3; shift 3
+	if [ $HAVE_PERL = 1 ]; then
+		XE_QSYS_SUDO=$([ -n "$SUDO" ] && echo 1) /usr/bin/perl -e "$XE_PL" list "$_fmt" 2 "$_pre" "$@" >> "$_f" 2>> "$TMPBASE/.qsys-to"
+	else
+		for _n in "$@"; do
+			_v=$(run_to 4 $SUDO sysctl -n "$_pre$_n" 2>/dev/null)
+			case $? in 0) ;; 124) printf '# %s: no answer within 4 s\n' "$_pre$_n" >> "$_f"; echo "$_pre$_n" >> "$TMPBASE/.qsys-to"; continue ;; *) continue ;; esac
+			case "$_fmt$_v" in block*|*'
+'*) printf '== %s\n%s\n\n' "$_pre$_n" "$_v" >> "$_f" ;;
+			*) printf '%s = %s\n' "$_pre$_n" "$_v" >> "$_f" ;;
+			esac
+		done
+	fi
+	[ -s "$_f" ] || rm -f "$_f"
+}
+INTELXE_SYSCTLS="state stats sensors vram surfvram_stats display_irqs step irq video hugepages range_inval unbind_async rc6 gucrc
+fw_hold slpc_min slpc_max slpc_strategy slpc_profile slpc_ignore_eff media_slpc ctx_policies rc_yield job_timeout_ms
+surfvram surfvram_mb freq freq_manual gt_reset dumpexec"
+INTELXEFB_SYSCTLS="intelxefb_dpms intelxefb_hwcursor intelxefb_vbl_precise intelxefb_vrr_lfc intelxefb_vrr_vbl intelxefb_vrr_tick_us
+intelxefb_vrr_floor_hz intelxefb_vrr_pace_lo_pct intelxefb_vrr_pace_hi_pct intelxefb_vrrlog_on"
+NMX_SYSCTLS="nmxaccel_headless nmxaccelfb nmxaccel_iop nmxaccel_async nmxaccel_flip nmxaccel_gamma nmxaccel_gamma_loads
+nmxaccel_gamma_fail nmxaccel_color_unhandled nmxaccel_scanout_copies nmxaccel_copy_forwards nmxaccel_mark_wait_max_us
+nmxaccel_iop_ok nmxaccel_iop_fail nmxaccel_iop_empty nmxaccel_iop_blank nmxaccel_iop_copy_us nmxaccel_flips
+nmxaccel_flip_late nmxaccel_flip_refused nmxaccel_async_frames nmxaccel_async_drop nmxaccel_async_lost
+nmxaccel_marks nmxaccel_mark_waits nmxaccel_mark_timeouts nmxaccel_vrr_tx nmxaccel_vrr_bad"
+# root-only, read side has no effect (never: intelxefb_thumb/crop = screen contents, peek/poke/dpcd, execlog)
+ROOT_SYSCTLS="debug.intelxe.g2h debug.intelxefb_mode debug.intelxefb_vrr debug.intelxefb_irq debug.intelxefb_vrr_modes
+debug.intelxefb_link debug.intelxefb_vrrinfo debug.intelxefb_linklog"
+note "driver counters"
+SUDO=""
+INTELXE_PRESENT=0
+# debug.intelxe.state: whether IntelXe.kext is loaded, and the summary's "IntelXe state" (not read again there)
+qto 3 sysctl -n debug.intelxe.state > "$TMPBASE/.xestate" 2>/dev/null && INTELXE_PRESENT=1
+if [ $INTELXE_PRESENT = 1 ]; then
+	# debug.intelxe.dump (newer kernels): every read-only value in one call; otherwise the list above, one by one
+	if qto 5 sysctl -n debug.intelxe.dump > "$W/driver/intelxe-dump.txt" 2>/dev/null && [ -s "$W/driver/intelxe-dump.txt" ]; then
+		note "debug.intelxe.dump: $(wc -c < "$W/driver/intelxe-dump.txt" | tr -d ' ') bytes"
+	else
+		rm -f "$W/driver/intelxe-dump.txt"
+		qsys "$W/driver/sysctl-intelxe.txt" line debug.intelxe. $INTELXE_SYSCTLS
+	fi
+	qto 3 sysctl -b debug.intelxe.hwconfig > "$W/driver/intelxe-hwconfig.bin" 2>/dev/null || rm -f "$W/driver/intelxe-hwconfig.bin"
+	# stack.txt and the boot-guard warning use it
+	qto 3 sysctl -n debug.intelxe.bootguard > "$TMPBASE/.bootguard" 2>/dev/null || rm -f "$TMPBASE/.bootguard"
+else
+	skip "debug.intelxe.* sysctls: IntelXe.kext is not loaded"
+fi
+qsys "$W/driver/sysctl-intelxefb.txt" line debug. $INTELXEFB_SYSCTLS
+qsys "$W/driver/sysctl-nmxaccel.txt" line debug. $NMX_SYSCTLS
+if [ $INTELXE_PRESENT = 1 ]; then
+	# as root (administrator mode) directly, else through sudo if it needs no password
+	if [ "$(id -u)" = 0 ]; then SUDO=""; elif sudo -n true >/dev/null 2>&1; then SUDO="sudo -n"; else SUDO=none; fi
+	if [ "$SUDO" = none ]; then
+		skip "root-only driver state (debug.intelxe.g2h, debug.intelxefb_mode/vrr/irq/link/vrrinfo/linklog): sudo needs a password"
+	else
+		qsys "$W/driver/sysctl-root.txt" block "" $ROOT_SYSCTLS
+	fi
+	SUDO=""
+fi
+if [ -s "$TMPBASE/.qsys-to" ]; then
+	while read -r n; do note "timeout: sysctl $n"; done < "$TMPBASE/.qsys-to"
+	skip "driver counters that did not answer within 2 s: $(tr '\n' ' ' < "$TMPBASE/.qsys-to")(marked in driver/sysctl-*.txt)"
+fi
+rm -f "$TMPBASE/.qsys-to"
+note "driver counters read"
 
 # ---------------------------------------------------------------- private values (never written)
 PE=$(ioreg -r -d1 -c IOPlatformExpertDevice 2>/dev/null)
@@ -258,6 +376,30 @@ KLOG_PID=$!
 ( TO_N=2000; RUN_TO_FIRST=log; run_to $LOGT ulog "$WSINCE" "$WPRED" 500 2000 "$W/logs/windowserver-errors-boot.txt" "$W/logs/windowserver-errors-latest.txt"
   echo $? > "$TMPBASE/.windowserver-errors.rc" ) &
 WLOG_PID=$!
+# ---- frames presented
+# Frames the display took in two seconds (WindowServer redrawing at full rate with nothing moving, as the login window
+# did in 0.1.3, takes GPU time from everything else). While the log queries run, as nothing else here draws. The window
+# the report runs in counts: IntelXe Manager (XE_REPORT_QUIET=1) stops its progress animation when it reads "== quiet"
+# (it reads the output every half second) until "== quiet end"; Terminal stays still because nothing is printed. No
+# counter says which process drew: NMXAccel counts WindowServer's presents only.
+FPS_IDLE=""; FPS_HOW=""; QUIET=0
+if [ "${XE_REPORT_QUIET:-}" = 1 ] && qto 2 sysctl -n debug.nmxaccel_async_frames >/dev/null 2>&1; then
+	QUIET=1
+	echo "== quiet: frame sample"
+	sleep 1
+fi
+f0=$(qto 2 sysctl -n debug.nmxaccel_async_frames 2>/dev/null)
+case "$f0" in ''|*[!0-9]*) ;; *)
+	sleep 2; f1=$(qto 2 sysctl -n debug.nmxaccel_async_frames 2>/dev/null)
+	case "$f1" in ''|*[!0-9]*) ;; *)
+		[ "$f1" -ge "$f0" ] || f1=$f0   # the counter starts again with NMXAccel
+		FPS_IDLE=$(( (f1 - f0) / 2 ))
+		if [ $QUIET = 1 ]; then FPS_HOW="2 s sample, IntelXe Manager held its window still"
+		else FPS_HOW="2 s sample; the window this report runs in counts"; fi ;;
+	esac ;;
+esac
+[ $QUIET = 1 ] && echo "== quiet end"
+note "frames presented: ${FPS_IDLE:-no counter} per second"
 
 cmd "$W/system/pmset.txt" 6 pmset -g
 pmlog() { pmset -g log 2>/dev/null | grep -E '[[:space:]](Sleep|Wake|DarkWake|Failure|Assertions)[[:space:]]' | tail -n 80; }
@@ -399,55 +541,8 @@ run_to 10 kmutil showloaded --list-only > "$TMPBASE/.kexts" 2>/dev/null
 	echo "# graphics kexts"
 	grep -iE 'graphics|framebuffer|accelerat|gpu|iondrv|amdradeon|nvda|geforce|paravirt' "$TMPBASE/.kexts" | grep -viE 'intelxe|nmx'
 } > "$F"
-INTELXE_SYSCTLS="state stats sensors vram surfvram_stats display_irqs step irq video hugepages range_inval unbind_async rc6 gucrc
-fw_hold slpc_min slpc_max slpc_strategy slpc_profile slpc_ignore_eff media_slpc ctx_policies rc_yield job_timeout_ms
-surfvram surfvram_mb freq freq_manual gt_reset dumpexec"
-INTELXEFB_SYSCTLS="intelxefb_dpms intelxefb_hwcursor intelxefb_vbl_precise intelxefb_vrr_lfc intelxefb_vrr_vbl intelxefb_vrr_tick_us
-intelxefb_vrr_floor_hz intelxefb_vrr_pace_lo_pct intelxefb_vrr_pace_hi_pct intelxefb_vrrlog_on"
-NMX_SYSCTLS="nmxaccel_headless nmxaccelfb nmxaccel_iop nmxaccel_async nmxaccel_flip nmxaccel_gamma nmxaccel_gamma_loads
-nmxaccel_gamma_fail nmxaccel_color_unhandled nmxaccel_scanout_copies nmxaccel_copy_forwards nmxaccel_mark_wait_max_us
-nmxaccel_iop_ok nmxaccel_iop_fail nmxaccel_iop_empty nmxaccel_iop_blank nmxaccel_iop_copy_us nmxaccel_flips
-nmxaccel_flip_late nmxaccel_flip_refused nmxaccel_async_frames nmxaccel_async_drop nmxaccel_async_lost
-nmxaccel_marks nmxaccel_mark_waits nmxaccel_mark_timeouts nmxaccel_vrr_tx nmxaccel_vrr_bad"
-# root-only, read side has no effect (never: intelxefb_thumb/crop = screen contents, peek/poke/dpcd, execlog)
-ROOT_SYSCTLS="debug.intelxe.g2h debug.intelxefb_mode debug.intelxefb_vrr debug.intelxefb_irq debug.intelxefb_vrr_modes
-debug.intelxefb_link debug.intelxefb_vrrinfo debug.intelxefb_linklog"
-sysget() { # file prefix names...
-	_f=$1; _pre=$2; shift 2
-	for _n in "$@"; do
-		_v=$(run_to 4 sysctl -n "$_pre$_n" 2>/dev/null) || continue
-		case "$_v" in *'
-'*) printf '== %s\n%s\n\n' "$_pre$_n" "$_v" >> "$_f" ;;
-		*) printf '%s = %s\n' "$_pre$_n" "$_v" >> "$_f" ;;
-		esac
-	done
-}
-INTELXE_PRESENT=0
-sysctl -n debug.intelxe.state >/dev/null 2>&1 && INTELXE_PRESENT=1
-if [ $INTELXE_PRESENT = 1 ]; then
-	# debug.intelxe.dump (newer kernels): every read-only value in one call; otherwise the list above, one by one
-	if run_to 5 sysctl -n debug.intelxe.dump > "$W/driver/intelxe-dump.txt" 2>/dev/null && [ -s "$W/driver/intelxe-dump.txt" ]; then
-		note "debug.intelxe.dump: $(wc -c < "$W/driver/intelxe-dump.txt" | tr -d ' ') bytes"
-	else
-		rm -f "$W/driver/intelxe-dump.txt"
-		sysget "$W/driver/sysctl-intelxe.txt" debug.intelxe. $INTELXE_SYSCTLS
-	fi
-	run_to 4 sysctl -b debug.intelxe.hwconfig > "$W/driver/intelxe-hwconfig.bin" 2>/dev/null || rm -f "$W/driver/intelxe-hwconfig.bin"
-else
-	skip "debug.intelxe.* sysctls: IntelXe.kext is not loaded"
-fi
-sysget "$W/driver/sysctl-intelxefb.txt" debug. $INTELXEFB_SYSCTLS
-sysget "$W/driver/sysctl-nmxaccel.txt" debug. $NMX_SYSCTLS
-if [ $INTELXE_PRESENT = 1 ]; then
-	if [ "$(id -u)" = 0 ]; then SUDO=""; elif sudo -n true >/dev/null 2>&1; then SUDO="sudo -n"; else SUDO=none; fi
-	if [ "$SUDO" = none ]; then
-		skip "root-only driver state (debug.intelxe.g2h, debug.intelxefb_mode/vrr/irq/link/vrrinfo/linklog): sudo needs a password"
-	else
-		for n in $ROOT_SYSCTLS; do
-			v=$(run_to 4 $SUDO sysctl -n "$n" 2>/dev/null) && printf '== %s\n%s\n\n' "$n" "$v" >> "$W/driver/sysctl-root.txt"
-		done
-	fi
-fi
+# the driver's own counters (debug.intelxe.*, debug.intelxefb_*, debug.nmxaccel*) were read first, before the slow parts:
+# see "driver counters" at the top
 
 # installed components: version + sha256
 F="$W/driver/installed.txt"
@@ -539,7 +634,7 @@ nvk() { if _v=$(nvram "$1" 2>/dev/null); then printf '%s = %s\n' "$1" "$(printf 
 		intelxefb-hidpi intelxefb-vrr-modes intelxe-rename; do nvk "$k"; done
 	grep -E '"IntelXeFBGuard(Prev)?" =' "$IOREGL" | sed 's/^[ |+-]*//'
 	echo "IntelXe.kext's reading of this boot (debug.intelxe.bootguard, 0.1.5 and later):"
-	sysctl -n debug.intelxe.bootguard 2>/dev/null | sed 's/^/  /' || echo "  (not reported: IntelXe.kext older than 0.1.5 or not loaded)"
+	if [ -s "$TMPBASE/.bootguard" ]; then sed 's/^/  /' "$TMPBASE/.bootguard"; else echo "  (not reported: IntelXe.kext older than 0.1.5 or not loaded)"; fi
 	printf 'intelxe-held-display: %s\n' "$(nvram intelxe-held-display 2>/dev/null | cut -f2- || true)"
 	echo
 	echo "== HiDPI switch"
@@ -574,14 +669,8 @@ if [ "$(id -u)" = 0 ] || sudo -n true >/dev/null 2>&1; then
 else
 	skip "the CPU clock (powermetrics): sudo needs a password"
 fi
-# Frames the display took in two seconds while this report ran (WindowServer redrawing at full rate with nothing
-# moving, as the login window did in 0.1.3, takes GPU time from everything else).
-f0=$(sysctl -n debug.nmxaccel_async_frames 2>/dev/null)
-if [ -n "$f0" ]; then
-	sleep 2; f1=$(sysctl -n debug.nmxaccel_async_frames 2>/dev/null)
-	FPS_IDLE=$(( (f1 - f0) / 2 ))
-	echo "frames presented per second during the report: $FPS_IDLE (the report's own Terminal output counts)" >> "$F"
-fi
+# the frame sample taken at the start (see "frames presented")
+[ -n "$FPS_IDLE" ] && echo "frames presented per second during the report: $FPS_IDLE ($FPS_HOW)" >> "$F"
 # The Metal plugin's own log (non-release builds write one; release builds write failures to the system log, which
 # the WindowServer query above takes). WindowServer's is /tmp/nvmtl.log, an application's is in its TMPDIR.
 mkdir -p "$W/logs/plugin"
@@ -1004,7 +1093,7 @@ _aoff=$(nvram intelxe-accel-off 2>/dev/null | cut -f2-)
 [ -n "$_aoff" ] && [ "$_aoff" != ok ] &&
 	warn accel-off "Acceleration is held off by the boot guard (NVRAM intelxe-accel-off = $_aoff): earlier boots did not reach a healthy accelerated desktop. Once the cause is fixed: sudo nvram intelxe-accel-off=ok intelxe-guard=ok, then restart."
 _guard=$(nvram intelxe-guard 2>/dev/null | cut -f2-)
-sysctl -n debug.intelxe.bootguard 2>/dev/null | grep -qx 'display=firmware' &&
+grep -qx 'display=firmware' "$TMPBASE/.bootguard" 2>/dev/null &&
 	warn held-firmware "This boot is held by the boot guard and shows the desktop on the firmware framebuffer (Apple's IONDRVFramebuffer): no acceleration, no Metal, one resolution; avoid sleep. Clear it from IntelXe Manager or with: sudo nvram intelxe-accel-off=ok intelxe-guard=ok, then restart."
 case "$_guard" in ''|ok) ;; *) warn guard-armed "The boot guard is armed (intelxe-guard = $_guard): this boot has not yet run its desktop for a minute, or an earlier boot ended early. Normal right after login; after several minutes it means the desktop did not come up healthy." ;; esac
 if grep -qi nmxaccel "$TMPBASE/.kexts" 2>/dev/null && ! grep -q '"MetalPluginName" =' "$IOREGL" 2>/dev/null; then
@@ -1048,8 +1137,13 @@ case "$(sysctl -n machdep.cpu.brand_string 2>/dev/null)" in
 	grep -qi hybridpm "$TMPBASE/.kexts" 2>/dev/null ||
 		warn cpu-hybridpm "This Intel CPU has performance and efficiency cores, and HybridPM.kext is not loaded: XCPM can hold every core at a low clock, which shows as a slow GPU (Geekbench GPU scores about a third lower on the test machine). See \"Hybrid Intel CPUs\" in the install guide." ;;
 esac
-[ -n "$FPS_IDLE" ] && [ "$FPS_IDLE" -gt 100 ] &&
-	warn redraw "The display presented $FPS_IDLE frames a second while this report ran. If nothing on screen was moving, something redraws at full rate and takes GPU time from applications."
+if [ -n "$FPS_IDLE" ] && [ "$FPS_IDLE" -gt 100 ]; then
+	if [ $QUIET = 1 ]; then
+		warn redraw "The display presented $FPS_IDLE frames a second in a 2-second sample while IntelXe Manager held its own window still. If nothing else on screen was moving, something redraws at full rate and takes GPU time from applications: an animation or video in another window, or WindowServer itself. To check with every other window closed: run sysctl debug.nmxaccel_async_frames in Terminal twice, 10 seconds apart; the difference divided by 10 is the rate (a still desktop presents only a few)."
+	else
+		warn redraw "The display presented $FPS_IDLE frames a second in a 2-second sample while this report ran. The report's own window can be that redraw (IntelXe Manager's progress animation, Terminal scrolling). If nothing on screen was moving, something redraws at full rate and takes GPU time from applications. To check with every other window closed: run sysctl debug.nmxaccel_async_frames in Terminal twice, 10 seconds apart; the difference divided by 10 is the rate (a still desktop presents only a few)."
+	fi
+fi
 [ "$NPANIC" -gt 0 ] && warn panics "$NPANIC kernel panic(s) in the last $DAYS days: their text is in logs/panics/."
 
 # ---------------------------------------------------------------- summary
@@ -1123,7 +1217,7 @@ inst() { grep -A2 "^$1\$" "$W/driver/installed.txt" 2>/dev/null | grep -E '^  [0
 	if [ $INTELXE_PRESENT = 1 ]; then
 		echo
 		echo "IntelXe state (debug.intelxe.state)"
-		sysctl -n debug.intelxe.state 2>/dev/null | head -n 8 | sed 's/^/  /'
+		head -n 8 "$TMPBASE/.xestate" 2>/dev/null | sed 's/^/  /'
 	fi
 	if [ "$PROBE" = 1 ]; then
 		echo

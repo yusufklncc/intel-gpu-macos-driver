@@ -10,6 +10,7 @@
 #include <sys/time.h>
 #include <dirent.h>
 #import "NVMTLObjects.h"
+#include "nvmtl_fspath.h"
 #include "nvmtl_spec_fc.h"
 #include <dlfcn.h>
 #include <stdatomic.h>
@@ -33,7 +34,8 @@ static const char *nvmtl_air_dis_path(void) {
         Dl_info info;
         if (dladdr((const void *)&nvmtl_air_dis_path, &info) && info.dli_fname) {
             NSString *p = [[@(info.dli_fname) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"nvmtl-air-dis"];
-            strlcpy(path, p.fileSystemRepresentation, sizeof path);
+            nvmtl_fspath_buf pb; const char *pc = nvmtl_fspath(p, &pb);
+            if (pc) strlcpy(path, pc, sizeof path);
         }
     });
     return path[0] ? path : NULL;
@@ -180,7 +182,8 @@ static int nvmtl_xlate_ready(void) {
         Dl_info info; NSString *bundled = nil;
         if (dladdr((const void *)&nvmtl_xlate_ready, &info) && info.dli_fname)
             bundled = [[@(info.dli_fname) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"libnvmtl_translate.dylib"];
-        const char *xpath = bundled && access(bundled.fileSystemRepresentation,R_OK)==0 ? bundled.fileSystemRepresentation : NVMTL_XLATE_LIB;
+        nvmtl_fspath_buf bb; const char *bc = nvmtl_fspath(bundled, &bb);
+        const char *xpath = bc && access(bc, R_OK) == 0 ? bc : NVMTL_XLATE_LIB;
         void *h = dlopen(xpath, RTLD_NOW | RTLD_LOCAL);
         if (h) nvmtl_translator_cache_tag(xpath, gXlateTag, sizeof gXlateTag);
         strlcpy(gXlateBuildTag, gXlateTag, sizeof gXlateBuildTag);
@@ -290,7 +293,11 @@ static BOOL nvmtl_store_file(NSString *path, NSData *data) {
     if (!path.length || !data) return NO;
     static _Atomic unsigned seq;
     NSString *tmp = [path stringByAppendingFormat:@".%d.%u.tmp", getpid(), atomic_fetch_add(&seq, 1)];
-    const int fd = open(tmp.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    // no file-system form (XR-164F1A39: Spotlight on 0.1.7 raised here, inside C frames that cannot unwind): the store is
+    // refused like any other, and the caller counts it and chooses its folder again
+    nvmtl_fspath_buf tb, pb; const char *tc = nvmtl_fspath(tmp, &tb), *pc = nvmtl_fspath(path, &pb);
+    if (!tc || !pc) return NO;
+    const int fd = open(tc, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
     if (fd < 0) return NO;
     const uint8_t *b = data.bytes; size_t left = data.length; BOOL ok = YES;
     while (left && ok) {
@@ -298,8 +305,8 @@ static BOOL nvmtl_store_file(NSString *path, NSData *data) {
         if (n > 0) { b += n; left -= (size_t)n; } else if (n < 0 && errno == EINTR) continue; else ok = NO;
     }
     if (close(fd) != 0) ok = NO;
-    if (ok && rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation) != 0) ok = NO;
-    if (!ok) unlink(tmp.fileSystemRepresentation);
+    if (ok && rename(tc, pc) != 0) ok = NO;
+    if (!ok) unlink(tc);
     return ok;
 }
 static BOOL nvmtl_store_text(NSString *path, NSString *text) { return nvmtl_store_file(path, [text dataUsingEncoding:NSUTF8StringEncoding]); }
@@ -312,9 +319,10 @@ static BOOL nvmtl_store_text(NSString *path, NSString *text) { return nvmtl_stor
 int nvmtl_vk_backend_lost(void);
 static _Atomic unsigned long gCacheRefused, gCacheSkippedLost;
 static NSData *nvmtl_cache_read(NSString *path) {
-    if (!path.length) return nil;
+    nvmtl_fspath_buf pb; const char *pc = nvmtl_fspath(path, &pb);
+    if (!pc) return nil;   // no path, or none the file system can take: a miss
     size_t n = 0; nvmtl_cf_status st = NVMTL_CF_MISSING;
-    uint8_t *b = nvmtl_cf_read(path.fileSystemRepresentation, &n, &st);
+    uint8_t *b = nvmtl_cf_read(pc, &n, &st);
     if (!b) {
         if (st != NVMTL_CF_MISSING) {
             const unsigned long k = atomic_fetch_add(&gCacheRefused, 1) + 1;
@@ -331,7 +339,8 @@ static BOOL nvmtl_cache_store(NSString *path, NSData *d) {
         if (!(k & (k - 1))) nvlog("shader cache: not writing %s - the device is lost in this process [%lu skipped]", path.lastPathComponent.UTF8String, k);
         return NO;
     }
-    return nvmtl_cf_write(path.fileSystemRepresentation, d.bytes, d.length) == 0;
+    nvmtl_fspath_buf pb; const char *pc = nvmtl_fspath(path, &pb);
+    return pc && nvmtl_cf_write(pc, d.bytes, d.length) == 0;
 }
 static os_unfair_lock gCacheDirLock = OS_UNFAIR_LOCK_INIT;
 static _Atomic int gCacheGen;
@@ -398,6 +407,10 @@ static NSString *nvmtl_aircache_dir(void) {
             dir = off ? (prev ?: cand.lastObject) : cand.lastObject;
         }
     }
+    // XR-164F1A39: the folders that skipped the write probe (NVMTL_AIRCACHE, the unprobed fallback, the previous folder)
+    // are not stored in when the file calls cannot name them; reads of them miss
+    nvmtl_fspath_buf db;
+    if (dir && !nvmtl_fspath(dir, &db)) off = YES;
     gAirDir = dir; gAirGen = gen;
     const BOOL wasOff = atomic_exchange(&gAirStoresOff, off);
     os_unfair_lock_unlock(&gCacheDirLock);
@@ -526,7 +539,9 @@ static void nvmtl_spvcache_trim_async(NSString *dir) {
 // not create the folder beside their AIR cache; every store failed with "folder doesn't exist" and every launch
 // translated its shaders again. The process's own temporary folder is always writable inside its sandbox.
 static BOOL nvmtl_dir_writable(NSString *d) {
-    if (!d || ![[NSFileManager defaultManager] createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
+    nvmtl_fspath_buf db;
+    if (!nvmtl_fspath(d, &db)) return NO;   // a folder the file calls cannot name is never chosen
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
     // prod9e: the probe is written as the stores are (data, atomically): an empty file needs only file-write-create,
     // and Safari's GPU process sandbox (macOS 26) let that through where every real store was refused
     // prod9f: and as the record stores are (a uniquely named temporary file, written, then renamed beside it): the
@@ -538,7 +553,8 @@ static BOOL nvmtl_dir_writable(NSString *d) {
     NSData *bytes = [NSData dataWithBytes:kProbe length:sizeof kProbe];
     // written twice, as a new entry and as a replacement, the way the stores write (nvmtl_store_file)
     BOOL ok = nvmtl_store_file(probe, bytes) && nvmtl_store_file(probe, bytes);
-    unlink(probe.fileSystemRepresentation);
+    nvmtl_fspath_buf pb; const char *pc = nvmtl_fspath(probe, &pb);
+    if (pc) unlink(pc);
     return ok;
 }
 // A cache entry's name carries the build of the translator that made it, so after a driver update none of the older
@@ -832,7 +848,8 @@ static BOOL nvmtl_bitcode_reader_ready(void) {
         if (!dladdr((const void *)&nvmtl_bitcode_reader_ready, &info) || !info.dli_fname) return;
         NSString *path = [[@(info.dli_fname) stringByDeletingLastPathComponent]
                          stringByAppendingPathComponent:@"air-runtime/libLLVM.dylib"];
-        void *library = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+        nvmtl_fspath_buf pb; const char *pc = nvmtl_fspath(path, &pb);
+        void *library = pc ? dlopen(pc, RTLD_NOW | RTLD_LOCAL) : NULL;
         if (!library) { nvlog("library: in-memory bitcode reader unavailable: %s", dlerror()); return; }
 #define NV_LLVM_LOAD(name) do { nv##name = (void *)dlsym(library, #name); if (!nv##name) { nvlog("library: bitcode reader missing " #name); return; } } while (0)
         NV_LLVM_LOAD(LLVMContextCreate);
@@ -920,8 +937,11 @@ static NSString *nvmtl_air_to_text(NSData *air) {
     NSString *inp = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"nvmtl-%d-%p.air", getpid(), air]];
     NSString *outp = [inp stringByAppendingPathExtension:@"ll"];
     if (![air writeToFile:inp atomically:NO]) { nvlog("library: cannot write %s", inp.UTF8String); return nil; }
-    if (!nvmtl_run_air_opt(inp.fileSystemRepresentation, outp.fileSystemRepresentation)) {
-        unlink(inp.fileSystemRepresentation); unlink(outp.fileSystemRepresentation); return nil;
+    nvmtl_fspath_buf ib, ob; const char *ic = nvmtl_fspath(inp, &ib), *oc = nvmtl_fspath(outp, &ob);
+    if (!ic || !oc || !nvmtl_run_air_opt(ic, oc)) {
+        if (ic) { unlink(ic); }
+        if (oc) { unlink(oc); }
+        return nil;
     }
     NSString *ll = [NSString stringWithContentsOfFile:outp encoding:NSUTF8StringEncoding error:nil];
     unlink(inp.UTF8String); unlink(outp.UTF8String);
@@ -1175,7 +1195,7 @@ NSData *nvmtl_compile_library_entry(NSData *air, NSString *ll, NSString *stage, 
                 }
             }
         }
-        if (hit) { gSpvHit++; utimes(spvp.fileSystemRepresentation, NULL); }
+        if (hit) { gSpvHit++; nvmtl_fspath_touch(spvp); }
         else {
             gSpvMiss++;
             if (nvmtl_hitch_ms()) nvmtl_hitch_add_ns(NVH_SPVMISS, 0);
@@ -1407,10 +1427,11 @@ NSData *nvmtl_libkey_for_file(NSString *path, NSData *lib, const struct stat *be
     if (!path.length || !lib.length || getenv("NVMTL_NO_LIBMEMO")) return nil;
     const int weak = getenv("NVMTL_LIBMEMO_WEAK_TEST") != NULL, noct = weak || getenv("NVMTL_LIBMEMO_NOCTIME_TEST") != NULL;
     struct stat now;
-    if (stat(path.fileSystemRepresentation, &now) != 0 || !nvmtl_stat_same(before, &now) || (uint64_t)now.st_size != lib.length) {
+    nvmtl_fspath_buf ppb; const char *pp = nvmtl_fspath(path, &ppb);
+    if (!pp || stat(pp, &now) != 0 || !nvmtl_stat_same(before, &now) || (uint64_t)now.st_size != lib.length) {
         nvlog("library key memo: %s changed while it was read (or cannot be stat'ed) - hashing the bytes, storing nothing", path.UTF8String);
         return nil; }
-    uint8_t ph[CC_SHA256_DIGEST_LENGTH]; const char *pp = path.fileSystemRepresentation; CC_SHA256(pp, (CC_LONG)strlen(pp), ph);
+    uint8_t ph[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(pp, (CC_LONG)strlen(pp), ph);
     char name[48]; snprintf(name, sizeof name, "lk1-%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x.bin",
                             ph[0], ph[1], ph[2], ph[3], ph[4], ph[5], ph[6], ph[7], ph[8], ph[9], ph[10], ph[11]);
     NSString *rp = [nvmtl_aircache_dir() stringByAppendingPathComponent:@(name)];
@@ -1499,7 +1520,7 @@ static void nvmtl_bg_translate_library(NSDictionary<NSString *, NSData *> *fns, 
         NSData *air = fns[name];
         if (air.length >= 20 && *(const uint32_t *)air.bytes == 0x07230203u) continue;
         NSString *spvp = nvmtl_spvcache_path(air, stage);
-        if (!spvp || access(spvp.fileSystemRepresentation, F_OK) == 0) continue;
+        if (!spvp || nvmtl_fspath_exists(spvp)) continue;
         NVMTLXlateJob *job = [NVMTLXlateJob new];
         BOOL spawn = NO;
         [gXlateCond lock];
@@ -1671,13 +1692,13 @@ NSData *nvmtl_translate_with_fc_cached(NSString *ll, NSString *stage, NSString *
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     const BOOL fcCacheOn = path && !getenv("NVMTL_FCCACHE_OFF");   // no folder, no key: NSCache throws on a nil key
     NSData *hit = fcCacheOn ? [nvmtl_memo() objectForKey:path] : nil;
-    if (hit) { gFcHit++; utimes(path.fileSystemRepresentation, NULL); return hit; }   // keep the trimmer's age order
+    if (hit) { gFcHit++; nvmtl_fspath_touch(path); return hit; }   // keep the trimmer's age order
     if (fcCacheOn) hit = nvmtl_cache_read(path);
     uint32_t magic = 0;
     if (hit.length >= 20 && hit.length % 4 == 0) {
         memcpy(&magic, hit.bytes, 4);
         if (magic == 0x07230203) {
-            gFcHit++; utimes(path.fileSystemRepresentation, NULL);
+            gFcHit++; nvmtl_fspath_touch(path);
             [nvmtl_memo() setObject:hit forKey:path cost:hit.length];
             nvlog("fc cache: HIT %s %lu B %.1f ms [%lu hit, %lu miss, %lu stored]", name.UTF8String,
                   (unsigned long)hit.length, (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6,
@@ -1790,13 +1811,13 @@ NSData *nvmtl_translate_fc_spec_cached(NSString *ll, NSString *stage, NSString *
         if (hit) { gSpecHit++; return hit; }
         uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
         NSString *refusedPath = [path stringByAppendingString:@".refused"];
-        if (cacheOn && access(refusedPath.fileSystemRepresentation, F_OK) == 0) {
+        if (cacheOn && nvmtl_fspath_exists(refusedPath)) {
             @synchronized (locks) { [refused addObject:key]; }
             if (err) *err = @"refused (on disk)"; return nil;
         }
         if (cacheOn) hit = nvmtl_cache_read(path);
         if (nvmtl_is_spirv(hit)) {
-            gSpecHit++; utimes(path.fileSystemRepresentation, NULL);
+            gSpecHit++; nvmtl_fspath_touch(path);
             [nvmtl_memo() setObject:hit forKey:key cost:hit.length];
             nvlog("fc spec: HIT %s %lu B %.1f ms [%lu hit, %lu miss, %lu refused]", name.UTF8String, (unsigned long)hit.length,
                   (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6, gSpecHit, gSpecMiss, gSpecRefused);
@@ -1889,11 +1910,11 @@ static NSData *nvmtl_reflect_air_cached(NVMTLFunction *function, NSString *ll, N
     const BOOL useCache = path && !getenv("NVMTL_REFLCACHE_OFF") && !getenv("NVMTL_SPVCACHE_OFF");
     if (useCache) {
         NSData *mem = [nvmtl_memo() objectForKey:path];
-        if (mem) { ++gRfHit; utimes(path.fileSystemRepresentation, NULL); return mem; }
+        if (mem) { ++gRfHit; nvmtl_fspath_touch(path); return mem; }
         NSData *hit = nvmtl_cache_read(path);
         id obj = hit.length ? [NSJSONSerialization JSONObjectWithData:hit options:0 error:NULL] : nil;
         if ([obj isKindOfClass:[NSDictionary class]] && [(NSDictionary *)obj count]) {
-            unsigned long hn = ++gRfHit; utimes(path.fileSystemRepresentation, NULL);
+            unsigned long hn = ++gRfHit; nvmtl_fspath_touch(path);
             [nvmtl_memo() setObject:hit forKey:path cost:hit.length];
             if (!(hn & (hn - 1))) nvlog("refl cache: HIT %s %lu B %.2f ms [%lu hit, %lu miss, %lu stored]", function ? function->_fname.UTF8String : "?",
                                         (unsigned long)hit.length, (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6, hn, (unsigned long)gRfMiss, (unsigned long)gRfStored);
@@ -1937,7 +1958,7 @@ static NSData *nvmtl_translate_link_cached(NSString *ll, NSString *stage, const 
     if (hit.length >= 20 && hit.length % 4 == 0) {
         memcpy(&magic, hit.bytes, 4);
         if (magic == 0x07230203) {
-            unsigned long hn = ++gLkHit; utimes(path.fileSystemRepresentation, NULL);
+            unsigned long hn = ++gLkHit; nvmtl_fspath_touch(path);
             if (!(hn & (hn - 1))) nvlog("link cache: HIT %lu B %.2f ms [%lu hit, %lu miss, %lu stored]", (unsigned long)hit.length,
                                         (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6, hn, (unsigned long)gLkMiss, (unsigned long)gLkStored);
             return hit;
@@ -2540,7 +2561,7 @@ NSData *nvmtl_translate_variant(NVMTLFunction *fn, NSDictionary *states, NSDicti
     NSString *path=nvmtl_spvcache_path_air(airDigest,json,@"variant1");
     if(!path)return nvmtl_translate_variant_uncached(fn,states,tgLen,err);   // no writable cache folder in this process
     NSData *mem=[nvmtl_memo() objectForKey:path];
-    if(mem){utimes(path.fileSystemRepresentation,NULL);return mem;}
+    if(mem){nvmtl_fspath_touch(path);return mem;}
     NSData *hit=nvmtl_cache_read(path);uint32_t magic=0;
     if(hit.length>=20 && hit.length%4==0){memcpy(&magic,hit.bytes,4);if(magic==0x07230203){[nvmtl_memo() setObject:hit forKey:path cost:hit.length];nvlog("variant cache: hit %s",fn->_fname.UTF8String);return hit;}}
     NSData *result=nvmtl_translate_variant_uncached(fn,states,tgLen,err);
@@ -2567,9 +2588,9 @@ NSData *nvmtl_translate_samplers(NVMTLFunction *fn, NSDictionary *states, uint32
     }
     if (path) {
         NSData *mem = [nvmtl_memo() objectForKey:path];
-        if (mem) { gSampHit++; utimes(path.fileSystemRepresentation, NULL); return mem; }
+        if (mem) { gSampHit++; nvmtl_fspath_touch(path); return mem; }
         NSData *hit = nvmtl_cache_read(path);
-        if (nvmtl_is_spirv(hit)) { gSampHit++; utimes(path.fileSystemRepresentation, NULL); [nvmtl_memo() setObject:hit forKey:path cost:hit.length]; return hit; }
+        if (nvmtl_is_spirv(hit)) { gSampHit++; nvmtl_fspath_touch(path); [nvmtl_memo() setObject:hit forKey:path cost:hit.length]; return hit; }
     }
     if (nvmtl_hitch_ms()) nvmtl_hitch_add_ns(NVH_SPVMISS, 0);
     NSString *s=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];

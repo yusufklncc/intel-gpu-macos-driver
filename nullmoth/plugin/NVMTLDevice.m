@@ -26,6 +26,7 @@
 #include "nvmtl_env_knobs.h"
 #include "nvmtl_os_major.h"
 #include "nvmtl_claims.h"
+#include "nvmtl_fspath.h"
 #include <sys/sysctl.h>
 #ifndef NVMTL_RELEASE
 #define NVMTL_RELEASE 0
@@ -1655,14 +1656,15 @@ NSError *nvmtl_unsupported_err(NSString *what)
     if (file.count == 2 && libKey && [file[1] length] == sizeof(struct stat)) {
         NSString *fp = file[0]; NSData *then = file[1]; struct stat now; char rp[PATH_MAX];
         Class ub = class_getSuperclass(object_getClass(self));
-        NSString *byPath = [@"p:" stringByAppendingString:realpath(fp.fileSystemRepresentation, rp) ? @(rp) : fp];
+        nvmtl_fspath_buf fpb; const char *fpc = nvmtl_fspath(fp, &fpb);
+        NSString *byPath = [@"p:" stringByAppendingString:(fpc && realpath(fpc, rp) ? @(rp) : nil) ?: fp];
         NSString *byIno = [NSString stringWithFormat:@"i:%llu:%llu", (unsigned long long)((const struct stat *)then.bytes)->st_dev,
                            (unsigned long long)((const struct stat *)then.bytes)->st_ino];
         id live = nil; NSData *liveKey = nil;
         if (!getenv("NVMTL_TWINURL_NOGUARD_TEST")) @synchronized (twinByKey) {
             for (NSString *k in @[byPath, byIno]) { id t = [twinByFile objectForKey:k]; NSData *tk = t ? objc_getAssociatedObject(t, &gNVMTLLibKeyAssoc) : nil;
                 if (t && ![tk isEqual:libKey]) { live = t; liveKey = tk; break; } } }
-        if (stat(fp.fileSystemRepresentation, &now) != 0 || !nvmtl_stat_same(then.bytes, &now))
+        if (!fpc || stat(fpc, &now) != 0 || !nvmtl_stat_same(then.bytes, &now))
             nvlog("apple twin: %s changed since it was indexed - building from the bytes instead", fp.UTF8String);
         else if (live)
             nvlog("apple twin: a live Apple library of %s holds other content (Apple's file cache would serve it) - building from the bytes instead", fp.UTF8String);
@@ -1944,10 +1946,11 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
 }
 - (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)err {
     if (err) *err = nil;
-    NSString *fp = url.isFileURL ? url.absoluteURL.path : nil; struct stat s0; int st0 = fp ? stat(fp.fileSystemRepresentation, &s0) : -1;
+    NSString *fp = url.isFileURL ? url.absoluteURL.path : nil; struct stat s0; nvmtl_fspath_buf fpb;
+    const char *fpc = nvmtl_fspath(fp, &fpb); int st0 = fpc ? stat(fpc, &s0) : -1;
     NSData *d = [NSData dataWithContentsOfURL:url];
     if (!d && url.path.length) {
-        fp = url.path; st0 = stat(fp.fileSystemRepresentation, &s0);
+        fp = url.path; fpc = nvmtl_fspath(fp, &fpb); st0 = fpc ? stat(fpc, &s0) : -1;
         d = [NSData dataWithContentsOfFile:url.path];
         if (d) nvlog("newLibraryWithURL: %s has no scheme - read %lu bytes by path instead",
                      url.path.UTF8String, (unsigned long)d.length);
@@ -1966,7 +1969,8 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
 - (id<MTLLibrary>)nvmtlLibraryFromPath:(NSString *)path error:(NSError **)err {
     if (err) *err = nil;
     if (!path) return nvmtl_fail(err, @"newLibraryWithFile: nil path");
-    struct stat s0; const int st0 = stat(path.fileSystemRepresentation, &s0);
+    nvmtl_fspath_buf pb; const char *pc = nvmtl_fspath(path, &pb);
+    struct stat s0; const int st0 = pc ? stat(pc, &s0) : -1;
     NSData *d = [NSData dataWithContentsOfFile:path];
     if (!d) return nvmtl_fail(err, [NSString stringWithFormat:@"newLibraryWithFile: cannot read %@", path]);
     NSDictionary *stages = nil, *airs = nil;

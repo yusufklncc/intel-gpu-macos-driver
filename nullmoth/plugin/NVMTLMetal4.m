@@ -134,6 +134,138 @@ static void nvmtl_m4_unresolved(const char *what, uint64_t addr)
     if (atomic_fetch_add(&said, 1) < 24)
         nvlog("Metal 4: %s: GPU address 0x%llx belongs to no buffer this app asked gpuAddress of - binding left empty", what, (unsigned long long)addr);
 }
+// YES the first time it is asked for `k` (0..7) in this process: one log line per kind of event.
+static BOOL nvmtl_m4_said_once(int k) { static _Atomic int said[8]; return atomic_exchange(&said[k & 7], 1) == 0; }
+
+// ---- acceleration structure descriptors ---------------------------------------------------------------------------------
+// The MTL4 acceleration structure descriptors name their buffers by GPU address range (MTL4BufferRange); the Metal 3 ones,
+// which the driver builds from (NVMTLObjects.m nvmtl_geoms_from_descriptor), by buffer and offset. Each range is resolved
+// to its buffer; an unset one (address 0) stays nil, an address no noted buffer holds refuses the conversion. Motion
+// geometry is refused, as the Metal 3 path refuses it (supportsPrimitiveMotionBlur NO). A Metal 4 instance descriptor has no
+// instancedAccelerationStructures list: its instances name their structures by resource ID (instance descriptor types
+// Indirect / IndirectMotion), which the Metal 3 path reads the same way.
+API_AVAILABLE(macos(26.0))
+static BOOL nvmtl_m4_as_range(MTL4BufferRange r, id<MTLBuffer> *b, NSUInteger *off, const char *what, const char **why)
+{
+    *b = nil; *off = 0;
+    if (!r.bufferAddress) return YES;
+    if (nvmtl_m4_resolve(r.bufferAddress, b, off)) return YES;
+    nvmtl_m4_unresolved(what, r.bufferAddress);
+    *why = "a buffer range's GPU address belongs to no buffer this app asked gpuAddress of";
+    return NO;
+}
+API_AVAILABLE(macos(26.0))
+static MTLAccelerationStructureGeometryDescriptor *nvmtl_m4_as_geometry(MTL4AccelerationStructureGeometryDescriptor *g, const char **why)
+{
+    MTLAccelerationStructureGeometryDescriptor *o = nil;
+    id<MTLBuffer> b; NSUInteger off;
+    if ([g isKindOfClass:[MTL4AccelerationStructureTriangleGeometryDescriptor class]]) {
+        MTL4AccelerationStructureTriangleGeometryDescriptor *s = (MTL4AccelerationStructureTriangleGeometryDescriptor *)g;
+        MTLAccelerationStructureTriangleGeometryDescriptor *d = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
+        if (!nvmtl_m4_as_range(s.vertexBuffer, &b, &off, "triangle geometry vertexBuffer", why)) return nil;
+        d.vertexBuffer = b; d.vertexBufferOffset = off; d.vertexFormat = s.vertexFormat; d.vertexStride = s.vertexStride;
+        if (!nvmtl_m4_as_range(s.indexBuffer, &b, &off, "triangle geometry indexBuffer", why)) return nil;
+        d.indexBuffer = b; d.indexBufferOffset = off; d.indexType = s.indexType; d.triangleCount = s.triangleCount;
+        if (!nvmtl_m4_as_range(s.transformationMatrixBuffer, &b, &off, "triangle geometry transformationMatrixBuffer", why)) return nil;
+        d.transformationMatrixBuffer = b; d.transformationMatrixBufferOffset = off; d.transformationMatrixLayout = s.transformationMatrixLayout;
+        o = d;
+    } else if ([g isKindOfClass:[MTL4AccelerationStructureBoundingBoxGeometryDescriptor class]]) {
+        MTL4AccelerationStructureBoundingBoxGeometryDescriptor *s = (MTL4AccelerationStructureBoundingBoxGeometryDescriptor *)g;
+        MTLAccelerationStructureBoundingBoxGeometryDescriptor *d = [MTLAccelerationStructureBoundingBoxGeometryDescriptor descriptor];
+        if (!nvmtl_m4_as_range(s.boundingBoxBuffer, &b, &off, "bounding box geometry boundingBoxBuffer", why)) return nil;
+        d.boundingBoxBuffer = b; d.boundingBoxBufferOffset = off; d.boundingBoxStride = s.boundingBoxStride; d.boundingBoxCount = s.boundingBoxCount;
+        o = d;
+    } else if ([g isKindOfClass:[MTL4AccelerationStructureCurveGeometryDescriptor class]]) {
+        MTL4AccelerationStructureCurveGeometryDescriptor *s = (MTL4AccelerationStructureCurveGeometryDescriptor *)g;
+        MTLAccelerationStructureCurveGeometryDescriptor *d = [MTLAccelerationStructureCurveGeometryDescriptor descriptor];
+        if (!nvmtl_m4_as_range(s.controlPointBuffer, &b, &off, "curve geometry controlPointBuffer", why)) return nil;
+        d.controlPointBuffer = b; d.controlPointBufferOffset = off;
+        d.controlPointCount = s.controlPointCount; d.controlPointStride = s.controlPointStride; d.controlPointFormat = s.controlPointFormat;
+        if (!nvmtl_m4_as_range(s.radiusBuffer, &b, &off, "curve geometry radiusBuffer", why)) return nil;
+        d.radiusBuffer = b; d.radiusBufferOffset = off; d.radiusFormat = s.radiusFormat; d.radiusStride = s.radiusStride;
+        if (!nvmtl_m4_as_range(s.indexBuffer, &b, &off, "curve geometry indexBuffer", why)) return nil;
+        d.indexBuffer = b; d.indexBufferOffset = off; d.indexType = s.indexType;
+        d.segmentCount = s.segmentCount; d.segmentControlPointCount = s.segmentControlPointCount;
+        d.curveType = s.curveType; d.curveBasis = s.curveBasis; d.curveEndCaps = s.curveEndCaps;
+        o = d;
+    } else {
+        const BOOL motion = [g isKindOfClass:[MTL4AccelerationStructureMotionTriangleGeometryDescriptor class]] ||
+                            [g isKindOfClass:[MTL4AccelerationStructureMotionBoundingBoxGeometryDescriptor class]] ||
+                            [g isKindOfClass:[MTL4AccelerationStructureMotionCurveGeometryDescriptor class]];
+        *why = motion ? "Acceleration descriptor is using primitive motion blur which is not supported by the device"
+                      : "acceleration structure geometry class not carried";
+        return nil;
+    }
+    o.intersectionFunctionTableOffset = g.intersectionFunctionTableOffset; o.opaque = g.opaque;
+    o.allowDuplicateIntersectionFunctionInvocation = g.allowDuplicateIntersectionFunctionInvocation;
+    if (g.label) o.label = g.label;
+    if (!nvmtl_m4_as_range(g.primitiveDataBuffer, &b, &off, "geometry primitiveDataBuffer", why)) return nil;
+    o.primitiveDataBuffer = b; o.primitiveDataBufferOffset = off; o.primitiveDataStride = g.primitiveDataStride; o.primitiveDataElementSize = g.primitiveDataElementSize;
+    return o;
+}
+// The Metal 3 descriptor for `d`: `d` itself when it is not a Metal 4 one, nil with *why set when it does not convert.
+API_AVAILABLE(macos(26.0))
+static MTLAccelerationStructureDescriptor *nvmtl_m4_as_descriptor(MTLAccelerationStructureDescriptor *d, const char **why)
+{
+    const char *dummy = NULL; if (!why) why = &dummy; *why = NULL;
+    if (!d) { *why = "nil descriptor"; return nil; }
+    if (![d isKindOfClass:[MTL4AccelerationStructureDescriptor class]]) return d;
+    id<MTLBuffer> b; NSUInteger off;
+    if ([d isKindOfClass:[MTL4PrimitiveAccelerationStructureDescriptor class]]) {
+        MTL4PrimitiveAccelerationStructureDescriptor *s = (MTL4PrimitiveAccelerationStructureDescriptor *)d;
+        MTLPrimitiveAccelerationStructureDescriptor *o = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
+        NSMutableArray *gs = [NSMutableArray arrayWithCapacity:s.geometryDescriptors.count];
+        for (MTL4AccelerationStructureGeometryDescriptor *g in s.geometryDescriptors) {
+            MTLAccelerationStructureGeometryDescriptor *x = nvmtl_m4_as_geometry(g, why);
+            if (!x) return nil;
+            [gs addObject:x];
+        }
+        o.geometryDescriptors = gs;
+        o.motionStartBorderMode = s.motionStartBorderMode; o.motionEndBorderMode = s.motionEndBorderMode;
+        o.motionStartTime = s.motionStartTime; o.motionEndTime = s.motionEndTime; o.motionKeyframeCount = s.motionKeyframeCount;
+        o.usage = s.usage;
+        return o;
+    }
+    if ([d isKindOfClass:[MTL4InstanceAccelerationStructureDescriptor class]]) {
+        MTL4InstanceAccelerationStructureDescriptor *s = (MTL4InstanceAccelerationStructureDescriptor *)d;
+        MTLInstanceAccelerationStructureDescriptor *o = [MTLInstanceAccelerationStructureDescriptor descriptor];
+        if (!nvmtl_m4_as_range(s.instanceDescriptorBuffer, &b, &off, "instanceDescriptorBuffer", why)) return nil;
+        o.instanceDescriptorBuffer = b; o.instanceDescriptorBufferOffset = off; o.instanceDescriptorStride = s.instanceDescriptorStride;
+        o.instanceCount = s.instanceCount; o.instanceDescriptorType = s.instanceDescriptorType;
+        if (!nvmtl_m4_as_range(s.motionTransformBuffer, &b, &off, "motionTransformBuffer", why)) return nil;
+        o.motionTransformBuffer = b; o.motionTransformBufferOffset = off; o.motionTransformCount = s.motionTransformCount;
+        o.instanceTransformationMatrixLayout = s.instanceTransformationMatrixLayout;
+        o.motionTransformType = s.motionTransformType; o.motionTransformStride = s.motionTransformStride;
+        o.usage = s.usage;
+        return o;
+    }
+    if ([d isKindOfClass:[MTL4IndirectInstanceAccelerationStructureDescriptor class]]) {
+        MTL4IndirectInstanceAccelerationStructureDescriptor *s = (MTL4IndirectInstanceAccelerationStructureDescriptor *)d;
+        MTLIndirectInstanceAccelerationStructureDescriptor *o = [MTLIndirectInstanceAccelerationStructureDescriptor descriptor];
+        if (!nvmtl_m4_as_range(s.instanceDescriptorBuffer, &b, &off, "instanceDescriptorBuffer", why)) return nil;
+        o.instanceDescriptorBuffer = b; o.instanceDescriptorBufferOffset = off; o.instanceDescriptorStride = s.instanceDescriptorStride;
+        o.maxInstanceCount = s.maxInstanceCount; o.instanceDescriptorType = s.instanceDescriptorType;
+        if (!nvmtl_m4_as_range(s.instanceCountBuffer, &b, &off, "instanceCountBuffer", why)) return nil;
+        o.instanceCountBuffer = b; o.instanceCountBufferOffset = off;
+        if (!nvmtl_m4_as_range(s.motionTransformBuffer, &b, &off, "motionTransformBuffer", why)) return nil;
+        o.motionTransformBuffer = b; o.motionTransformBufferOffset = off; o.maxMotionTransformCount = s.maxMotionTransformCount;
+        if (!nvmtl_m4_as_range(s.motionTransformCountBuffer, &b, &off, "motionTransformCountBuffer", why)) return nil;
+        o.motionTransformCountBuffer = b; o.motionTransformCountBufferOffset = off;
+        o.instanceTransformationMatrixLayout = s.instanceTransformationMatrixLayout;
+        o.motionTransformType = s.motionTransformType; o.motionTransformStride = s.motionTransformStride;
+        o.usage = s.usage;
+        return o;
+    }
+    *why = "acceleration structure descriptor class not carried";
+    return nil;
+}
+// The device's acceleration structure entry points (sizes, newAccelerationStructureWithDescriptor:, heap sizes): a Metal 4
+// descriptor is converted with the layer on; off (no addresses are noted then), every descriptor goes on as it is.
+static MTLAccelerationStructureDescriptor *nvmtl_m4_as_for_device(MTLAccelerationStructureDescriptor *d, const char **why)
+{
+    if (@available(macOS 26.0, *)) if (nvmtl_m4_enabled()) return nvmtl_m4_as_descriptor(d, why);
+    return d;
+}
 
 // Every method below belongs to a Metal 4 class; the plugin is built for macOS 15, where those types do not exist, so each is
 // marked as introduced in macOS 26 (callers outside this file are guarded by nvmtl_m4_enabled()).
@@ -152,12 +284,18 @@ API_AVAILABLE(macos(26.0))
 - (NSData *)resolveCounterRange:(NSRange)r { return [_sb resolveCounterRange:r]; }
 - (void)invalidateCounterRange:(NSRange)r {}   // entries are overwritten by the next write; there is nothing to clear
 @end
-@interface NVMTL4Allocator : NSObject <MTL4CommandAllocator> { @public id<MTLDevice> _dev; NSString *_label; } @end
+// The commands recorded with an allocator live in the Metal 3 (Vulkan) command buffers, which free themselves on
+// completion; there is no allocator memory to measure. allocatedSize is therefore an estimate of the command memory recorded
+// with the allocator since its last reset (per command buffer, encoder and command, the NVMTL4_REC_* sizes below): it grows
+// while an app records and drops to 0 on reset, which is what apps that watch it (memory budgets, allocator pools) need.
+// Updated by the one thread recording with the allocator (Metal 4: one command buffer at a time per allocator).
+enum { NVMTL4_REC_CB = 1024, NVMTL4_REC_ENCODER = 256, NVMTL4_REC_CMD = 64 };
+@interface NVMTL4Allocator : NSObject <MTL4CommandAllocator> { @public id<MTLDevice> _dev; NSString *_label; uint64_t _bytes; } @end
 @implementation NVMTL4Allocator
 - (id<MTLDevice>)device { return _dev; }
 - (NSString *)label { return _label; }
-- (uint64_t)allocatedSize { return 0; }
-- (void)reset {}   // commands live in the Metal 3 command buffer, which frees itself on completion
+- (uint64_t)allocatedSize { return _bytes; }
+- (void)reset { _bytes = 0; }
 @end
 
 enum { NVMTL4_KIND_NONE = 0, NVMTL4_KIND_ADDR = 1, NVMTL4_KIND_HANDLE = 2 };
@@ -212,8 +350,36 @@ static void nvmtl_m4_push_table(NVMTL4ArgumentTable *t, id enc, NVMTL4Stage st)
     if (!t || !enc) return;
     for (NSUInteger i = 0; i < t->_nb; i++) {
         if (t->_bk[i] == NVMTL4_KIND_NONE) continue;
-        if (t->_bk[i] == NVMTL4_KIND_HANDLE) {        // a resource ID in a buffer slot: the shader reads the 8-byte handle
+        if (t->_bk[i] == NVMTL4_KIND_HANDLE) {
             uint64_t h = t->_b[i];
+            // setResource:atBufferIndex: names an acceleration structure, a visible or intersection function table by its
+            // resource ID. A structure (noted in the address table at creation) is bound as the Metal 3 encoder binds one
+            // (its header, the instance user-ID side table); a function table's resource ID is its buffer's address, and
+            // the table is that buffer at offset 0. Any other ID: the shader reads the 8-byte handle.
+            id<MTLBuffer> hb = nil; NSUInteger hoff = 0;
+            if (nvmtl_m4_resolve(h, &hb, &hoff) && hoff == 0) {
+                if ([(id)hb isKindOfClass:[NVMTLAccelerationStructure class]]) {
+                    id<MTLAccelerationStructure> a = (id<MTLAccelerationStructure>)hb;
+                    switch (st) {
+                        case NVMTL4_ST_COMPUTE: [(id<MTLComputeCommandEncoder>)enc setAccelerationStructure:a atBufferIndex:i]; break;
+                        case NVMTL4_ST_VERTEX: [(id<MTLRenderCommandEncoder>)enc setVertexAccelerationStructure:a atBufferIndex:i]; break;
+                        case NVMTL4_ST_FRAGMENT: [(id<MTLRenderCommandEncoder>)enc setFragmentAccelerationStructure:a atBufferIndex:i]; break;
+                        case NVMTL4_ST_TILE: [(id<MTLRenderCommandEncoder>)enc setTileAccelerationStructure:a atBufferIndex:i]; break;
+                        case NVMTL4_ST_OBJECT: [(id<MTLRenderCommandEncoder>)enc setObjectBuffer:(id<MTLBuffer>)a offset:0 atIndex:i]; break;
+                        case NVMTL4_ST_MESH: [(id<MTLRenderCommandEncoder>)enc setMeshBuffer:(id<MTLBuffer>)a offset:0 atIndex:i]; break;
+                    }
+                    continue;
+                }
+                switch (st) {
+                    case NVMTL4_ST_COMPUTE: [(id<MTLComputeCommandEncoder>)enc setBuffer:hb offset:0 atIndex:i]; break;
+                    case NVMTL4_ST_VERTEX: [(id<MTLRenderCommandEncoder>)enc setVertexBuffer:hb offset:0 atIndex:i]; break;
+                    case NVMTL4_ST_FRAGMENT: [(id<MTLRenderCommandEncoder>)enc setFragmentBuffer:hb offset:0 atIndex:i]; break;
+                    case NVMTL4_ST_OBJECT: [(id<MTLRenderCommandEncoder>)enc setObjectBuffer:hb offset:0 atIndex:i]; break;
+                    case NVMTL4_ST_MESH: [(id<MTLRenderCommandEncoder>)enc setMeshBuffer:hb offset:0 atIndex:i]; break;
+                    case NVMTL4_ST_TILE: [(id<MTLRenderCommandEncoder>)enc setTileBuffer:hb offset:0 atIndex:i]; break;
+                }
+                continue;
+            }
             switch (st) {
                 case NVMTL4_ST_COMPUTE: [(id<MTLComputeCommandEncoder>)enc setBytes:&h length:8 atIndex:i]; break;
                 case NVMTL4_ST_VERTEX: [(id<MTLRenderCommandEncoder>)enc setVertexBytes:&h length:8 atIndex:i]; break;
@@ -279,10 +445,13 @@ static id<MTLCommandQueue> nvmtl_m4_hidden_queue(id<MTLDevice> dev)
 API_AVAILABLE(macos(26.0))
 @interface NVMTL4CommandBuffer : NSObject <MTL4CommandBuffer> {
     @public id<MTLDevice> _dev; NSString *_label; id<MTLCommandBuffer> _u; BOOL _begun, _ended, _committed;
-    __weak id _openEnc; NSMutableArray *_sets; NSMutableArray *_groups;
+    __weak id _openEnc; NSMutableArray *_sets; NSMutableArray *_groups; NVMTL4Allocator *_alloc;
 }
 - (id<MTLCommandBuffer>)nvmtlUnderlying;
 @end
+// Recording accounted to the command buffer's allocator (NVMTL4Allocator allocatedSize).
+API_AVAILABLE(macos(26.0))
+static inline void nvmtl_m4_rec(NVMTL4CommandBuffer *cb, uint64_t bytes) { NVMTL4Allocator *a = cb ? cb->_alloc : nil; if (a) a->_bytes += bytes; }
 
 // The driver's command buffer under a Metal 4 one (or under a Metal 3 one, unchanged) - what MetalFX/DLSS record into.
 static id<MTLCommandBuffer> nvmtl_m4_underlying(id cb)
@@ -338,17 +507,26 @@ static NSSet<NSString *> *nvmtl_m4_blit_selectors(void)
     _enc = e; _kind = 1; if (_label) e.label = _label;
     if (_ps) [e setComputePipelineState:_ps];
     [_tg enumerateKeysAndObjectsUsingBlock:^(NSNumber *k, NSNumber *v, BOOL *stop) { [e setThreadgroupMemoryLength:v.unsignedIntegerValue atIndex:k.unsignedIntegerValue]; }];
-    _needPush = YES;
+    _needPush = YES; nvmtl_m4_rec(_cb, NVMTL4_REC_ENCODER);
     return e;
 }
 - (id<MTLBlitCommandEncoder>)nvmtlBlit {
     if (_kind == 2) return _enc;
     [self nvmtlCloseUnderlying];
     id<MTLBlitCommandEncoder> e = [_cb->_u blitCommandEncoder];
-    _enc = e; _kind = 2; if (_label) e.label = _label;
+    _enc = e; _kind = 2; if (_label) e.label = _label; nvmtl_m4_rec(_cb, NVMTL4_REC_ENCODER);
+    return e;
+}
+// Acceleration structure builds, refits, copies and compacted-size queries: the Metal 3 acceleration structure encoder.
+- (id<MTLAccelerationStructureCommandEncoder>)nvmtlAccel {
+    if (_kind == 3) return _enc;
+    [self nvmtlCloseUnderlying];
+    id<MTLAccelerationStructureCommandEncoder> e = [_cb->_u accelerationStructureCommandEncoder];
+    _enc = e; _kind = 3; if (_label) e.label = _label; nvmtl_m4_rec(_cb, NVMTL4_REC_ENCODER);
     return e;
 }
 - (void)nvmtlPush {
+    nvmtl_m4_rec(_cb, NVMTL4_REC_CMD);
     id<MTLComputeCommandEncoder> e = [self nvmtlCompute];
     if (_needPush || _pushedTable != _table || (_table && _pushedVer != _table->_ver)) {
         if (_table) nvmtl_m4_push_table(_table, e, NVMTL4_ST_COMPUTE);
@@ -356,7 +534,7 @@ static NSSet<NSString *> *nvmtl_m4_blit_selectors(void)
     }
 }
 - (id)forwardingTargetForSelector:(SEL)sel {
-    if ([nvmtl_m4_blit_selectors() containsObject:NSStringFromSelector(sel)]) return [self nvmtlBlit];
+    if ([nvmtl_m4_blit_selectors() containsObject:NSStringFromSelector(sel)]) { nvmtl_m4_rec(_cb, NVMTL4_REC_CMD); return [self nvmtlBlit]; }
     return nil;
 }
 - (void)setComputePipelineState:(id<MTLComputePipelineState>)ps { _ps = ps; if (_kind == 1) [(id<MTLComputeCommandEncoder>)_enc setComputePipelineState:ps]; }
@@ -390,16 +568,126 @@ static NSSet<NSString *> *nvmtl_m4_blit_selectors(void)
     if (![(id)h isKindOfClass:[NVMTL4CounterHeap class]]) { nvlog("Metal 4: writeTimestamp into a heap this device did not make - dropped"); return; }
     [self nvmtlPush]; [(id<MTLComputeCommandEncoder>)_enc sampleCountersInBuffer:((NVMTL4CounterHeap *)h)->_sb atSampleIndex:i withBarrier:g == MTL4TimestampGranularityPrecise];
 }
-- (void)buildAccelerationStructure:(id<MTLAccelerationStructure>)a descriptor:(MTL4AccelerationStructureDescriptor *)d scratchBuffer:(MTL4BufferRange)s { nvlog("Metal 4: MTL4 acceleration structure builds are not implemented"); }
+// Builds and refits take MTL4 descriptors (buffer ranges by GPU address): converted to the Metal 3 descriptors the Metal 3
+// encoder builds from (nvmtl_m4_as_descriptor); a descriptor that does not convert is dropped with its reason logged.
+- (BOOL)nvmtlAS:(MTL4AccelerationStructureDescriptor *)d scratch:(MTL4BufferRange)s what:(const char *)what
+             m3:(MTLAccelerationStructureDescriptor **)m3 buffer:(id<MTLBuffer> *)sb offset:(NSUInteger *)so {
+    const char *why = NULL;
+    *m3 = nvmtl_m4_as_descriptor(d, &why); *sb = nil; *so = 0;
+    if (!*m3) { nvlog("Metal 4: %s: %s - dropped", what, why ?: "descriptor not converted"); return NO; }
+    if (s.bufferAddress && !nvmtl_m4_resolve(s.bufferAddress, sb, so)) { nvmtl_m4_unresolved(what, s.bufferAddress); return NO; }
+    nvmtl_m4_rec(_cb, NVMTL4_REC_CMD);
+    return YES;
+}
+- (void)buildAccelerationStructure:(id<MTLAccelerationStructure>)a descriptor:(MTL4AccelerationStructureDescriptor *)d scratchBuffer:(MTL4BufferRange)s {
+    MTLAccelerationStructureDescriptor *m3; id<MTLBuffer> sb; NSUInteger so;
+    if (![self nvmtlAS:d scratch:s what:"buildAccelerationStructure" m3:&m3 buffer:&sb offset:&so]) return;
+    [[self nvmtlAccel] buildAccelerationStructure:a descriptor:m3 scratchBuffer:sb scratchBufferOffset:so];
+}
+- (void)refitAccelerationStructure:(id<MTLAccelerationStructure>)src descriptor:(MTL4AccelerationStructureDescriptor *)d
+                       destination:(id<MTLAccelerationStructure>)dst scratchBuffer:(MTL4BufferRange)s {
+    MTLAccelerationStructureDescriptor *m3; id<MTLBuffer> sb; NSUInteger so;
+    if (![self nvmtlAS:d scratch:s what:"refitAccelerationStructure" m3:&m3 buffer:&sb offset:&so]) return;
+    [[self nvmtlAccel] refitAccelerationStructure:src descriptor:m3 destination:dst scratchBuffer:sb scratchBufferOffset:so];
+}
+- (void)refitAccelerationStructure:(id<MTLAccelerationStructure>)src descriptor:(MTL4AccelerationStructureDescriptor *)d
+                       destination:(id<MTLAccelerationStructure>)dst scratchBuffer:(MTL4BufferRange)s options:(MTLAccelerationStructureRefitOptions)o {
+    MTLAccelerationStructureDescriptor *m3; id<MTLBuffer> sb; NSUInteger so;
+    if (![self nvmtlAS:d scratch:s what:"refitAccelerationStructure" m3:&m3 buffer:&sb offset:&so]) return;
+    [[self nvmtlAccel] refitAccelerationStructure:src descriptor:m3 destination:dst scratchBuffer:sb scratchBufferOffset:so options:o];
+}
+- (void)copyAccelerationStructure:(id<MTLAccelerationStructure>)src toAccelerationStructure:(id<MTLAccelerationStructure>)dst {
+    nvmtl_m4_rec(_cb, NVMTL4_REC_CMD); [[self nvmtlAccel] copyAccelerationStructure:src toAccelerationStructure:dst];
+}
+- (void)copyAndCompactAccelerationStructure:(id<MTLAccelerationStructure>)src toAccelerationStructure:(id<MTLAccelerationStructure>)dst {
+    nvmtl_m4_rec(_cb, NVMTL4_REC_CMD); [[self nvmtlAccel] copyAndCompactAccelerationStructure:src toAccelerationStructure:dst];
+}
+// Metal 4 writes the compacted size as a 64-bit value (Metal 3's form without a data type writes 32 bits).
+- (void)writeCompactedAccelerationStructureSize:(id<MTLAccelerationStructure>)a toBuffer:(MTL4BufferRange)r {
+    id<MTLBuffer> b = nil; NSUInteger off = 0;
+    if (!nvmtl_m4_resolve(r.bufferAddress, &b, &off)) { nvmtl_m4_unresolved("writeCompactedAccelerationStructureSize", r.bufferAddress); return; }
+    nvmtl_m4_rec(_cb, NVMTL4_REC_CMD);
+    [[self nvmtlAccel] writeCompactedAccelerationStructureSize:a toBuffer:b offset:off sizeDataType:MTLDataTypeULong];
+}
+// MTLTensor copies: this device makes no tensors (machine learning), so there is nothing such a copy could name. Answered
+// (an unanswered selector here aborted the app) and dropped.
+- (void)copyFromTensor:(id<MTLTensor>)s sourceOrigin:(MTLTensorExtents *)so sourceDimensions:(MTLTensorExtents *)sd
+              toTensor:(id<MTLTensor>)d destinationOrigin:(MTLTensorExtents *)dor destinationDimensions:(MTLTensorExtents *)dd {
+    nvlog("Metal 4: copyFromTensor: tensors are not supported by this device - dropped");
+}
+- (void)copyFromTensor:(id<MTLTensor>)s sourceOrigin:(MTLTensorExtents *)so sourceDimensions:(MTLTensorExtents *)sd sourcePlane:(NSInteger)sp
+              toTensor:(id<MTLTensor>)d destinationOrigin:(MTLTensorExtents *)dor destinationDimensions:(MTLTensorExtents *)dd destinationPlane:(NSInteger)dp {
+    nvlog("Metal 4: copyFromTensor: tensors are not supported by this device - dropped");
+}
 - (void)endEncoding { if (_ended) return; _ended = YES; [self nvmtlCloseUnderlying]; _cb->_openEnc = nil; }
 - (void)dealloc { if (!_ended) [self nvmtlCloseUnderlying]; }
 @end
+
+// ---- depth and stencil formats of Metal 4 render pipelines --------------------------------------------------------------
+// A Metal 4 render (or mesh) pipeline descriptor has no depth or stencil pixel format: Metal 4 takes them from the render
+// pass. This driver's pipelines carry the formats of their attachments (the Vulkan render pass is built from the pipeline,
+// nvmtl_vk.c), so a pipeline made without them drew into a pass with a depth attachment as if it had none: no depth test,
+// no depth writes. The compiler keeps the Metal 3 descriptor it built a pipeline from (nvmtl_m4_keep_base); a Metal 4 render
+// encoder whose pass has a depth or stencil texture binds a variant of the pipeline built from that descriptor with the
+// pass's formats, made once per pipeline and pair of formats (the first bind compiles it, later ones find it). A variant
+// that cannot be built leaves the pipeline as it is (logged once per pipeline and formats). NVMTL_M4_DEPTH_VARIANT=0 binds
+// the pipelines as they are (the behaviour before).
+API_AVAILABLE(macos(26.0))
+@interface NVMTL4PipelineBase : NSObject {
+    @public id _desc; int _mesh; id<MTLDevice> _dev; NSMutableDictionary<NSNumber *, id> *_variants;
+}
+@end
+@implementation NVMTL4PipelineBase @end
+static char kNVMTL4Base;
+static int nvmtl_m4_depth_variants_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("NVMTL_M4_DEPTH_VARIANT"); on = !(e && e[0] == '0');
+        if (!on) nvlog("Metal 4: render pipelines bound without the pass's depth/stencil formats (NVMTL_M4_DEPTH_VARIANT=0)"); }
+    return on;
+}
+// `desc` is the Metal 3 descriptor (MTLRenderPipelineDescriptor, or MTLMeshRenderPipelineDescriptor when `mesh`) `ps` was built from.
+API_AVAILABLE(macos(26.0))
+static void nvmtl_m4_keep_base(id ps, id desc, int mesh, id<MTLDevice> dev)
+{
+    if (!ps || !desc || !dev) return;
+    NVMTL4PipelineBase *b = [NVMTL4PipelineBase new]; b->_desc = [desc copy]; b->_mesh = mesh; b->_dev = dev;
+    objc_setAssociatedObject(ps, &kNVMTL4Base, b, OBJC_ASSOCIATION_RETAIN);
+}
+// The pipeline to bind for `ps` in a pass whose depth and stencil textures have formats `df` and `sf` (Invalid: none).
+API_AVAILABLE(macos(26.0))
+static id nvmtl_m4_depth_variant(id ps, MTLPixelFormat df, MTLPixelFormat sf)
+{
+    if (!ps || (df == MTLPixelFormatInvalid && sf == MTLPixelFormatInvalid) || !nvmtl_m4_depth_variants_on()) return ps;
+    NVMTL4PipelineBase *b = objc_getAssociatedObject(ps, &kNVMTL4Base);
+    if (!b) return ps;   // not built by a Metal 4 compiler (a Metal 3 pipeline, a tile pipeline): it carries what it was made with
+    MTLRenderPipelineDescriptor *rd = b->_mesh ? nil : b->_desc; MTLMeshRenderPipelineDescriptor *md = b->_mesh ? b->_desc : nil;
+    if ((rd ? rd.depthAttachmentPixelFormat : md.depthAttachmentPixelFormat) == df && (rd ? rd.stencilAttachmentPixelFormat : md.stencilAttachmentPixelFormat) == sf) return ps;
+    NSNumber *key = @((uint64_t)df << 32 | (uint64_t)sf);
+    @synchronized (b) {
+        id v = b->_variants[key];
+        if (v) return v == (id)kCFNull ? ps : v;
+        id d = [b->_desc copy];
+        [d setDepthAttachmentPixelFormat:df]; [d setStencilAttachmentPixelFormat:sf];
+        NSError *e = nil;
+        v = b->_mesh ? [b->_dev newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionNone reflection:NULL error:&e]
+                     : [b->_dev newRenderPipelineStateWithDescriptor:d error:&e];
+        if (!b->_variants) b->_variants = [NSMutableDictionary new];
+        b->_variants[key] = v ?: (id)kCFNull;
+        if (!v) nvlog("Metal 4: render pipeline %p: no variant for depth format %lu / stencil format %lu (%s) - bound without them",
+                      (__bridge void *)ps, (unsigned long)df, (unsigned long)sf, e.localizedDescription.UTF8String ?: "no error");
+        else nvlog("Metal 4: render pipeline %p: variant %p for the pass's depth format %lu / stencil format %lu", (__bridge void *)ps, (__bridge void *)v,
+                   (unsigned long)df, (unsigned long)sf);
+        return v ?: ps;
+    }
+}
 
 // ---- render encoder -----------------------------------------------------------------------------------------------------
 API_AVAILABLE(macos(26.0))
 @interface NVMTL4RenderEncoder : NSObject <MTL4RenderCommandEncoder> {
     @public NVMTL4CommandBuffer *_cb; id<MTLRenderCommandEncoder> _enc; NSString *_label; BOOL _ended;
     NVMTL4ArgumentTable *_tab[6]; __weak NVMTL4ArgumentTable *_pushedTab[6]; uint64_t _pushedVer[6];
+    MTLPixelFormat _df, _sf; id _lastPs, _lastBound;   // the pass's depth / stencil formats; the last pipeline set and what was bound for it
 }
 @end
 @implementation NVMTL4RenderEncoder
@@ -416,8 +704,18 @@ API_AVAILABLE(macos(26.0))
     _pushedTab[st] = t; _pushedVer[st] = t->_ver;
 }
 // The tile stage is pushed only by a tile dispatch (draws read none of it).
-- (void)nvmtlFlush { for (int s = NVMTL4_ST_VERTEX; s <= NVMTL4_ST_MESH; s++) if (s != NVMTL4_ST_TILE) [self nvmtlFlushStage:(NVMTL4Stage)s]; }
-- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)ps { [_enc setRenderPipelineState:ps]; }
+- (void)nvmtlFlush {
+    nvmtl_m4_rec(_cb, NVMTL4_REC_CMD);
+    for (int s = NVMTL4_ST_VERTEX; s <= NVMTL4_ST_MESH; s++) if (s != NVMTL4_ST_TILE) [self nvmtlFlushStage:(NVMTL4Stage)s];
+}
+// With a depth or stencil attachment, the pipeline's variant for the pass's formats (nvmtl_m4_depth_variant).
+- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)ps {
+    if (_df != MTLPixelFormatInvalid || _sf != MTLPixelFormatInvalid) {
+        if (ps != _lastPs) { _lastPs = ps; _lastBound = nvmtl_m4_depth_variant(ps, _df, _sf); }
+        ps = _lastBound;
+    }
+    [_enc setRenderPipelineState:ps];
+}
 - (void)setArgumentTable:(id<MTL4ArgumentTable>)t atStages:(MTLRenderStages)stages {
     NVMTL4ArgumentTable *tab = (NVMTL4ArgumentTable *)t;
     struct { MTLRenderStages bit; NVMTL4Stage st; } m[] = { { MTLRenderStageVertex, NVMTL4_ST_VERTEX }, { MTLRenderStageFragment, NVMTL4_ST_FRAGMENT },
@@ -503,6 +801,8 @@ API_AVAILABLE(macos(26.0))
 - (void)beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)a {
     if (_committed) { nvlog("Metal 4: beginCommandBufferWithAllocator: on a command buffer that was committed - a new recording starts"); _u = nil; _committed = NO; }
     _u = nil; [self nvmtlUnderlying]; _begun = YES; _ended = NO; [_sets removeAllObjects];
+    _alloc = [(id)a isKindOfClass:[NVMTL4Allocator class]] ? (NVMTL4Allocator *)a : nil;
+    nvmtl_m4_rec(self, NVMTL4_REC_CB);
 }
 - (void)beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)a options:(MTL4CommandBufferOptions *)o { [self beginCommandBufferWithAllocator:a]; }
 - (void)endCommandBuffer {
@@ -515,22 +815,48 @@ API_AVAILABLE(macos(26.0))
     [self nvmtlUnderlying]; _openEnc = e; return e;
 }
 - (id<MTL4RenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTL4RenderPassDescriptor *)d {
+    return [self renderCommandEncoderWithDescriptor:d options:MTL4RenderEncoderOptionNone];
+}
+// A pass suspended in one encoder and resumed in the next (possibly in a later command buffer of the same commit: Metal 4's
+// way of encoding one pass from several threads) is one pass on Apple GPUs. Here each encoder is a Metal 3 pass of its own,
+// in commit order on the one queue, so the attachments are carried between the parts: a suspending part stores every
+// attachment (its store actions, resolves included, belong to the part that finishes the pass), a resuming part loads
+// every attachment (its load actions belong to the part that began it) and accumulates the visibility results.
+- (id<MTL4RenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTL4RenderPassDescriptor *)d options:(MTL4RenderEncoderOptions)o {
     if (!_begun) { nvlog("Metal 4: renderCommandEncoderWithDescriptor: before beginCommandBufferWithAllocator:"); return nil; }
+    const BOOL suspend = (o & MTL4RenderEncoderOptionSuspending) != 0, resume = (o & MTL4RenderEncoderOptionResuming) != 0;
     MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor];
-    for (NSUInteger i = 0; i < 8; i++) { MTLRenderPassColorAttachmentDescriptor *c = d.colorAttachments[i]; if (c.texture) p.colorAttachments[i] = c; }
-    if (d.depthAttachment.texture) p.depthAttachment = d.depthAttachment;
-    if (d.stencilAttachment.texture) p.stencilAttachment = d.stencilAttachment;
+    for (NSUInteger i = 0; i < 8; i++) {
+        MTLRenderPassColorAttachmentDescriptor *c = d.colorAttachments[i];
+        if (!c.texture) continue;
+        if (suspend || resume) { c = [c copy]; if (resume) c.loadAction = MTLLoadActionLoad; if (suspend) c.storeAction = MTLStoreActionStore; }
+        p.colorAttachments[i] = c;
+    }
+    MTLRenderPassDepthAttachmentDescriptor *z = d.depthAttachment;
+    if (z.texture) {
+        if (suspend || resume) { z = [z copy]; if (resume) z.loadAction = MTLLoadActionLoad; if (suspend) z.storeAction = MTLStoreActionStore; }
+        p.depthAttachment = z;
+    }
+    MTLRenderPassStencilAttachmentDescriptor *s = d.stencilAttachment;
+    if (s.texture) {
+        if (suspend || resume) { s = [s copy]; if (resume) s.loadAction = MTLLoadActionLoad; if (suspend) s.storeAction = MTLStoreActionStore; }
+        p.stencilAttachment = s;
+    }
+    if ((suspend || resume) && nvmtl_m4_said_once(1))
+        nvlog("Metal 4: suspending/resuming render encoders: each part is a pass of its own, the attachments stored and loaded between them");
     p.renderTargetArrayLength = d.renderTargetArrayLength; p.imageblockSampleLength = d.imageblockSampleLength;
     p.threadgroupMemoryLength = d.threadgroupMemoryLength; p.tileWidth = d.tileWidth; p.tileHeight = d.tileHeight;
     p.defaultRasterSampleCount = d.defaultRasterSampleCount; p.renderTargetWidth = d.renderTargetWidth; p.renderTargetHeight = d.renderTargetHeight;
     p.rasterizationRateMap = d.rasterizationRateMap; p.visibilityResultBuffer = d.visibilityResultBuffer;
+    p.visibilityResultType = resume ? MTLVisibilityResultTypeAccumulate : d.visibilityResultType;
+    MTLSamplePosition sp[16]; const NSUInteger nsp = [d getSamplePositions:NULL count:0];
+    if (nsp && nsp <= 16) { [d getSamplePositions:sp count:nsp]; [p setSamplePositions:sp count:nsp]; }
     id<MTLRenderCommandEncoder> r = [[self nvmtlUnderlying] renderCommandEncoderWithDescriptor:p];
     if (!r) return nil;
-    NVMTL4RenderEncoder *e = [NVMTL4RenderEncoder new]; e->_cb = self; e->_enc = r; _openEnc = e; return e;
-}
-- (id<MTL4RenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTL4RenderPassDescriptor *)d options:(MTL4RenderEncoderOptions)o {
-    if (o & (MTL4RenderEncoderOptionSuspending | MTL4RenderEncoderOptionResuming)) nvlog("Metal 4: suspending/resuming render encoders are not implemented - the pass is encoded as a complete one");
-    return [self renderCommandEncoderWithDescriptor:d];
+    NVMTL4RenderEncoder *e = [NVMTL4RenderEncoder new]; e->_cb = self; e->_enc = r; _openEnc = e;
+    e->_df = z.texture ? z.texture.pixelFormat : MTLPixelFormatInvalid; e->_sf = s.texture ? s.texture.pixelFormat : MTLPixelFormatInvalid;
+    nvmtl_m4_rec(self, NVMTL4_REC_ENCODER);
+    return e;
 }
 - (id<MTL4MachineLearningCommandEncoder>)machineLearningCommandEncoder { nvlog("Metal 4: machine learning encoders are not supported by this device (no machine learning pipelines) -> nil"); return nil; }
 - (void)useResidencySet:(id<MTLResidencySet>)s { if (!_sets) _sets = [NSMutableArray new]; if (s) [_sets addObject:s]; }   // held until commit; residency is implicit here
@@ -565,23 +891,63 @@ API_AVAILABLE(macos(26.0))
 - (CFTimeInterval)GPUEndTime { return _t1; }
 @end
 
-// MTL4CommitOptions keeps its handlers in a private ivar; read them through the public selector we also wrap.
+// MTL4CommitOptions keeps its feedback handlers in a private object: on macOS 26 and 27 an _MTL4CommitFeedbackDispatch
+// (ivar _commitFeedbackDispatch, nil until a handler is added) that holds the blocks in a C++ vector and runs them with
+// -executeBlocksWithCommitFeedback:. Before, that object was taken for an NSArray of blocks (wrapped as @[object]) and called
+// as a block: every commit with a feedback handler crashed the app on the feedback queue. The sink is the object as found
+// (the dispatch object, or an NSArray of blocks / one block should a later macOS keep them that way); nil: no handlers.
 API_AVAILABLE(macos(26.0))
-static NSArray *nvmtl_m4_feedback_handlers(MTL4CommitOptions *o)
+static id nvmtl_m4_feedback_sink(MTL4CommitOptions *o)
 {
     if (!o) return nil;
     static Ivar iv; static dispatch_once_t once;
     dispatch_once(&once, ^{
+        if ([MTL4CommitOptions instancesRespondToSelector:@selector(commitFeedbackDispatch)]) return;   // the getter, below
         unsigned n = 0; Ivar *l = class_copyIvarList([MTL4CommitOptions class], &n);
         for (unsigned i = 0; i < n; i++) { const char *nm = ivar_getName(l[i]); if (nm && (strstr(nm, "andler") || strstr(nm, "eedback"))) { iv = l[i]; break; } }
         free(l);
-        if (!iv) nvlog("Metal 4: MTL4CommitOptions has no handler ivar this driver recognises - commit feedback handlers will not run");
+        if (!iv) nvlog("Metal 4: MTL4CommitOptions has no feedback handler store this driver recognises - commit feedback handlers will not run");
     });
-    if (!iv) return nil;
-    id v = object_getIvar(o, iv);
-    if ([v isKindOfClass:[NSArray class]]) return v;
-    if (v) return @[v];
-    return nil;
+    if ([o respondsToSelector:@selector(commitFeedbackDispatch)]) return [(id)o performSelector:@selector(commitFeedbackDispatch)];
+    return iv ? object_getIvar(o, iv) : nil;
+}
+static BOOL nvmtl_m4_is_block(id v)
+{
+    static Class blk; static dispatch_once_t once;
+    dispatch_once(&once, ^{ blk = NSClassFromString(@"NSBlock"); });
+    return v && blk && [v isKindOfClass:blk];
+}
+// Runs the sink's handlers with `fb`.
+API_AVAILABLE(macos(26.0))
+static void nvmtl_m4_feedback_run(id sink, id<MTL4CommitFeedback> fb)
+{
+    if ([sink respondsToSelector:@selector(executeBlocksWithCommitFeedback:)]) { [sink performSelector:@selector(executeBlocksWithCommitFeedback:) withObject:fb]; return; }
+    if ([sink isKindOfClass:[NSArray class]]) { for (id h in (NSArray *)sink) if (nvmtl_m4_is_block(h)) ((MTL4CommitFeedbackHandler)h)(fb); return; }
+    if (nvmtl_m4_is_block(sink)) { ((MTL4CommitFeedbackHandler)sink)(fb); return; }
+    if (nvmtl_m4_said_once(2)) nvlog("Metal 4: commit feedback handlers are kept in a %s this driver cannot run - not called", object_getClassName(sink));
+}
+// One commit's feedback: delivered once, when the last of its command buffers has completed, with the first command
+// buffer's GPU start, the last one's GPU end and the first error any of them reported.
+API_AVAILABLE(macos(26.0))
+@interface NVMTL4CommitBox : NSObject { @public os_unfair_lock _lock; NSUInteger _left; CFTimeInterval _t0, _t1; NSError *_err; id _sink; dispatch_queue_t _q; } @end
+@implementation NVMTL4CommitBox @end
+API_AVAILABLE(macos(26.0))
+static void nvmtl_m4_commit_done(NVMTL4CommitBox *b, id<MTLCommandBuffer> done)
+{
+    BOOL fire = NO;
+    os_unfair_lock_lock(&b->_lock);
+    if (done) {
+        const CFTimeInterval t0 = done.GPUStartTime, t1 = done.GPUEndTime;
+        if (t0 > 0 && (b->_t0 <= 0 || t0 < b->_t0)) b->_t0 = t0;
+        if (t1 > b->_t1) b->_t1 = t1;
+        if (!b->_err && done.error) b->_err = done.error;
+    }
+    if (b->_left && --b->_left == 0) fire = YES;
+    os_unfair_lock_unlock(&b->_lock);
+    if (!fire) return;
+    NVMTL4Feedback *fb = [NVMTL4Feedback new]; fb->_err = b->_err; fb->_t0 = b->_t0; fb->_t1 = b->_t1 >= b->_t0 ? b->_t1 : b->_t0;
+    id sink = b->_sink;
+    dispatch_async(b->_q, ^{ nvmtl_m4_feedback_run(sink, fb); });
 }
 
 // ---- queue --------------------------------------------------------------------------------------------------------------
@@ -592,7 +958,13 @@ API_AVAILABLE(macos(26.0))
 - (NSString *)label { return _label; }
 - (void)commit:(const id<MTL4CommandBuffer> __unsafe_unretained [])cbs count:(NSUInteger)n { [self commit:cbs count:n options:[MTL4CommitOptions new]]; }
 - (void)commit:(const id<MTL4CommandBuffer> __unsafe_unretained [])cbs count:(NSUInteger)n options:(MTL4CommitOptions *)options {
-    NSArray *handlers = nvmtl_m4_feedback_handlers(options);
+    id sink = nvmtl_m4_feedback_sink(options);
+    NVMTL4CommitBox *box = nil;
+    if (sink) {
+        box = [NVMTL4CommitBox new]; box->_lock = OS_UNFAIR_LOCK_INIT; box->_sink = sink;
+        box->_q = _fb ?: dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+        box->_left = 1;   // this call's own share, released after the loop: the feedback cannot fire before every command buffer is counted
+    }
     for (NSUInteger i = 0; i < n; i++) {
         NVMTL4CommandBuffer *c = (NVMTL4CommandBuffer *)cbs[i];
         if (![c isKindOfClass:[NVMTL4CommandBuffer class]]) { nvlog("Metal 4: commit: a command buffer that is not this driver's - skipped"); continue; }
@@ -600,17 +972,15 @@ API_AVAILABLE(macos(26.0))
         id<MTLCommandBuffer> u = c->_u;
         if (!u) { nvlog("Metal 4: commit: an empty command buffer"); continue; }
         NSArray *sets = [c->_sets copy];                                    // keep the sets alive until the GPU is done
-        BOOL last = (i == n - 1);
-        dispatch_queue_t fq = _fb ?: dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+        if (box) { os_unfair_lock_lock(&box->_lock); box->_left++; os_unfair_lock_unlock(&box->_lock); }
         [u addCompletedHandler:^(id<MTLCommandBuffer> done) {
             (void)sets;
-            if (!(last && handlers.count)) return;
-            NVMTL4Feedback *fb = [NVMTL4Feedback new]; fb->_err = done.error; fb->_t0 = done.GPUStartTime; fb->_t1 = done.GPUEndTime;
-            dispatch_async(fq, ^{ for (id h in handlers) ((MTL4CommitFeedbackHandler)h)(fb); });
+            if (box) nvmtl_m4_commit_done(box, done);
         }];
         c->_committed = YES; c->_u = nil; c->_begun = NO;                   // a later begin starts a fresh recording
         [u commit];
     }
+    if (box) nvmtl_m4_commit_done(box, nil);
 }
 // Queue-level waits and signals ride a command buffer of their own on the private queue, so they order against commits.
 - (void)signalEvent:(id<MTLEvent>)e value:(uint64_t)v {
@@ -1010,7 +1380,7 @@ API_AVAILABLE(macos(26.0))
         MTLAutoreleasedRenderPipelineReflection r = nil;
         id<MTLRenderPipelineState> ps = po ? [_dev newRenderPipelineStateWithDescriptor:p options:po reflection:&r error:err]
                                            : [_dev newRenderPipelineStateWithDescriptor:p error:err];
-        if (ps) { nvmtl_m4_keep_reflection(ps, r); [self nvmtlRecord:nvmtl_archive_key_render(p)]; }
+        if (ps) { nvmtl_m4_keep_reflection(ps, r); nvmtl_m4_keep_base(ps, p, 0, _dev); [self nvmtlRecord:nvmtl_archive_key_render(p)]; }
         return ps;
     }
     if ([desc isKindOfClass:[MTL4MeshRenderPipelineDescriptor class]]) {
@@ -1048,7 +1418,7 @@ API_AVAILABLE(macos(26.0))
         const MTLPipelineOption po = nvmtl_m4_refl_option(d);
         MTLAutoreleasedRenderPipelineReflection r = nil;
         id<MTLRenderPipelineState> ps = [_dev newRenderPipelineStateWithMeshDescriptor:p options:po reflection:po ? &r : NULL error:err];
-        if (ps) nvmtl_m4_keep_reflection(ps, r);
+        if (ps) { nvmtl_m4_keep_reflection(ps, r); nvmtl_m4_keep_base(ps, p, 1, _dev); }
         return ps;
     }
     if (err) *err = [NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorUnsupported userInfo:@{ NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Metal 4: %@ render pipelines are not implemented", NSStringFromClass([desc class])] }];

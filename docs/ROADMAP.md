@@ -384,6 +384,17 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
   plain kernel; fixed on branch `tilemsaa` (the function is handed out with its AIR for its tile pipeline), not yet rerun.
 - Open: tile memory that lives for the pass (explicit imageblocks and threadgroup memory read by later dispatches and by
   fragment functions; fragment `[[imageblock_data]]` with raster order), if an app needs it.
+- **Implemented (29 Nov, branch `mtl4gaps`), untested on hardware: the Metal 4 layer's gaps** (`nullmoth/CHANGES.md`
+  "Metal 4 gaps"): commit feedback handlers (every commit with one crashed the app), depth/stencil attachments (Metal 4
+  pipelines carry no depth format: a variant per pass formats), suspended/resumed render passes, MTL4 acceleration
+  structure builds/refits/copies/compaction and their descriptors, acceleration structures and function tables bound by
+  resource ID in argument tables, tensor copies answered, `allocatedSize`. Tests: `m4_host` (no GPU, 42/42),
+  `mtl4_e2e` (merged from `mtl4e2e`; M1 Pro 49/49), night phase G (`user/tests/metal/night-mtl4gaps.sh`).
+- Open (Metal 4): `dispatchThreadsWithIndirectBuffer:` (the threadgroup size is in GPU memory); every MTL4 queue rides one
+  Metal 3 queue, so a queue waiting for an event that a later commit on another queue signals never runs (by reading the code; `mtl4_e2e events` checks it; needs a Metal 3
+  queue per MTL4 queue and a command buffer that is bound to its queue only at commit); `setColorAttachmentMap:`; ICB
+  commands that set a Metal 4 pipeline in a pass with depth get no depth variant; the layer itself is still off by default
+  (`NVMTL_METAL4=1`) until it has run on the B580.
 
 ### GPU-encoded indirect command buffers
 - **Done (10 Nov, merged; 6/6 on the B580):** shaders that encode draws into an `MTLIndirectCommandBuffer`

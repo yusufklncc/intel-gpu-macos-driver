@@ -1015,6 +1015,7 @@ static const nvmtl_pcie_place *nvmtl_pcie_place_of(mach_port_t accel) {
     return &p;
 }
 static BOOL nvmtl_m4_enabled(void);   // NVMTLMetal4.m (nm29), later in this translation unit
+static MTLAccelerationStructureDescriptor *nvmtl_m4_as_for_device(MTLAccelerationStructureDescriptor *d, const char **why);   // NVMTLMetal4.m
 void nvmtl_m4_note_buffer(id buf, uint64_t addr, uint64_t length);
 void nvmtl_m4_install(Class device);
 int nvmtl_m4_note_current(_Atomic uint64_t note[3], uint64_t addr, uint64_t length);
@@ -2550,6 +2551,10 @@ static void nvmtl_log_compute_descriptor(MTLComputePipelineDescriptor *d) {
 - (MTLAccelerationStructureSizes)accelerationStructureSizesWithDescriptor:(MTLAccelerationStructureDescriptor *)desc {
     MTLAccelerationStructureSizes s = { 0, 0, 0 };
     nvmtl_geom *geoms = NULL; int instance = 0; uint32_t icount = 0; const char *why = NULL;
+    // a Metal 4 descriptor (buffer ranges by GPU address) as the Metal 3 one; every other descriptor as it is
+    MTLAccelerationStructureDescriptor *m3 = nvmtl_m4_as_for_device(desc, &why);
+    if (!m3) { nvlog("accelerationStructureSizesWithDescriptor: Metal 4 descriptor: %s - sizes 0", why ?: "not converted"); return s; }
+    desc = m3;
     uint32_t n = nvmtl_geoms_from_descriptor(desc, &geoms, &instance, &icount, nil, &why);
     if (why) { nvlog("accelerationStructureSizesWithDescriptor: %s - sizes 0", why); free(geoms); return s; }
     size_t as = 0, sc = 0, up = 0;
@@ -2579,6 +2584,8 @@ static void nvmtl_log_compute_descriptor(MTLComputePipelineDescriptor *d) {
             nvlog("newAccelerationStructureWithSize: FAILED in system memory too"); return nil; }
     }
     nvmtl_alloc_ok();
+    // Metal 4: an argument table names the structure by its resource ID (the header address); the table finds it there
+    if (nvmtl_m4_enabled()) nvmtl_m4_note_buffer(a, nvmtl_vk_buffer_address(&a->_b), a->_b.size);
     nvlog("newAccelerationStructureWithSize:%lu -> %p", (unsigned long)size, (__bridge void *)a); return a;
 }
 - (id<MTLAccelerationStructure>)newAccelerationStructureWithDescriptor:(MTLAccelerationStructureDescriptor *)desc {

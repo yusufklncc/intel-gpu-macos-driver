@@ -16,8 +16,8 @@
 #       video kit from an existing video kit folder DIR (lists/, groups.tsv, deqp-vk, vulkan/video/; the 4 Nov one is
 #       in the Sequoia backup, b580/cts-video), with this folder's runner and video-limits.tsv.
 #
-# Default --out: ~/hackintosh/work/ctsrefresh/kit (full) or ~/hackintosh/work/ctsrefresh/kit-video (video). The output
-# folder is replaced. Ends with SHA256SUMS of the kit (cts.sh check verifies it on the hackintosh).
+# Default --out: ./cts-kit (full) or ./cts-kit-video (video). The output folder is replaced.
+# Ends with SHA256SUMS of the kit (cts.sh check verifies it on the hackintosh).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 LISTS= CTSDIR= DEQP= DATA= VIDEO= OUT=
@@ -46,7 +46,7 @@ kit_sums() {   # SHA256SUMS of every kit file except itself and results
 }
 
 if [ -n "$VIDEO" ]; then
-	OUT=${OUT:-$HOME/hackintosh/work/ctsrefresh/kit-video}
+	OUT=${OUT:-$PWD/cts-kit-video}
 	for f in groups.tsv MANIFEST deqp-vk; do [ -f "$VIDEO/$f" ] || die "no $VIDEO/$f"; done
 	[ -d "$VIDEO/vulkan/video" ] || die "no $VIDEO/vulkan/video"
 	rm -rf "$OUT"; mkdir -p "$OUT/lists" "$OUT/cts"
@@ -60,7 +60,7 @@ if [ -n "$VIDEO" ]; then
 	{ grep -v '^kind ' "$VIDEO/MANIFEST"; echo "kind video"; } > "$OUT/MANIFEST"
 	kind=video
 else
-	OUT=${OUT:-$HOME/hackintosh/work/ctsrefresh/kit}
+	OUT=${OUT:-$PWD/cts-kit}
 	[ -n "$LISTS" ] || die "--lists DIR is needed (DIR/lists/<group>.txt.gz)"
 	[ -d "$LISTS/lists" ] && LISTS=$LISTS/lists
 	rm -rf "$OUT"; mkdir -p "$OUT/lists"

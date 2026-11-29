@@ -1,0 +1,2 @@
+# Optional skip list: one exact case name per line (dEQP-VK....). Empty by default: the goal is the full list without
+# hangs. Skipped cases are listed in results/<group>/skipped.txt and are not in the results.

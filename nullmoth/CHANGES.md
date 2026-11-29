@@ -275,6 +275,18 @@ Note: `kexts/NVRM/accel/iofam/`, `kexts/NVRM/accel/re/` and `kexts/NVRMAGDC/Appl
     Displays); `nvmtl_needs_visible_link_once` keeps its own cache. 187ca9e's per-process RM clock boost (reverted
     upstream by 3a59286) is not carried.
 
+- **Paths with no file-system form (0.1.8, Spotlight crash XR-164F1A39):** `-[NSString fileSystemRepresentation]`
+  raises for an empty string and for one with an embedded NUL or an unpaired UTF-16 surrogate. On 0.1.7 it raised inside
+  `nvmtl_store_file` (the temporary name of an AIR-cache store) while Spotlight loaded MPS kernels through
+  `newLibraryWithFile:`, and the exception crossed the plugin's C frames and MPS's C++ frames, where the unwinder
+  faulted. `nvmtl_fspath()` (`nvmtl_fspath.h`) converts with `-getFileSystemRepresentation:maxLength:` into a
+  `PATH_MAX` buffer and answers NULL instead of raising; a refusal is counted and logged with the characters outside
+  printable ASCII as `\uXXXX`. Every file-system form of the plugin goes through it (25 in `NVMTLLibraryLoad.m`, 5 in
+  `NVMTLDevice.m`): a store with no form is refused like any other (the folder is chosen again), a read or lookup
+  misses, and `newLibraryWithFile:`/`URL:` of such a path fails with its error. The AIR-cache chooser never picks a
+  folder the file calls cannot name, and the apple-twin lookup no longer passes a nil realpath string on. Host test:
+  `user/tests/plugin/fspath_check.m` (run by `build-intelxe.sh tests`).
+
 ### Translator (`translator/`)
 
 - **Structurizer:**

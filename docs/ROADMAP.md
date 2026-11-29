@@ -641,6 +641,7 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
   disconnected (12 Nov), so it is in WindowServer's first list and, with the knob, has its display pipe from the boot
   arm: a monitor plugged in later is a connection change, no WindowServer restart (untested with two monitors). Knob
   off, the boot arm leaves head 1 for `debug.nvaccelfb=3`, as before.
+- Native HDMI (TMDS on the C20 PHY: PLL, DDI in HDMI mode, AVI infoframe, SCDC scrambling, GMBUS EDID, HPD) for the B570 user's HDMI monitor, and whether a DP-to-HDMI converter works as the second head today: design and plan in [`design/DESIGN-hdmi.md`](design/DESIGN-hdmi.md) (29 Nov, research only).
 
 ### OpenGL through Zink
 - **Done, in the release packages from 0.1.2 (`-zink-gl.zip`):** Mesa's Zink for applications that open their OpenGL
@@ -767,6 +768,9 @@ translations deep. ANV is already on the machine (Zink uses it directly). The id
   on Windows or in CI and checked by `release/package.sh`.
 - **Next:** change a real EFI partition with it (only the helper's logic is tested, with the mounting faked) and boot
   from it; a code-signing certificate (SmartScreen and UAC show an unknown publisher until then).
+
+### macOS 27
+- Readiness research (29 Nov): macOS 27 is Apple silicon only and boots on PCs only through NullMoth's Liberator beta; our kexts, plugin and user space link against 27.2 unchanged (IOAcceleratorFamily2 vtables identical to 26.7.1), the platform and install path do not: [`design/DESIGN-macos27.md`](design/DESIGN-macos27.md).
 
 ## Other Xe2 (Battlemage) cards
 

@@ -52,6 +52,7 @@
 #include "xe_slpcboost.h"   // slpcboost: debug.intelxe.slpc_boost, the ten-second floor lease
 #include "xe_engact.h"      // engact: the GuC's engine activity statistics (sensors_raw v2)
 #include "xe_barrevoke.h"   // bar_revoke: CPU-mapped BOs leave the BAR window, their mappings redirected
+#include "xe_waitlat.h"     // dispatchlat: sync_spin_us, irq_wake
 
 static IOLock *gResLock, *gSchedLock, *gClientsLock, *gTlbLock, *gWaitLock;
 static IOLock *gFaultLock;   // rb7j: gFaultVms, every XeVm::faults, gFaultRing (taken alone, never with another lock)
@@ -218,12 +219,18 @@ static uint64_t nowNs() {
 // Every waiter sleeps on one generation counter; anything that may complete a wait bumps it (interrupt, G2H, syncobj
 // changes, queue teardown). The waiter reads the generation before testing its condition and sleeps only if it has not
 // moved, under gWaitLock, so no wakeup is lost between the test and the sleep.
+// dispatchlat: atomic, as the interrupt filter (xeIrqFilter, irq_wake) bumps it too without gWaitLock; a lost increment
+// could leave a waiter that read the filter's value asleep through this wakeup.
 static void wakeAll() {
 	IOLockLock(gWaitLock);
-	gWakeGen++;
+	__atomic_fetch_add(&gWakeGen, 1, __ATOMIC_SEQ_CST);
 	IOLockWakeup(gWaitLock, const_cast<uint32_t *>(&gWakeGen), false);
 	IOLockUnlock(gWaitLock);
 }
+// dispatchlat (xe_waitlat.h): debug.intelxe.irq_wake, sync_spin_us; counters in debug.intelxe.waitlat_stats
+int gIrqWake = 0, gSyncSpinUs = 0;
+static XeWaitLatStats gWl;
+static void wlAdd(uint64_t *c, uint64_t v) { __atomic_fetch_add(c, v, __ATOMIC_RELAXED); }
 
 static void g2hLog(const char *fmt, ...) __printflike(1, 2);
 static void faultQueue(const uint32_t *dw);   // rb7j: GuC page faults (after vmCreate)
@@ -3594,7 +3601,7 @@ static void jtCollect(XeQueue *q) {
 	if (s.gen != gSlotGen[q->slot] || (int32_t)(seqnoOf(q->slot) - s.seq) < 0) { gJtSkipped++; return; }
 	auto *t = static_cast<volatile uint32_t *>(gJtMem->getBytesNoCopy()) + q->slot * 4;
 	flushRange(const_cast<uint32_t *>(t), 16);
-	const uint32_t a = t[0], b = t[1], c = t[2], d = t[3], irq = gJtIrqTs, wake = gJtWakeTs;
+	const uint32_t a = t[0], b = t[1], c = t[2], d = t[3], wake = gJtWakeTs, irq = xeJtIrqFor(d, gJtIrqTs, wake);
 	// exec ioctl -> GuC told, -> ring start, invalidation, batch, end flush, -> interrupt handled, -> waiter awake
 	const uint32_t v[7] = { s.subTs - s.execTs, a - s.subTs, b - a, c - b, d - c, irq - d, wake - irq };
 	for (uint32_t i = 0; i < 7; i++) if (v[i] > 0x7fffffff) { gJtSkipped++; return; }   // out of order: not this job's
@@ -5123,9 +5130,33 @@ void xeShutdown() {
 // (rb8e) bind user fences wait for a clear.
 void xeIrqEvent(bool gtEvent) {
 	if (!gtEvent) return;
-	if (gJobTime && gJtEngBase) gJtIrqTs = jtNow(gJtEngBase);
+	if (gJobTime && gJtEngBase && !gIrqWake) gJtIrqTs = jtNow(gJtEngBase);   // irq_wake: the filter stamped it
 	wakeAll();
 	if (gSchedHead || gNDef || gUfaN) schedKick();
+}
+
+// dispatchlat: the MSI's filter routine (IntelXe::irqInit, IOFilterInterruptEventSource), in primary interrupt context:
+// no lock may be taken and nothing may sleep. With irq_wake 1 every waiter is woken here, before the work loop thread
+// runs irqHandle (its MMIO acknowledges and its wakeAll still follow: a wakeup lost to the race between a waiter's
+// generation test and its sleep, which gWaitLock closes for wakeAll only, costs what it costs without the knob). The
+// interrupt is not identified here (that needs the acknowledging reads): a display or G2H interrupt wakes the waiters
+// too, and they test their condition and sleep again. IOLockWakeup does not take the lock (thread_wakeup_prim).
+void xeIrqFilter() {
+	wlAdd(&gWl.filterIrqs, 1);
+	if (!gIrqWake || !gWaitLock) return;
+	if (gJobTime && gJtEngBase) gJtIrqTs = jtNow(gJtEngBase);   // one MMIO read, only while timing jobs
+	__atomic_fetch_add(&gWakeGen, 1, __ATOMIC_SEQ_CST);
+	IOLockWakeup(gWaitLock, const_cast<uint32_t *>(&gWakeGen), false);
+	wlAdd(&gWl.earlyWakes, 1);
+}
+
+int xeWaitLatString(char *b, size_t len) {
+	const uint64_t sp = __atomic_load_n(&gWl.spins, __ATOMIC_RELAXED), hit = __atomic_load_n(&gWl.spinHits, __ATOMIC_RELAXED),
+		ns = __atomic_load_n(&gWl.spinNs, __ATOMIC_RELAXED);
+	return snprintf(b, len, "irq_wake %d sync_spin_us %d; filter irqs %llu early wakes %llu; spins %llu hits %llu "
+		"(%llu.%llu us average) skipped %llu",
+		gIrqWake, gSyncSpinUs, __atomic_load_n(&gWl.filterIrqs, __ATOMIC_RELAXED), __atomic_load_n(&gWl.earlyWakes, __ATOMIC_RELAXED),
+		sp, hit, sp ? ns / sp / 1000 : 0, sp ? ns / sp % 1000 / 100 : 0, __atomic_load_n(&gWl.spinSkipped, __ATOMIC_RELAXED));
 }
 
 // ─── queue teardown (guc_exec_queue_fini / __guc_exec_queue_destroy): closed queues go to the reaper thread call,
@@ -10355,6 +10386,37 @@ static void clientQueueReport(XeClientState *c, uint32_t round) {
 	IOLockUnlock(gSchedLock);
 }
 
+// dispatchlat: debug.intelxe.sync_spin_us (xe_waitlat.h). The fence each handle stands for now (a binary syncobj's one
+// fence, a timeline's first at or above the point: drm_syncobj_array_wait_timeout also takes the fence once and
+// waits on it, drm_syncobj.c:1081-1095) is polled with the client lock dropped, until the condition holds or the poll's time is up;
+// then the wait goes on as before and decides under the locks. Only queue seqno fences (fenceSignaled reads the slot
+// and its generation, no lock); a handle without a fence yet, a sync file of several fences, a bind or TLB fence: no poll.
+static void syncSpin(XeClientState *c, const uint32_t *h, const uint64_t *pt, uint32_t count, bool all, int64_t timeoutAbs) {
+	XeFence f[kXeSpinMaxFences];
+	bool ok = count <= kXeSpinMaxFences;
+	for (uint32_t i = 0; ok && i < count; i++) {
+		auto *so = static_cast<XeSyncobj *>(c->syncs.get(h[i]));
+		if (!so) { ok = false; break; }
+		SyncGuard g(so);
+		ok = (pt[i] || syncBinSpan(so) == 1) && syncFind(so, pt[i], &f[i]) && f[i].slot < kSlots;
+	}
+	if (!ok) { wlAdd(&gWl.spinSkipped, 1); return; }
+	const uint64_t t0 = nowNs(), until = xeSpinUntil(t0, gSyncSpinUs, timeoutAbs);
+	if (!until) return;
+	IOLockUnlock(c->lock);
+	bool met = false;
+	for (;;) {
+		uint32_t n = 0;
+		for (uint32_t i = 0; i < count; i++) n += fenceSignaled(f[i]);
+		if ((met = xeSpinMet(n, count, all)) || c->dying || nowNs() >= until) break;
+		for (int k = 0; k < 8; k++) __builtin_ia32_pause();
+	}
+	IOLockLock(c->lock);
+	wlAdd(&gWl.spins, 1);
+	if (met) wlAdd(&gWl.spinHits, 1);
+	wlAdd(&gWl.spinNs, nowNs() - t0);
+}
+
 static int syncobjWait(XeClientState *c, uint64_t handles, uint64_t points, uint32_t count, uint32_t flags,
 	int64_t timeout, uint32_t *first) {
 	if (count == 0 || count > 64) return EINVAL;
@@ -10376,6 +10438,7 @@ static int syncobjWait(XeClientState *c, uint64_t handles, uint64_t points, uint
 			XeFence f;
 			if (!syncFind(so, pt[i], &f) && (pt[i] ? syncValue(so) < pt[i] : true)) return EINVAL;   // point 0: no fence
 		}
+	if (gSyncSpinUs > 0 && !avail) syncSpin(c, h, pt, count, all, timeout);
 	bool gone = false;
 	// in 30 s pieces: a wait still going after one says, in the kernel log, what the client's queues are doing (a fence
 	// that never signals: a job still in a FIFO behind its in-fences, one on the hardware, a ban)

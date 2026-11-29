@@ -326,12 +326,21 @@ static void nvmtl_ws_mark_pending(NVMTLCommandBuffer *cb) {
     NVMTLSurfaceHolds *holds = [NVMTLSurfaceHolds new];
     holds->ids = ids; holds->early = nvmtl_ws_surface_wait();
     if (holds->early) {
+        // One kernel mark per surface plane per commit (nullmoth 3.0, 605d63a, #566). A surface that several parts of this
+        // command buffer write, or that several textures (views, planes' wrappers) share, was marked once for each of
+        // them, back to back with no GPU or CPU work between: each mark is an ioctl that takes the accelerator lock, and
+        // WindowServer pays them on every composite. The first mark's answer stands for the rest of this loop, and each
+        // texture still acts on it (dirtied, or demoted when the answer is -2).
         NSMutableSet *dirtied = [NSMutableSet new];
+        NSMutableDictionary<NSNumber *, NSNumber *> *marked = [NSMutableDictionary new];
         for (NVMTLSubmissionPart *part in cb->_parts) {
             if (![part isKindOfClass:[NVMTLSubmissionPart class]]) continue;
             for (NVMTLTexture *t in part->surfaces)
                 if (t->_surf && (t->_vramOn || t->_svDemoted)) {
-                    const int m = nvmtl_vk_surface_dirty((uint32_t)IOSurfaceGetID(t->_surf), (uint32_t)t->_plane);
+                    const uint32_t sid = (uint32_t)IOSurfaceGetID(t->_surf), plane = (uint32_t)t->_plane;
+                    NSNumber *key = @(((uint64_t)sid << 8) | (plane & 0xffu)), *done = marked[key];
+                    if (!done) { done = @(nvmtl_vk_surface_dirty(sid, plane)); marked[key] = done; }
+                    const int m = done.intValue;
                     if (!m) [dirtied addObject:t];
                     else if (m == -2) nvmtl_texture_demote(t);   // rb7f: CPU-read surface, copied out at surface-out now
                 }

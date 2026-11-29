@@ -52,6 +52,13 @@ pub(super) fn inline_direct_function_pointer_consumers(
 /// Every non-recursive internal call inlined into its caller, for the last emission attempt: a pointer the entry stores into
 /// a field of a local object and a helper loads back (Blender's MTLShaderComputeImpl: a threadgroup array's address in a
 /// member, read in `main`) only resolves once the store and the load are in one function. None when nothing changes.
+/// The same whole-module inline without the shape gate, for the retry after a refusal that names a value which could
+/// not cross a helper call (lib.rs needs_helper_inline): inlining keeps the program's meaning, and the alternative is a
+/// refused pipeline.
+pub(super) fn inline_all_internal_calls_ungated(san_ll: &str) -> Option<String> {
+    try_inline(san_ll, None).filter(|out| out != san_ll)
+}
+
 pub(super) fn inline_all_internal_calls(san_ll: &str) -> Option<String> {
     if !entry_stores_qualified_pointer_argument(san_ll) {
         return None;
@@ -479,7 +486,30 @@ fn arg_value_token(chunk: &str) -> Option<String> {
     if last.starts_with('%') {
         return Some(last.to_string());
     }
+    // A constant expression is its keyword and a parenthesized operand list: `<3 x float> noundef splat (float 1.0)`
+    // (LLVM 20+ prints vector splats so; VFX's vfx_rt_direct_lighting_reservoir2 passes one to a helper). The last
+    // token alone, `(float 1.0)`, substituted into the inlined body was "malformed typed value". Keep the keyword and
+    // the flags between it and the operands.
+    if last.starts_with('(') && toks.len() >= 2 {
+        const FLAGS: &[&str] = &["inbounds", "nuw", "nsw", "nusw", "exact"];
+        let mut first = toks.len() - 1;
+        while first > 0 && FLAGS.contains(&toks[first - 1]) {
+            first -= 1;
+        }
+        if first > 0 && toks[first - 1].chars().all(|c| c.is_ascii_lowercase()) && !is_arg_attribute(toks[first - 1]) {
+            return Some(toks[first - 1..].join(" "));
+        }
+    }
     Some(last.to_string())
+}
+
+/// Parameter attributes that may stand right before a call argument's value.
+fn is_arg_attribute(tok: &str) -> bool {
+    matches!(
+        tok,
+        "noundef" | "nonnull" | "noalias" | "nocapture" | "readonly" | "writeonly" | "signext" | "zeroext" | "inreg"
+            | "returned" | "immarg" | "nofree" | "nofpclass"
+    )
 }
 
 fn strip_leading_word<'a>(s: &'a str, words: &[&str]) -> &'a str {
@@ -1481,6 +1511,18 @@ fn is_phi_line(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_splat_argument_keeps_its_keyword() {
+        let args = parse_call_args(
+            "ptr addrspace(2) noundef align 16 %359, <3 x float> noundef %186, <3 x float> noundef splat (float 1.000000e+00), i32 7",
+        )
+        .unwrap();
+        assert_eq!(args, vec!["%359", "%186", "splat (float 1.000000e+00)", "7"]);
+        // negative control: a plain constant and a value after attributes stay the last token
+        assert_eq!(arg_value_token("float noundef 1.000000e+00").unwrap(), "1.000000e+00");
+        assert_eq!(arg_value_token("ptr nonnull align 16 dereferenceable(16) %20").unwrap(), "%20");
+    }
 
     #[test]
     fn repeated_inlining_starts_after_existing_namespace() {

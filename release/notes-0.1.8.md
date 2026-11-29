@@ -52,6 +52,11 @@ update.
   page shows the port as a PCI bridge under its root port. The guide explains it, and that System Information's
   "Gen1 x1" for the GPU is the link inside the card's own switch (the slot's link is in the diagnostics report's
   summary).
+- **Camera previews in the Metal driver.** The Metal driver refused the two 4:2:2 pixel formats CoreVideo hands camera
+  frames to Metal in (`GBGR422`, `BGRG422`), so a camera preview drawn through Metal stayed black. It now makes them as
+  nullmoth does: a texture holding the decoded colours, filled by the CPU or by a small GPU conversion pass. On by
+  default; `NVMTL_YUV422=0` in `/Library/GPUBundles/nvmtl/nvrm610.conf` turns it off. Checked on the build Mac (host
+  test; the GPU test passes on Apple's own driver); not yet run on the B580.
 
 ### Packages
 
@@ -67,8 +72,8 @@ update.
 | `xe-probe-stick-0.1.0.img.zip` | optional, experimental: the Xe probe stick's image, for Intel GPUs the driver does not support yet (the same image as since 0.1.5) | write it to a USB stick |
 
 Rebuilt for 0.1.8: `IntelXe.kext`, `IntelXeFB.kext`, the Metal driver (both copies) and the shader translator (nullmoth
-3.0/3.1, the Spotlight fix), Mesa's Vulkan driver (patch `0110`, Chromium's GPU sandbox), `NMXAccel.kext` (a new
-diagnostic), IntelXe Manager (macOS and Windows: the three-level SSDT-ARCOFF; macOS: the report fixes); `efi.sh` and
+3.0/3.1, the Spotlight fix), Mesa's Vulkan driver (patch `0110`, Chromium's GPU sandbox), `NMXAccel.kext` (new
+diagnostics, an opt-in present switch), IntelXe Manager (macOS and Windows: the three-level SSDT-ARCOFF; macOS: the report fixes); `efi.sh` and
 `IntelXe-EFI.ps1` changed with it. Rebuilt from unchanged sources for its version: `HybridPM.kext`. The same files as in
 0.1.7: `NMXAGDC.kext`, the video plug-ins and FFmpeg (`SOURCES.md` in each package lists every binary).
 
@@ -121,6 +126,12 @@ first.
 - Mesa's Vulkan driver: Chrome, Edge and other Chromium 157+ browsers had no GPU acceleration, because their GPU
   sandbox no longer lets Mesa create its shared-memory file in the temp folder; Mesa now creates it in the folder the
   sandbox allows (patch `0110`, issue #11).
+- The Metal driver: camera previews through Metal stayed black (4:2:2 textures, above).
+- The Metal driver's Metal 4 layer (still opt-in: `NVMTL_METAL4=1`): commit feedback handlers no longer crash the app,
+  depth and stencil tests work in Metal 4 render passes, a pass split across command buffers keeps all its parts,
+  acceleration structures are built, refitted, copied and compacted (before, a build was dropped and the other calls
+  aborted the app) and bound through argument tables, and the tensor copies no longer abort the app. Host-tested
+  (`user/tests/plugin/m4_host.m`) and run on Apple's own driver (`user/tests/metal/mtl4_e2e.m`); not yet run on the B580.
 - `efi.sh`, `IntelXe-EFI.ps1` and IntelXe Manager: no `SSDT-ARCOFF` on boards whose card upstream port has no ACPI
   name (B550, issue #1, above). `efi.sh` also recognises our table when it is loaded but not in the EFI it writes to.
 
@@ -156,13 +167,35 @@ first.
   semaphore does); before, only the system-memory mailbox was flushed. No fault has been traced to it.
 - nullmoth 3.0/3.1: what was taken and what was left out, and the plugin's non-throwing path conversion
   (`nvmtl_fspath.h`, host test `user/tests/plugin/fspath_check.m`), are in `nullmoth/CHANGES.md`.
+- Latency of a small GPU job's completion (all off by default, for A/B tests; not yet run on the B580):
+  `debug.intelxe.irq_wake=1` wakes the waiters from the interrupt filter, before the work loop runs;
+  `debug.intelxe.sync_spin_us=N` (at most 1000) lets a syncobj wait that would sleep poll its fences for up to N us
+  first; `debug.intelxe.waitlat_stats` counts both. In the Metal driver, `NVMTL_FENCE_RESET_LATE=1` resets a command
+  buffer's fence after its completion is published, and `NVMTL_DONE_SPIN_US=N` lets `waitUntilCompleted` poll for up to
+  N us before it sleeps. Not behind a switch: `IntelXe.kext` now takes its interrupt through a filter interrupt source
+  (the filter only counts unless `irq_wake` is 1); the boot-arg `-intelxe_noirqfilter` restores the plain source. Host
+  test `kernel/IntelXe/tests/waitlat_test.cpp`; `user/tests/metal/mtl_lat.m gbsync` measures it on the device.
+- The fixed cost of a presented frame (all off by default; not yet run on the B580): `debug.intelxefb_flip_first=1`
+  completes the flip in flight before the vblank clients are called; `debug.nmxaccel_finish_direct=1` (or the boot-arg
+  `nmxfindirect=1` / NVRAM `nmx-finish-direct=1`) finishes a frame with nothing queued behind it on the vblank thread,
+  without the worker's wake-up (`debug.nmxaccel_finish_direct_frames` counts them); `debug.intelxe.l2flush_fw=1` takes
+  only the GT forcewake domain for the L2 flush before a flip, as Linux does; `debug.intelxe.l2flush_us` times that
+  flush. The diagnostics report collects them. Host tests `kernel/IntelXe/tests/l2flush_test.cpp` and
+  `nullmoth/kexts/NVRM/accel/tests/nmx_finish_route_test.cpp`; details in `kernel/README.md`.
+- Scaled display modes (issue #10), off by default and not yet tried on any panel: with the boot-arg
+  `intelxefb_gpuscale=1` or NVRAM `intelxefb-gpuscale=1` (read at startup; `debug.intelxefb_gpuscale` shows it), a
+  driver mode smaller than the panel and of the panel's shape is offered as GPU scaled, as the HiDPI modes are:
+  WindowServer scales it and the display plane stays at the panel's size. Not behind the switch: when a mode change
+  turns the plane scaler off, it is now detached after the plane is armed, as Linux does (before, ahead of it). Host
+  test `kernel/IntelXeFB/tests/scale_test.cpp`.
 - Measured and left as they are: the GuC low-latency hint stays off by default and `ANV_UFENCE` stays opt-in (neither
   moved Geekbench 7 OpenCL on 0.1.7's stack); Zink's descriptor buffers and descriptor sets now cost the same on ANV
   (`docs/design/DESIGN-zink-gpu-gap.md`, section 7).
 
 ### Known issues
 
-- **This release on the B580 as a package:** TODO (release candidate run).
+- **This release on the B580 as a package:** TODO (release candidate run). The camera preview, Metal 4, latency,
+  present-path and scaled-mode changes have not yet run on the B580.
 - **A rarer GPU fault with Safari open is still open:** on 17 November the release candidate's kernel driver still met
   `MEMORY_CAT_ERROR`s during Geekbench 7 OpenCL with Safari open, in another app's work, some with a GPU reset: about 4
   of 45 runs (0.1.7: 5 of 6 runs). It does not follow the pattern of the fault fixed above (no invalidation in the
@@ -179,7 +212,9 @@ first.
   choose a fixed refresh rate and please send a report; `sudo sysctl debug.intelxefb_vrr_window=2` restores the old
   behaviour until the next restart.
 - **A scaled 2560x1440 mode on a 4K panel garbles the output** (issue #10, since 0.1.4); we are waiting for the
-  reporter's diagnostics. Until then use the panel's native mode or another scaled mode.
+  reporter's diagnostics. A candidate fix is in, behind a switch and not yet tried on any panel:
+  `sudo nvram intelxefb-gpuscale=1` and a restart let WindowServer scale such modes on the GPU (For developers);
+  `sudo nvram -d intelxefb-gpuscale` undoes it. Otherwise use the panel's native mode or another scaled mode.
 - **Phase 4 on a 3440x1440 panel** (issue #7) is checked by the host test but has not yet run on such a panel. If a
   screenshot shows an old frame, `NVMTL_SCANOUT_READBACK=1` in `/Library/GPUBundles/nvmtl/nvrm610.conf` restores the
   full readback (WindowServer takes it at the next restart); please report it.

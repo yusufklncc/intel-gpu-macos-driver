@@ -55,6 +55,12 @@ Güncellerken EFI'deki `IntelXe.kext`'i değiştirin.
   kök portunun altındaki bir PCI köprüsü olarak gösteriyor. Rehber bunu ve Sistem Bilgisi'nin GPU için gösterdiği
   "Gen1 x1"in kartın kendi anahtarının içindeki bağlantı olduğunu açıklıyor (yuvanın bağlantısı tanılama raporunun
   özetinde).
+- **Metal sürücüsünde kamera önizlemeleri.** Metal sürücüsü, CoreVideo'nun kamera karelerini Metal'e verdiği iki 4:2:2
+  piksel biçimini (`GBGR422`, `BGRG422`) reddediyordu; bu yüzden Metal ile çizilen bir kamera önizlemesi siyah
+  kalıyordu. Artık bunları nullmoth'taki gibi oluşturuyor: çözülmüş renkleri tutan bir doku, CPU ya da küçük bir GPU
+  dönüştürme geçişi tarafından dolduruluyor. Varsayılan olarak açık; `/Library/GPUBundles/nvmtl/nvrm610.conf` içindeki
+  `NVMTL_YUV422=0` kapatır. Derleme Mac'inde denetlendi (host testi; GPU testi Apple'ın kendi sürücüsünde geçiyor);
+  B580'de henüz çalışmadı.
 
 ### Paketler
 
@@ -71,7 +77,7 @@ Güncellerken EFI'deki `IntelXe.kext`'i değiştirin.
 
 0.1.8 için yeniden derlenenler: `IntelXe.kext`, `IntelXeFB.kext`, Metal sürücüsü (iki kopyası da) ve shader çeviricisi
 (nullmoth 3.0/3.1, Spotlight düzeltmesi), Mesa'nın Vulkan sürücüsü (`0110` yaması, Chromium'un GPU sandbox'ı),
-`NMXAccel.kext` (yeni bir tanılama), IntelXe Manager (macOS ve Windows: üç seviyeli SSDT-ARCOFF; macOS: rapor
+`NMXAccel.kext` (yeni tanılamalar, isteğe bağlı bir sunum anahtarı), IntelXe Manager (macOS ve Windows: üç seviyeli SSDT-ARCOFF; macOS: rapor
 düzeltmeleri); `efi.sh` ve `IntelXe-EFI.ps1` de bununla değişti. Değişmeyen kaynaklardan yalnızca sürüm numarası için
 yeniden derlenen: `HybridPM.kext`. 0.1.7'dekilerle aynı dosyalar: `NMXAGDC.kext`, video eklentileri ve FFmpeg (her
 paketteki `SOURCES.md` bütün ikili dosyaları listeliyor).
@@ -127,6 +133,13 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
 - Mesa'nın Vulkan sürücüsü: Chrome, Edge ve diğer Chromium 157+ tarayıcılarda GPU hızlandırması yoktu, çünkü GPU
   sandbox'ları artık Mesa'nın paylaşımlı bellek dosyasını geçici klasörde oluşturmasına izin vermiyor; Mesa onu artık
   sandbox'ın izin verdiği klasörde oluşturuyor (`0110` yaması, issue #11).
+- Metal sürücüsü: Metal ile çizilen kamera önizlemeleri siyah kalıyordu (4:2:2 dokular, yukarıda).
+- Metal sürücüsünün Metal 4 katmanı (hâlâ isteğe bağlı: `NVMTL_METAL4=1`): commit geri bildirim işleyicileri artık
+  uygulamayı çökertmiyor, Metal 4 render geçişlerinde derinlik ve stencil testleri çalışıyor, komut tamponlarına
+  bölünmüş bir geçiş bütün parçalarını koruyor, hızlandırma yapıları oluşturuluyor, yenileniyor, kopyalanıp
+  sıkıştırılıyor (önceden oluşturma atlanıyor, diğer çağrılar uygulamayı durduruyordu) ve argüman tablolarıyla
+  bağlanıyor; tensör kopyaları da artık uygulamayı durdurmuyor. Host testinden geçti (`user/tests/plugin/m4_host.m`) ve
+  Apple'ın kendi sürücüsünde çalıştı (`user/tests/metal/mtl4_e2e.m`); B580'de henüz çalışmadı.
 - `efi.sh`, `IntelXe-EFI.ps1` ve IntelXe Manager: kartın upstream portunun ACPI adı olmayan anakartlarda `SSDT-ARCOFF`
   yoktu (B550, issue #1, yukarıda). `efi.sh` ayrıca tablomuz yüklü olup yazdığı EFI'de olmadığında da onu tanıyor.
 
@@ -167,13 +180,37 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
   görülmedi.
 - nullmoth 3.0/3.1: neyin alınıp neyin dışarıda bırakıldığı ve eklentinin istisna fırlatmayan yol dönüşümü
   (`nvmtl_fspath.h`, host testi `user/tests/plugin/fspath_check.m`) `nullmoth/CHANGES.md` içinde.
+- Küçük bir GPU işinin tamamlanma gecikmesi (hepsi varsayılan olarak kapalı, A/B testleri için; B580'de henüz
+  çalışmadı): `debug.intelxe.irq_wake=1` bekleyenleri iş döngüsünden önce, kesme filtresinden uyandırıyor;
+  `debug.intelxe.sync_spin_us=N` (en çok 1000) uyuyacak bir syncobj beklemesinin önce N us'ye kadar fence'lerini
+  yoklamasını sağlıyor; `debug.intelxe.waitlat_stats` ikisini de sayıyor. Metal sürücüsünde `NVMTL_FENCE_RESET_LATE=1`
+  bir komut tamponunun fence'ini tamamlanması duyurulduktan sonra sıfırlıyor, `NVMTL_DONE_SPIN_US=N` de
+  `waitUntilCompleted`'ın uyumadan önce N us'ye kadar yoklamasını sağlıyor. Bir anahtara bağlı olmayan değişiklik:
+  `IntelXe.kext` kesmesini artık bir filtre kesme kaynağıyla alıyor (`irq_wake` 1 değilse filtre yalnızca sayıyor);
+  `-intelxe_noirqfilter` boot-arg'ı düz kaynağı geri getirir. Host testi `kernel/IntelXe/tests/waitlat_test.cpp`;
+  `user/tests/metal/mtl_lat.m gbsync` cihazda ölçüyor.
+- Sunulan bir karenin sabit maliyeti (hepsi varsayılan olarak kapalı; B580'de henüz çalışmadı):
+  `debug.intelxefb_flip_first=1` yoldaki flip'i vblank istemcileri çağrılmadan önce tamamlıyor;
+  `debug.nmxaccel_finish_direct=1` (ya da `nmxfindirect=1` boot-arg'ı / NVRAM `nmx-finish-direct=1`) arkasında sırada
+  kare olmayan bir kareyi işçinin uyanmasını beklemeden vblank iş parçacığında bitiriyor
+  (`debug.nmxaccel_finish_direct_frames` bunları sayıyor); `debug.intelxe.l2flush_fw=1` bir flip'ten önceki L2
+  boşaltması için Linux'taki gibi yalnızca GT forcewake alanını alıyor; `debug.intelxe.l2flush_us` bu boşaltmanın
+  süresini ölçüyor. Tanılama raporu bunları topluyor. Host testleri `kernel/IntelXe/tests/l2flush_test.cpp` ve
+  `nullmoth/kexts/NVRM/accel/tests/nmx_finish_route_test.cpp`; ayrıntılar `kernel/README.md` içinde.
+- Ölçeklenmiş ekran modları (issue #10), varsayılan olarak kapalı ve henüz hiçbir panelde denenmedi:
+  `intelxefb_gpuscale=1` boot-arg'ı ya da NVRAM `intelxefb-gpuscale=1` ile (açılışta okunur; `debug.intelxefb_gpuscale`
+  gösterir) panelden küçük ve panelle aynı en-boy oranındaki bir sürücü modu, HiDPI modları gibi GPU'da ölçeklenen bir
+  mod olarak sunuluyor: WindowServer onu ölçekliyor, ekran düzlemi panelin boyutunda kalıyor. Anahtara bağlı olmayan
+  değişiklik: bir mod değişikliği düzlem ölçekleyicisini kapattığında ölçekleyici artık Linux'taki gibi düzlem
+  etkinleştirildikten sonra ayrılıyor (önceden ondan önce). Host testi `kernel/IntelXeFB/tests/scale_test.cpp`.
 - Ölçülüp olduğu gibi bırakılanlar: GuC düşük gecikme ipucu varsayılan olarak kapalı kalıyor, `ANV_UFENCE` isteğe bağlı
   kalıyor (ikisi de 0.1.7'nin yığınında Geekbench 7 OpenCL'i değiştirmedi); Zink'in descriptor buffer'ları ile
   descriptor set'leri ANV'de artık aynı maliyette (`docs/design/DESIGN-zink-gpu-gap.md`, 7. bölüm).
 
 ### Bilinen sorunlar
 
-- **Bu sürüm B580'de paket olarak:** TODO (sürüm adayı koşusu).
+- **Bu sürüm B580'de paket olarak:** TODO (sürüm adayı koşusu). Kamera önizlemesi, Metal 4, gecikme, sunum yolu ve
+  ölçeklenmiş mod değişiklikleri B580'de henüz çalışmadı.
 - **Safari açıkken daha seyrek bir GPU hatası hâlâ açık:** 17 Kasım'da sürüm adayının çekirdek sürücüsü, Safari
   açıkken Geekbench 7 OpenCL sırasında başka bir uygulamanın işinde yine `MEMORY_CAT_ERROR`'lar aldı, bazıları bir GPU
   sıfırlamasıyla: yaklaşık 45 koşunun 4'ünde (0.1.7: 6 koşunun 5'i). Yukarıda düzeltilen hatanın örüntüsüne uymuyor
@@ -190,7 +227,10 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
   takılıyorsa sabit bir yenileme hızı seçin ve lütfen rapor gönderin; `sudo sysctl debug.intelxefb_vrr_window=2` eski
   davranışı bir sonraki yeniden başlatmaya kadar geri getirir.
 - **4K bir panelde ölçeklenmiş 2560x1440 mod görüntüyü bozuyor** (issue #10, 0.1.4'ten beri); bildirenin tanılama
-  verilerini bekliyoruz. O zamana kadar panelin kendi modunu ya da başka bir ölçeklenmiş modu kullanın.
+  verilerini bekliyoruz. Bir anahtarın arkasında, henüz hiçbir panelde denenmemiş bir düzeltme adayı var:
+  `sudo nvram intelxefb-gpuscale=1` ve yeniden başlatma, WindowServer'ın bu modları GPU'da ölçeklemesini sağlıyor
+  (Geliştiriciler için); `sudo nvram -d intelxefb-gpuscale` geri alır. Bunun dışında panelin kendi modunu ya da başka bir
+  ölçeklenmiş modu kullanın.
 - **3440x1440 bir panelde 4. aşama** (issue #7) host testinde denetleniyor ama henüz böyle bir panelde çalışmadı. Bir
   ekran görüntüsü eski bir kare gösterirse `/Library/GPUBundles/nvmtl/nvrm610.conf` içindeki
   `NVMTL_SCANOUT_READBACK=1` tam okumayı geri getirir (WindowServer bir sonraki yeniden başlatmada alır); lütfen

@@ -9627,7 +9627,7 @@ index 0825247..d5cc33a 100644
     return ret;
  }
 diff --git a/src/util/anon_file.c b/src/util/anon_file.c
-index 0cb6cfa..ec62c3b 100644
+index 0cb6cfa..a90b874 100644
 --- a/src/util/anon_file.c
 +++ b/src/util/anon_file.c
 @@ -101,7 +101,63 @@ create_tmpfile_cloexec(char *tmpname)
@@ -9714,7 +9714,7 @@ index 0cb6cfa..ec62c3b 100644
      if (n < 0)
         return NULL;
      mesa_logd("%s: XDG_RUNTIME_DIR not set; falling back to temp dir %s",
-@@ -209,10 +267,30 @@ os_create_anonymous_file(int64_t size, const char *debug_name)
+@@ -209,10 +267,51 @@ os_create_anonymous_file(int64_t size, const char *debug_name)
       * If preferred API failed (or not included in this build),
       * fall back to using a file in a temporary dir
       */
@@ -9733,6 +9733,27 @@ index 0cb6cfa..ec62c3b 100644
 +
 +            if (path) {
 +                fd = create_tmpfile_in_dir(path, debug_name);
++                /*
++                 * Chrome's GPU process (Chromium 157 and later, with the
++                 * WebNNCompilerProcess and MacSandboxRestrictGpuDarwinUserDirs
++                 * features on by default) may not create files in the
++                 * per-user temporary directory itself, nor in /tmp, but may
++                 * create, write and unlink them in its TemporaryItems
++                 * subdirectory (sandbox/policy/mac/gpu.sb,
++                 * allow-webnn-temp-dir). Without a file there,
++                 * anv_state_table_init() failed, vkCreateDevice() returned
++                 * VK_ERROR_INITIALIZATION_FAILED and Chrome had no Metal
++                 * device. The file is unlinked at once, as above.
++                 */
++                if (fd == -1) {
++                    char *items;
++
++                    if (asprintf(&items, "%s/TemporaryItems", path) >= 0 && items) {
++                        if (mkdir(items, 0700) == 0 || errno == EEXIST)
++                            fd = create_tmpfile_in_dir(items, debug_name);
++                        free(items);
++                    }
++                }
 +                free(path);
 +            }
 +        }
@@ -9746,7 +9767,7 @@ index 0cb6cfa..ec62c3b 100644
  
          path = get_or_create_user_temp_dir();
          if (!path) {
-@@ -220,20 +298,9 @@ os_create_anonymous_file(int64_t size, const char *debug_name)
+@@ -220,20 +319,9 @@ os_create_anonymous_file(int64_t size, const char *debug_name)
              return -1;
          }
  

@@ -912,7 +912,7 @@ static int nvmtl_vk_initialize(void)
     if (er != VK_SUCCESS || !n) {
         nvlog("vk: zero physical devices through this ICD — vkEnumeratePhysicalDevices -> VkResult %d, count %u, in %s (uid %u euid %u): %s",
               (int)er, n, getprogname(), (unsigned)getuid(), (unsigned)geteuid(),
-              er != VK_SUCCESS ? "the ENUMERATION failed, so NVK could not reach the device (not an absent GPU)"
+              er != VK_SUCCESS ? "the enumeration FAILED, so the driver could not reach the device (not an absent GPU)"
                                : "the enumeration SUCCEEDED and found no device through this ICD");
         return -1; }
     nvlog("vk: pdev %u physical device(s) through this ICD (VkResult %d)", n, (int)er);

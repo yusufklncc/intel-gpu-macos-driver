@@ -109,6 +109,10 @@ Note: `kexts/NVRM/accel/iofam/`, `kexts/NVRM/accel/re/` and `kexts/NVRMAGDC/Appl
   `nmxScanout` op 4, NMXScanout version 4; host test `tests/nmx_vbldue_test.cpp`), and if the frame is still running
   then it calls IntelXe.kext's `intelxeDispBoost` once (as i915's `intel_display_rps_boost_after_vblank`). Counters
   `debug.nmxaccel_vbl_miss`, `_vbl_due`, `_vbl_nophase`, `_vbl_unknown`, `_vbl_boost_fail`.
+- **Present stages (0.1.8, wake60):** `debug.nmxaccel_present_us` prints each stage of a presented frame in us (n, avg,
+  max): the gap between presents, the worker's start, the wait for the GPU work, the L2 write-back, armed -> on the
+  panel, the worker's hop after it, and the whole; any write resets it (`nmx_present_stats.h`, new; host test
+  `tests/nmx_present_stats_test.cpp`). It only measures: nothing changes how frames are paced.
 - **`iofam/IOAccelSurface.h`, `iofam/IOAccelLegacySurface.h`:** one line each. `submitCopyForward` and `set_shape_backing_length_ext` return `IOReturn` (not `void`), which matches the family and lets the override report a result.
 
 ### NMXAGDC (`kexts/NVRMAGDC/nvrm-agdc.cpp`, `nvrm-agdc-k5.h`, `Info-NMX-IntelXe.plist`)

@@ -43,10 +43,16 @@ struct SSVStatus {
     var loadedFrom: String?           // NMXAccel's NMXMetalPluginFrom
     var packageScript: URL?           // the package's ssv-install.sh, when the package has one
 
-    enum State { case absent, gone, otherRelease, notUsed, shadowed, inUse, notPackage, pending }
+    // gone: not on the booted system volume, installed for another macOS build (an update replaced the system volume).
+    // notBooted: not on it, installed for this very build: macOS started from a boot snapshot without it (the restart after
+    // ssv-install.sh --apply did not boot the snapshot it blessed, or something booted the sealed one again); no update did it.
+    enum State { case absent, gone, notBooted, otherRelease, notUsed, shadowed, inUse, notPackage, pending }
     var state: State {
         if pending { return .pending }
-        if !installed { return recordedBuild != nil ? .gone : .absent }
+        if !installed {
+            guard let recorded = recordedBuild else { return .absent }
+            return recorded == currentBuild ? .notBooted : .gone
+        }
         if shadowed { return .shadowed }
         if mesaMatchesLibrary == false { return .otherRelease }
         if useLibrary { return .notUsed }
@@ -70,11 +76,9 @@ struct SSVStatus {
         }
         let mesa = "/Contents/Frameworks/nvmtl/libvulkan_intel.dylib", plugin = "/Contents/MacOS/NVMTLDriver"
         let ssvMesa = s.installed ? fileHash(ssvBundle + mesa) : nil, libMesa = fileHash("/Library/GPUBundles/nvmtl/libvulkan_intel.dylib")
-        // ssv-install.sh (0.1.6 and later) records the Mesa it installed: the /Library part's, on this macOS build, but not
-        // the booted copy's means the new snapshot is not booted yet
-        if let recorded = NSDictionary(contentsOfFile: ssvRecord)?["mesa"] as? String, let lib = libMesa {
-            s.pending = recorded == lib && ssvMesa != recorded && s.recordedBuild == s.currentBuild
-        }
+        s.pending = SSVStatus.waitsForRestart(recordedMesa: NSDictionary(contentsOfFile: ssvRecord)?["mesa"] as? String, libraryMesa: libMesa,
+                                              bootedMesa: ssvMesa, recordedBuild: s.recordedBuild, currentBuild: s.currentBuild,
+                                              recordedAt: modificationDate(ssvRecord), bootedAt: bootTime())
         guard s.installed else { return s }
         if let a = ssvMesa, let b = libMesa { s.mesaMatchesLibrary = a == b }
         if let script = s.packageScript {
@@ -90,6 +94,40 @@ struct SSVStatus {
         }
         return s
     }
+
+    /// ssv-install.sh --apply (0.1.6 and later) records the Mesa it installed: the /Library part's, on this macOS build,
+    /// but not the booted copy's means a new boot snapshot holds this package's copy. It waits for the restart only when
+    /// the record is newer than this boot: an older one means the restart came and macOS started from a snapshot without
+    /// it. Unknown times (no record date, no boot time) count as waiting, as before.
+    static func waitsForRestart(recordedMesa: String?, libraryMesa: String?, bootedMesa: String?, recordedBuild: String?,
+                                currentBuild: String, recordedAt: Date?, bootedAt: Date?) -> Bool {
+        guard let recordedMesa, recordedMesa == libraryMesa, bootedMesa != recordedMesa, recordedBuild == currentBuild else { return false }
+        guard let recordedAt, let bootedAt else { return true }
+        return recordedAt > bootedAt
+    }
+
+    /// The Driver page's words for the state.
+    var stateText: String {
+        switch state {
+        case .absent: return String(localized: "Not installed: Safari draws in software")
+        case .gone: return String(localized: "Removed by a macOS update (installed for \(recordedBuild ?? "?"), now \(currentBuild)): install it again")
+        case .notBooted: return String(localized: "Not on the system macOS started from, though it was installed for this macOS build (\(currentBuild)): install it again, then restart")
+        case .otherRelease: return useLibrary
+            ? String(localized: "From another release than the rest of the driver, so the /Library copy is used (NVMTLDriver.use-library): install this package's copy, which removes that file")
+            : String(localized: "From another release than the rest of the driver: install this package's copy")
+        case .notPackage: return String(localized: "Installed and in use; another build than this package's")
+        case .notUsed: return useLibraryByInstall
+            ? String(localized: "Installed, but the /Library copy is used instead: install.sh made NVMTLDriver.use-library for an older copy, and it is no longer needed")
+            : String(localized: "Installed, but the /Library copy is used instead (NVMTLDriver.use-library, made by hand)")
+        case .pending: return String(localized: "This package's copy is installed in a new boot snapshot: restart to use it")
+        case .shadowed: return String(localized: "Hidden by /Library/GPUBundles/NVMTLDriver.bundle, which Metal finds first: install this package's copy")
+        case .inUse: return String(localized: "Installed and in use")
+        }
+    }
+}
+
+func modificationDate(_ path: String) -> Date? {
+    (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
 }
 
 private func fileHash(_ path: String) -> String? {
@@ -165,7 +203,7 @@ struct SSVSection: View {
             Caption("Safari on the GPU needs a second copy of the Metal driver on the system volume.",
                     detail: "Safari draws its pages in a process that may load code only from the system volume. To use the GPU there, the Metal driver needs a second copy on the system volume; without it Safari works, drawing in software.")
             LabeledContent("System-volume copy") {
-                Label(stateText(s), systemImage: symbol(s.state)).foregroundStyle(color(s.state))
+                Label(s.stateText, systemImage: symbol(s.state)).foregroundStyle(color(s.state))
                     .multilineTextAlignment(.trailing)
             }
             if s.installed, let from = s.loadedFrom {
@@ -235,22 +273,6 @@ struct SSVSection: View {
         }
     }
 
-    func stateText(_ s: SSVStatus) -> String {
-        switch s.state {
-        case .absent: return String(localized: "Not installed: Safari draws in software")
-        case .gone: return String(localized: "Removed by a macOS update (installed for \(s.recordedBuild ?? "?"), now \(s.currentBuild)): install it again")
-        case .otherRelease: return s.useLibrary
-            ? String(localized: "From another release than the rest of the driver, so the /Library copy is used (NVMTLDriver.use-library): install this package's copy, which removes that file")
-            : String(localized: "From another release than the rest of the driver: install this package's copy")
-        case .notPackage: return String(localized: "Installed and in use; another build than this package's")
-        case .notUsed: return s.useLibraryByInstall
-            ? String(localized: "Installed, but the /Library copy is used instead: install.sh made NVMTLDriver.use-library for an older copy, and it is no longer needed")
-            : String(localized: "Installed, but the /Library copy is used instead (NVMTLDriver.use-library, made by hand)")
-        case .pending: return String(localized: "This package's copy is installed in a new boot snapshot: restart to use it")
-        case .shadowed: return String(localized: "Hidden by /Library/GPUBundles/NVMTLDriver.bundle, which Metal finds first: install this package's copy")
-        case .inUse: return String(localized: "Installed and in use")
-        }
-    }
     func symbol(_ state: SSVStatus.State) -> String {
         switch state {
         case .inUse: return "checkmark.circle.fill"

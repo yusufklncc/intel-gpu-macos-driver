@@ -16,6 +16,8 @@
 #   sudo ssv-install.sh --apply    install ./system-layout/NVMTLDriver.bundle into the system volume, new boot snapshot
 #   sudo ssv-install.sh --uninstall   revert to the last sealed snapshot (removes EVERY root change, ours and any other)
 #   ssv-install.sh --check         after a macOS update: is the component missing from the booted snapshot?
+#                                  (exit 2 missing: a macOS update, or on the same build a snapshot without it booted;
+#                                  6 installed since this boot, waiting for the restart)
 # Every change needs a reboot to take effect. Nothing is done without --apply / --uninstall.
 # ssv6: ssv5 with Mesa 5b2fba33 (d8860b17 = be1cb088 + 0044 HEVC RDOQ, then + 0045 H.264 BRC slice states, 0051 blorp
 # compute clear bounds, 0046 AV1 BRC GOP model, 0047 AV1 two PAK passes); bundle re-signed ad-hoc for the new Frameworks
@@ -172,9 +174,20 @@ uninstall() {
 }
 check() {   # after a macOS update the new sealed snapshot does not have the component
     if [ ! -f "$MARK" ]; then echo "component not installed (no $MARK)"; return 0; fi
-    local b; b=$(/usr/bin/defaults read "${MARK%.plist}" build 2>/dev/null)
+    local b now; b=$(/usr/bin/defaults read "${MARK%.plist}" build 2>/dev/null); now=$(sw_vers -buildVersion)
     if [ ! -e "/System/Library/Extensions/$NAME" ]; then
-        echo "NEEDS RE-APPLY: installed for build $b, now $(sw_vers -buildVersion) and /System/Library/Extensions/$NAME is gone (a macOS update replaced the snapshot): sudo $0 --apply"
+        if [ "$b" != "$now" ]; then
+            echo "NEEDS RE-APPLY: installed for build $b, now $now and /System/Library/Extensions/$NAME is gone (a macOS update replaced the snapshot): sudo $0 --apply"
+            return 2
+        fi
+        # the same build: no update removed it; the booted snapshot is not the one --apply blessed. Before a restart
+        # (the record is newer than this boot) that is the normal wait; after one, macOS started from a snapshot without it.
+        local boot rec; boot=$(sysctl -n kern.boottime 2>/dev/null | sed -nE 's/^[{] sec = ([0-9]+),.*/\1/p'); rec=$(/usr/bin/stat -f %m "$MARK" 2>/dev/null)
+        if [[ "$boot" =~ ^[0-9]+$ && "$rec" =~ ^[0-9]+$ ]] && [ "$rec" -gt "$boot" ]; then
+            echo "RESTART: installed for this build ($b) in a new boot snapshot since this boot: restart to use it"
+            return 6
+        fi
+        echo "NEEDS RE-APPLY: installed for this build ($b), but /System/Library/Extensions/$NAME is not on the snapshot macOS started from (no macOS update removed it; the restart did not boot the snapshot --apply blessed): sudo $0 --apply, then restart"
         return 2
     fi
     local cur; cur=$(shasum -a 256 "/System/Library/Extensions/$NAME/Contents/MacOS/NVMTLDriver" | cut -c1-64)

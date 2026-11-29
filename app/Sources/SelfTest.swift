@@ -336,6 +336,29 @@ func selfTest() {
     expect(!reportSamplingFrames("== step 1/9: system\n") && reportSamplingFrames(sampled) && !reportSamplingFrames(sampled + "== quiet end\n== step 2/9: pci\n"),
            "the report window holds still between the script's \"== quiet\" and \"== quiet end\"")
     print("health on this machine:", healthIssues(SystemFacts.probe()).map { $0.code })
+
+    // the system-volume copy (SystemVolume.swift, Health.swift): ssv-install.sh's record against the booted system. Issue #11:
+    // a record for 25G342 on 25G342 without the copy read "Removed by a macOS update (installed for 25G342, now 25G342)"
+    var ssvSameBuild = SSVStatus(); ssvSameBuild.recordedBuild = "25G342"; ssvSameBuild.currentBuild = "25G342"
+    var ssvUpdated = ssvSameBuild; ssvUpdated.currentBuild = "25H123"
+    var ssvBooted = ssvSameBuild; ssvBooted.installed = true; ssvBooted.mesaMatchesLibrary = true; ssvBooted.matchesPackage = true
+    expect(ssvSameBuild.state == .notBooted && !ssvSameBuild.stateText.contains("macOS update") && ssvSameBuild.stateText.contains("25G342")
+           && ssvUpdated.state == .gone && ssvUpdated.stateText.contains("macOS update") && ssvUpdated.stateText.contains("25H123")
+           && SSVStatus().state == .absent && ssvBooted.state == .inUse,
+           "the system-volume copy missing on the build it was installed for is not called removed by a macOS update; on another build it is")
+    let sameIssue = ssvMissingIssue(recordedBuild: "25G342", currentBuild: "25G342"), updateIssue = ssvMissingIssue(recordedBuild: "25G342", currentBuild: "25H123")
+    expect(sameIssue.code == "ssv-gone" && !sameIssue.text.contains("macOS update") && sameIssue.text.contains("25G342") && sameIssue.key != updateIssue.key
+           && updateIssue.text.contains("macOS update") && ssvMissingIssue(recordedBuild: nil, currentBuild: "25G342").text.contains("macOS update"),
+           "the start-up warning for a missing system-volume copy: the same build, another build, a record without one")
+    let ssvBoot = Date(timeIntervalSince1970: 1_795_851_327), mesa = "f68d3153d1d76b30"
+    func waits(_ recordedAt: Date?, booted: String? = nil, build: String = "25G342", lib: String? = "f68d3153d1d76b30") -> Bool {
+        SSVStatus.waitsForRestart(recordedMesa: mesa, libraryMesa: lib, bootedMesa: booted, recordedBuild: "25G342", currentBuild: build,
+                                  recordedAt: recordedAt, bootedAt: ssvBoot)
+    }
+    expect(waits(ssvBoot + 60) && !waits(ssvBoot - 60) && waits(nil) && !waits(ssvBoot + 60, booted: mesa) && waits(ssvBoot + 60, booted: "0123456789abcdef")
+           && !waits(ssvBoot + 60, build: "25H123") && !waits(ssvBoot + 60, lib: "0123456789abcdef")
+           && !SSVStatus.waitsForRestart(recordedMesa: nil, libraryMesa: mesa, bootedMesa: nil, recordedBuild: "25G342", currentBuild: "25G342", recordedAt: nil, bootedAt: nil),
+           "a copy waits for the restart only when it was installed since this boot, on this build, with the /Library Mesa; one from before the boot was not booted")
     let hOn = HiDPIStatus(text: "hidpi_supported=1\nhidpi_nvram=1\nhidpi_override=ours\nhidpi_active=1\ndisplay=4c2d:750c\n")
     let hPending = HiDPIStatus(text: "hidpi_supported=1\nhidpi_nvram=1\nhidpi_override=ours\nhidpi_active=0\n")
     let hOther = HiDPIStatus(text: "hidpi_supported=1\nhidpi_nvram=0\nhidpi_override=other\nhidpi_active=0\n")

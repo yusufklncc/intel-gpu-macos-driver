@@ -1116,7 +1116,13 @@ if [ -d "$_ssv" ] && [ ! -e /Library/GPUBundles/NVMTLDriver.use-library ]; then
 		warn ssv-build "The system-volume copy was installed on macOS build $_rb; this is $(sw_vers -buildVersion). A macOS update can replace the system volume: check it with ./system-volume/ssv-install.sh --check."
 fi
 if [ -f /Library/GPUBundles/nvmtl/ssv-component.plist ] && [ ! -d "$_ssv" ]; then
-	warn ssv-gone "ssv-component.plist records a system-volume copy, but $_ssv is gone (a macOS update replaces the system volume): reinstall it with ./system-volume/ssv-install.sh --apply, or use the /Library copy (sudo touch /Library/GPUBundles/NVMTLDriver.use-library) and restart."
+	_rb=$(defaults read /Library/GPUBundles/nvmtl/ssv-component build 2>/dev/null)
+	if [ -n "$_rb" ] && [ "$_rb" = "$(sw_vers -buildVersion)" ]; then
+		# the same build: no update removed it; the booted snapshot is not the one ssv-install.sh --apply blessed
+		warn ssv-gone "ssv-component.plist records a system-volume copy for this macOS build ($_rb), but $_ssv is not on the snapshot macOS started from (no macOS update removed it): if ssv-install.sh --apply ran since this boot, restart; otherwise install it again (./system-volume/ssv-install.sh --apply) and restart."
+	else
+		warn ssv-gone "ssv-component.plist records a system-volume copy, but $_ssv is gone (a macOS update replaces the system volume): reinstall it with ./system-volume/ssv-install.sh --apply, or use the /Library copy (sudo touch /Library/GPUBundles/NVMTLDriver.use-library) and restart."
+	fi
 fi
 _hn=$(nvram intelxefb-hidpi 2>/dev/null | cut -f2-); [ "$_hn" = 1 ] || _hn=0
 _ho=$(find /Library/Displays/Contents/Resources/Overrides -type f 2>/dev/null | while read -r o; do /usr/libexec/PlistBuddy -c 'Print :IntelXeHiDPI' "$o" >/dev/null 2>&1 && echo x; done | grep -c x)

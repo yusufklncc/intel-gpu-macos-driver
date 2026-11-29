@@ -17,7 +17,7 @@
 #   nvmtl/                -> /Library/GPUBundles/nvmtl/                (intel_icd.json + ANV, only if ANV_DYLIB is set)
 #   nvmtl-allow.txt       -> /Library/GPUBundles/nvmtl-allow.txt
 #   mtl_smoke, xlate_check, mtl_cube_read, mtl_props, mtl_f32filter, mtl_timestamps, mtl_gpu_icb, mtl_gpu_icb2, mtl_gpu_icb3, mtl_icb_kept, mtl_icb_cost, mtl_lod_pull, mtl_m4_inherit, mtl_sparse,
-#   mtl_reflection, mtl4_compiler, mtl_sparse_buffer, mtl4_linking, mtl_sparse_tier2, mtl_tile, mtl_mesh_object, mtl_fetch_order   tests (user/tests/metal);
+#   mtl_reflection, mtl4_compiler, mtl_sparse_buffer, mtl4_linking, mtl_sparse_tier2, mtl_tile, mtl_mesh_object, mtl_fetch_order, mtl4_e2e   tests (user/tests/metal);
 #   fetchorder_check (host, no GPU); cl_gbmicro (user/tests/gbcl);
 #   refl_host + refl/, link_host + link/, tile_host + tile/ (user/tests/plugin, no GPU)
 #
@@ -193,6 +193,9 @@ if want tests || [ "$WHAT" = all ]; then
     xcrun --sdk "$SDK" clang -isysroot "$SDK" -arch x86_64 -mmacosx-version-min=15.0 -fobjc-arc -O1 -g -Wall \
       -Werror=unguarded-availability-new -o "$OUT/$t" "$REPO/user/tests/metal/$t.m" -framework Foundation -framework Metal -framework IOKit
   done
+  # mtl4_e2e: Metal 4 end to end and the Metal 3 / Metal 4 benchmark; from macOS 13 (the Metal 4 parts are guarded, SKIP below 26)
+  xcrun --sdk "$SDK" clang -isysroot "$SDK" -arch x86_64 -mmacosx-version-min=13.0 -fobjc-arc -O1 -g -Wall \
+    -Werror=unguarded-availability-new -o "$OUT/mtl4_e2e" "$REPO/user/tests/metal/mtl4_e2e.m" -framework Foundation -framework Metal -framework IOKit
   # host check of the framebuffer-fetch ordering analysis (plugin/nvmtl_fetch_order.h): the triangle partition on fixed and
   # random meshes; given SPIR-V modules, the certifier's answer for each
   xcrun --sdk "$SDK" clang -isysroot "$SDK" -O1 -Wall -Wextra -Wno-unused-parameter -Werror -I"$NM/plugin" \

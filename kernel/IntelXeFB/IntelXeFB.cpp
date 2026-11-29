@@ -34,6 +34,7 @@
 #include "IntelXeDisplayPlan.h"
 #include "../IntelXe/uapi/intelxe_bootargs.h"   // the boot-arg names before the rename, for one release
 #include "../IntelXe/uapi/intelxe_bootguard.h"  // the boot guard's rules (shared with IntelXe.kext and the host test)
+#include "IntelXeFBVrrWindow.h"   // debug.intelxefb_vrr_window: the Adaptive-Sync window a flip programs (host-tested)
 
 #define FBLOG(fmt, ...) IOLog("IntelXeFB: " fmt "\n", ##__VA_ARGS__)
 
@@ -212,7 +213,7 @@ constexpr uint32_t kCurDdbBlocks = 32;   // skl_cursor_allocation: max(32 with o
 // debug.intelxefb_vrrlog: what the display did, frame by frame, with the flips and VBL callbacks around it (us = the
 // display's own microsecond counter, TIMESTAMP_CTR / FRMTMSTMP)
 struct VrrEv { uint32_t us; uint16_t type, x; uint32_t a, b; };
-enum { kEvFrame = 1, kEvFlip = 2, kEvFlipDone = 3, kEvVbl = 4, kEvLfc = 5, kEvPush = 6, kEvState = 7 };
+enum { kEvFrame = 1, kEvFlip = 2, kEvFlipDone = 3, kEvVbl = 4, kEvLfc = 5, kEvPush = 6, kEvState = 7, kEvWin = 9 };   // 8: gVrrLogOn 2
 constexpr uint32_t kVrrLogN = 8192;   // power of two
 VrrEv gVrrLog[kVrrLogN];
 volatile UInt32 gVrrLogIdx = 0;
@@ -231,6 +232,11 @@ int gVrrLfc = 1;           // debug.intelxefb_vrr_lfc
 uint32_t gVrrPaceLo = 5;   // debug.intelxefb_vrr_pace_lo_pct: frames no shorter than the content cadence - this % (0 = pacing off)
 uint32_t gVrrPaceHi = 30;  // debug.intelxefb_vrr_pace_hi_pct: and no longer than the cadence + this %
 uint32_t gVrrFloorHz = 0;  // debug.intelxefb_vrr_floor_hz: lowest refresh VRR may drop to (0 = the panel's); applied at enable
+// debug.intelxefb_vrr_window (IntelXeFBVrrWindow.h), in a Variable mode: 0 = the window stays [vmin, vmax] while VRR runs
+// (Linux), 1 = CoreDisplay's longest frame into VMAX only, 2 = CoreDisplay's window into FLIPLINE and VMAX and the cadence
+// pacer without one (until 0.1.8, when a ready frame could wait up to vmax). Fixed modes with VRR forced on keep the
+// pacer whatever this says.
+int gVrrWindow = intelxevrr::kFixed;
 int gHidpi = 0;            // HiDPI modes (opt-in): boot-arg intelxefb_hidpi=1 or NVRAM intelxefb-hidpi=1
 int gVrrModes = 1;         // macOS Adaptive-Sync modes: IOFBTimingRange + programmable timings (see vrrModesInit); on by
                            // default since 0.1.3, off with intelxefb_vrrmodes=0 or NVRAM intelxefb-vrr-modes=0
@@ -645,6 +651,8 @@ class IntelXeFramebuffer : public IOFramebuffer {
 	uint32_t fVrrVminUs = 0, fVrrVmaxUs = 0;
 	uint32_t fVrrFl = 0, fVrrVm = 0, fVrrFlUs = 0, fVrrVmUs = 0;   // the window programmed now (flipline, vmax)
 	uint32_t fVrrReqs = 0;            // flips that carried CoreDisplay's window
+	uint32_t fVrrReqMin = 0, fVrrReqMax = 0;   // the last one: lines past vmin (debug.intelxefb_vrrinfo)
+	uint32_t fVrrReqMinHi = 0;        // the largest shortest-frame request seen (a hold of that many lines under policy 2)
 	bool fVrrWin = false;             // the last flip carried CoreDisplay's window: it paces, the pacer and LFC stay out
 	bool fLfcActive = false;          // LFC engaged (with hysteresis, see lfcOnFlip)
 	uint32_t fLfcEnter = 0;           // consecutive slow intervals seen
@@ -1784,6 +1792,8 @@ SYSCTL_INT(_debug, OID_AUTO, intelxefb_vrr_lfc, CTLFLAG_RW | CTLFLAG_LOCKED, &gV
             "VRR: 1 = repeat frames below the panel's minimum rate (LFC)");
 SYSCTL_UINT(_debug, OID_AUTO, intelxefb_vrr_floor_hz, CTLFLAG_RW | CTLFLAG_LOCKED, &gVrrFloorHz, 0,
             "VRR: lowest refresh in Hz (0 = the panel's minimum; a higher floor avoids VA-panel flicker at idle); applied when VRR is switched on");
+SYSCTL_INT(_debug, OID_AUTO, intelxefb_vrr_window, CTLFLAG_RW | CTLFLAG_LOCKED, &gVrrWindow, 0,
+           "VRR window in a Variable mode: 0 = fixed [vmin, vmax] (Linux), 1 = CoreDisplay's longest frame only, 2 = CoreDisplay's window and the cadence pacer (until 0.1.8)");
 static int intelxefb_irq SYSCTL_HANDLER_ARGS;
 SYSCTL_PROC(_debug, OID_AUTO, intelxefb_irq, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, intelxefb_irq, "I",
             "1 = vblank/flip-done/hotplug by display interrupt through IntelXe.kext, 0 = polling timer (-intelxefb_noirq at boot)");
@@ -1954,20 +1964,23 @@ IOReturn IntelXeFramebuffer::scanout(NMXScanout *r)
 		}
 		if (pendOn(0)) { dispUnlock(); return kIOReturnBusy; }   // NMXAccel keeps one flip in flight
 		if (r->op == 3 && surfArmed() == homeGgtt() && surfLive() == homeGgtt()) { dispUnlock(); r->immediate = 1; return kIOReturnSuccess; }
-		// Adaptive-Sync window for this frame (macOS "Variable" mode): no shorter than vmin + minExt (TRANS_VRR_FLIPLINE,
-		// the earliest decision line), no longer than vmin + maxExt (TRANS_VRR_VMAX), as Apple's Intel driver programs
-		// per transaction. Without one the mode's own window applies.
-		// Otherwise the cadence pacer (vrrPace) keeps the window it set at this frame's start.
+		// Adaptive-Sync window (debug.intelxefb_vrr_window, IntelXeFBVrrWindow.h). In a Variable mode it stays the mode's
+		// [vmin, vmax] by default, as Linux never rewrites FLIPLINE/VMAX on a running VRR timing generator and ends every
+		// frame at the first decision line past vmin after the push; CoreDisplay's per-transaction window (vmin + minExt
+		// .. vmin + maxExt, as Apple's Intel driver programs it) is counted and logged. Policy 1 takes its longest frame
+		// only, policy 2 (and a fixed mode with VRR forced on) both bounds, or the cadence pacer's window without one.
 		if (fVrrOn && r->op == 2) {
-			fVrrWin = r->version >= 2 && (r->vrrFlags & 1);
-			if (fVrrWin) {
-				uint32_t fl = fVrrVmin + r->vrrMinExt, vm = fVrrVmin + r->vrrMaxExt;
-				if (fl > fVrrVmax) fl = fVrrVmax;
-				if (vm > fVrrVmax) vm = fVrrVmax;
-				if (vm < fl) vm = fl;
-				fVrrReqs++;
-				setWindow(fl, vm);
-			} else if (!gVrrPaceLo) setWindow(fVrrVmin, fVrrVmax);
+			const intelxevrr::Request q = { r->version >= 2 && (r->vrrFlags & 1) != 0, r->vrrMinExt, r->vrrMaxExt };
+			if (q.valid) {
+				fVrrReqs++; fVrrReqMin = q.minExt; fVrrReqMax = q.maxExt;
+				if (q.minExt > fVrrReqMinHi) fVrrReqMinHi = q.minExt;
+				evLog(kEvWin, (uint16_t)gVrrWindow, q.minExt, q.maxExt);
+			}
+			const bool pacer = gVrrPaceLo && intelxevrr::pacerRuns(gVrrWindow, fVrrModeWants);
+			// fVrrWin: the window is CoreDisplay's (the pacer and LFC stay out); with policy 0 it is the mode's
+			fVrrWin = q.valid && (!fVrrModeWants || gVrrWindow > intelxevrr::kFixed);
+			const intelxevrr::Window w = intelxevrr::flipWindow(gVrrWindow, fVrrModeWants, fVrrVmin, fVrrVmax, q, pacer, { fVrrFl, fVrrVm });
+			setWindow(w.fl, w.vm);   // writes only what changed: nothing in a Variable mode with policy 0
 		}
 		// where the frame stands before the arm: the push below may end it at once, after which FRMTMSTMP is the new one
 		const uint32_t now0 = usNow(), since0 = now0 - rd(FRMTMSTMP(fPipe));
@@ -2853,6 +2866,8 @@ void IntelXeFramebuffer::vrrPace(uint32_t stampUs)
 			fPaceN++;
 		}
 	} else if (fPaceLastUs && stampUs - fPaceLastUs > 100000) { fPaceUs = 0; fPaceN = 0; }
+	// in a Variable mode CoreDisplay paces: the pacer only learns (vrrinfo's cadence) unless debug.intelxefb_vrr_window=2
+	if (!intelxevrr::pacerRuns(gVrrWindow, fVrrModeWants)) return;
 	if (!gVrrPaceLo || !fPclkCur) { setWindow(fVrrVmin, fVrrVmax); return; }
 	const uint64_t lineNs = (uint64_t)fHT * 1000000000ull / fPclkCur;
 	uint32_t fl = fVrrVmin, vm = fVrrVmax;
@@ -2913,14 +2928,15 @@ int IntelXeFramebuffer::vrrInfo(char *b, int n)
 	uint8_t ds = 0xFF; (void)dpcd(DP_DOWNSPREAD_CTRL, &ds, 1, false);
 	return snprintf(b, (size_t)n, "allowed %d capable %d on %d range %u-%u Hz vmin %u vmax %u guardband %u (%u-%u us) vbl %u tick %u lfc %d | "
 	                "VRR_CTL 0x%08x VMIN %u VMAX %u FLIPLINE %u STATUS 0x%08x STATUS2 %u VTOTAL_PREV 0x%08x PUSH 0x%08x VSYNC 0x%08x SDP_TL 0x%08x "
-	                "DPCD107 0x%02x | sleep %u resume %u failed %u | irq %d calls %u vblank %u hotplug %u underrun %u | frames %u pushes %u lfc %u flips %u late %u window %u-%u (%u requests, %u stamps) pace %u-%u%% cadence %u us centre %u us %u frames (%u lfc) lfc-active %d | cursor ready %d image %d visible %d %ux%u images %u moves %u CURCNTR 0x%08x CURPOS 0x%08x",
+	                "DPCD107 0x%02x | sleep %u resume %u failed %u | irq %d calls %u vblank %u hotplug %u underrun %u | frames %u pushes %u lfc %u flips %u late %u window %u-%u (%u requests, %u stamps) pace %u-%u%% cadence %u us centre %u us %u frames (%u lfc) lfc-active %d | cursor ready %d image %d visible %d %ux%u images %u moves %u CURCNTR 0x%08x CURPOS 0x%08x | window policy %d (%s mode), CoreDisplay asked vmin+%u..vmin+%u lines last, shortest up to vmin+%u",
 	                fVrrAllowed, fVrrCapable, (int)fVrrOn, fVrrMinHz, fVrrMaxHz, fVrrVmin, fVrrVmax, fVrrGuard, fVrrVminUs, fVrrVmaxUs,
 	                gVrrVbl, gVrrTickUs, gVrrLfc, rd(TRANS_VRR_CTL(t)), rd(TRANS_VRR_VMIN(t)) + 1, rd(TRANS_VRR_VMAX(t)) + 1,
 	                rd(TRANS_VRR_FLIPLINE(t)) + 1, rd(TRANS_VRR_STATUS(t)), rd(TRANS_VRR_STATUS(t) + 0x10) & 0xFFFFF,
 	                rd(TRANS_VRR_VTOTAL_PREV(t)), rd(TRANS_PUSH(t)), rd(TRANS_VRR_VSYNC(t)), rd(EMP_AS_SDP_TL(t)), ds,
 	                fSuspends, fResumes, fResumeFails, (int)fIrqOn, fIrqCalls, fIrqVbl, fIrqHpd, fIrqUnderruns,
 	                fVrrFrames, fVrrPushes, fLfcPushes, fFlips, fFlipLate, fVrrFl, fVrrVm, fVrrReqs, fStamps, gVrrPaceLo, gVrrPaceHi, fPaceUs, fPaceC, fPaceFrames, fPaceLfcFrames, (int)(fLfcActive || fPaceLfc), fCurReady, fCurHave, fCurVisible, fCurSrcW, fCurSrcH,
-	                fCurImages, fCurMoves, rd(CURCNTR(t)), rd(CURPOS(t)));
+	                fCurImages, fCurMoves, rd(CURCNTR(t)), rd(CURPOS(t)), gVrrWindow, fVrrModeWants ? "variable" : "fixed",
+	                fVrrReqMin, fVrrReqMax, fVrrReqMinHi);
 }
 
 // ---- hardware cursor ------------------------------------------------------------------------------------------
@@ -4145,6 +4161,7 @@ bool IntelXeFramebuffer::start(IOService *provider)
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrrlog_on); sysctl_register_oid(&sysctl__debug_intelxefb_vrrlog);
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_register_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_register_oid(&sysctl__debug_intelxefb_dpms); sysctl_register_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_register_oid(&sysctl__debug_intelxefb_irq);
 	sysctl_register_oid(&sysctl__debug_intelxefb_pm); sysctl_register_oid(&sysctl__debug_intelxefb_pminfo); sysctl_register_oid(&sysctl__debug_intelxefb_pm_guard);
+	sysctl_register_oid(&sysctl__debug_intelxefb_vrr_window);
 	sysctl_register_oid(&sysctl__debug_intelxefb_hpd); sysctl_register_oid(&sysctl__debug_intelxefb_hpdinfo);
 	sysctl_register_oid(&sysctl__debug_intelxefb_edid_reprobe); sysctl_register_oid(&sysctl__debug_intelxefb_edid_test_drop_displayid);
 	sysctl_register_oid(&sysctl__debug_intelxefb_edidinfo);
@@ -4241,6 +4258,7 @@ void IntelXeFramebuffer::stop(IOService *provider)
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrlog_on); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrlog);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_unregister_oid(&sysctl__debug_intelxefb_dpms); sysctl_unregister_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_unregister_oid(&sysctl__debug_intelxefb_irq);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_pm); sysctl_unregister_oid(&sysctl__debug_intelxefb_pminfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_pm_guard);
+		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_window);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_hpd); sysctl_unregister_oid(&sysctl__debug_intelxefb_hpdinfo);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_edid_reprobe); sysctl_unregister_oid(&sysctl__debug_intelxefb_edid_test_drop_displayid);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_edidinfo);

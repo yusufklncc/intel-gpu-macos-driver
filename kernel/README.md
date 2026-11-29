@@ -160,6 +160,18 @@ the firmware trained is retrained only if its status says so). `sudo sysctl -n d
 DisplayID block, as the G5's standby EDID). Host test: `cd kernel/IntelXeFB/tests && c++ -std=c++17 -Wall -Wextra -I..
 -o edidhpd_test edidhpd_test.cpp ../IntelXeEdid.cpp && ./edidhpd_test`.
 
+Variable refresh (vrrfix, untested on hardware): in a *Variable* mode the Adaptive-Sync window stays the mode's
+[vmin, vmax] while VRR runs, as Linux keeps it (flipline = vmin; flipline/vmin/vmax change only with VRR off), and every
+flip pushes, so a ready frame reaches the panel within the panel's shortest frame. Until 0.1.8 CoreDisplay's
+per-transaction window went into TRANS_VRR_FLIPLINE/VMAX on the running timing generator and, without one, the cadence
+pacer rewrote FLIPLINE at every frame: a ready frame could wait for up to vmax (Variable: 4-49 fps in the smoothness
+test, a fixed 180 Hz: 180). `debug.intelxefb_vrr_window` (root): 0 = the mode's window (default), 1 = CoreDisplay's
+longest frame into VMAX only, 2 = the old behaviour. A fixed mode with VRR forced on (`debug.intelxefb_vrr=1`) keeps the
+pacer. `sudo sysctl -n debug.intelxefb_vrrinfo` ends with the policy and the last window CoreDisplay asked for;
+`scripts/vrrlog.py` decodes `sysctl -b debug.intelxefb_vrrlog` (frame lengths, flip latencies, the windows asked for).
+`IntelXeFBVrrWindow.h` is MIT. Host test: `cd kernel/IntelXeFB/tests && c++ -std=c++17 -Wall -Wextra -Wconversion
+-Wsign-conversion -I.. -o vrrwindow_test vrrwindow_test.cpp && ./vrrwindow_test`.
+
 ## HybridPM/ — CPU clocks for hybrid Intel CPUs (`io.github.yusufklncc.HybridPM`, HybridPM.kext)
 
 A Lilu plugin, separate from the GPU driver, for Alder Lake / Raptor Lake CPUs (12th to 14th generation Core with P- and

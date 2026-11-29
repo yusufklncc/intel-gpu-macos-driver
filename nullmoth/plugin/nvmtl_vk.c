@@ -11332,6 +11332,60 @@ done:
     return rc;
 }
 
+/* yuv422 (upstream 6477073, 10a0b26): decodes packed 4:2:2 rows of `src` (at src_off) into RGBA8 in `dst`, outside a render
+   pass (nvmtl_y422_convert.h). B580: the pipeline is made as the timestamp conversion's above (nvmtl_db_pipeline_flags, so
+   it can be bound in a command buffer of the descriptor-buffer model; upstream's nvmtl_create_compute_pipeline is not in
+   this copy) and a failure is latched and logged once. */
+#include "nvmtl_y422_convert.h"
+static pthread_mutex_t g_y422_lock = PTHREAD_MUTEX_INITIALIZER;
+static VkPipeline g_y422_pipeline;
+static VkPipelineLayout g_y422_layout;
+static int g_y422_failed;
+static int nvmtl_y422_init(void)
+{
+    int rc = -1;
+    pthread_mutex_lock(&g_y422_lock);
+    if (g_y422_pipeline) { rc = 0; goto done; }
+    if (g_y422_failed) goto done;
+    VkShaderModule mod = VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo sm = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof nvmtl_y422_convert_spv, nvmtl_y422_convert_spv };
+    if (pvkCreateShaderModule(g_dev, &sm, NULL, &mod) != VK_SUCCESS) { g_y422_failed = 1; nvlog("vk: 4:2:2 conversion shader module FAILED"); goto done; }
+    VkPushConstantRange push = { VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(nvmtl_y422_convert_args) };
+    VkPipelineLayoutCreateInfo li = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 0, NULL, 1, &push };
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    if (pvkCreatePipelineLayout(g_dev, &li, NULL, &layout) == VK_SUCCESS) {
+        VkPipelineShaderStageCreateInfo stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0,
+                                                 VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", NULL };
+        VkComputePipelineCreateInfo pi = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, NULL, nvmtl_db_pipeline_flags(),
+                                          stage, layout, VK_NULL_HANDLE, -1 };
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        if (pvkCreateComputePipelines(g_dev, VK_NULL_HANDLE, 1, &pi, NULL, &pipeline) == VK_SUCCESS) {
+            g_y422_layout = layout; g_y422_pipeline = pipeline; rc = 0;
+        } else {
+            if (pipeline) pvkDestroyPipeline(g_dev, pipeline, NULL);
+            pvkDestroyPipelineLayout(g_dev, layout, NULL);
+        }
+    }
+    pvkDestroyShaderModule(g_dev, mod, NULL);
+    if (rc) { g_y422_failed = 1; nvlog("vk: 4:2:2 conversion pipeline FAILED"); }
+done:
+    pthread_mutex_unlock(&g_y422_lock);
+    return rc;
+}
+int nvmtl_vk_cmd_y422_convert(nvk_cmdbuf *c, nvk_buffer *src, size_t src_off, size_t pitch, nvk_buffer *dst, uint32_t w, uint32_t h, uint32_t mtl_format)
+{
+    if (!c || !c->cb || c->in_rp || !src || !dst || nvmtl_y422_convert_check(w, h, pitch, src_off, src->size, dst->size) || nvmtl_y422_init()) return -1;
+    const uint64_t sa = nvmtl_vk_buffer_address(src), da = nvmtl_vk_buffer_address(dst);
+    if (!sa || !da) return -1;   /* either buffer without a device address */
+    nvmtl_y422_convert_args a = { sa + src_off, da, w, h, (uint32_t)(pitch / 4u), mtl_format };
+    nvmtl_vk_cmd_barrier(c);
+    pvkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_y422_pipeline);
+    pvkCmdPushConstants(c->cb, g_y422_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof a, &a);
+    pvkCmdDispatch(c->cb, nvmtl_y422_convert_groups(w, h), 1, 1);
+    nvmtl_vk_cmd_barrier(c);
+    return 0;
+}
+
 /* Whether this device samples GPU timestamps: what -supportsCounterSampling: and -counterSets answer (WebKit offers
    'timestamp-query' only with MTLCounterSamplingPointAtStageBoundary and a timestamp counter set). Decided once. */
 static pthread_once_t g_ts_once = PTHREAD_ONCE_INIT;

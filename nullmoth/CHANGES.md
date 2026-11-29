@@ -34,6 +34,12 @@ that the IntelXe stack uses, with our modifications applied.
   writes it. 3.0's command-stream fix (74ffafe: NVK's push/upload chunks no longer GPU-cached) and 3.1's wide-load split
   (9a1fdcc, 89e94f8's NAK part) are NVK and NAK patches, outside these directories. The sections below list what this
   merge changed.
+- **4:2:2 video textures from upstream (2026-11-29, branch `yuv422`):** the feature left out at 2.9 and its default-on
+  commit left out at 3.1 were taken: upstream's 29a183c (GBGR422 / BGRG422 as decoded RGBA8), 6477073 (the GPU conversion
+  pass for buffer-to-texture blits, IOSurface-backed video textures), 10a0b26 (overflow-checked bounds of that pass) and
+  the plugin part of e09445e (on by default, `NVMTL_YUV422=0` turns them off). Upstream has rewritten its history since
+  the 3.1 merge: e09445e is the commit the 3.1 entry above names de9dbcd, and the other hashes there no longer resolve either
+  (cb6029b is now 71aa2a2, b197372 566190b). The plugin section below lists what was adapted.
 - **Our work:** one commit on a local branch `b580` (`428ca50`, "NMXAccel for the Arc B580: class-name header, no NVIDIA headers, B580-only personality"), plus working-tree changes made 2026-10-28/30. Both are included here; the repository history records each installed state.
 - **Recorded diff:** `b580-changes-vs-6e37546.diff` is the diff of these directories against the base commit as it
   stood on 2026-10-30, with the names of that time (the stack was renamed from B580 to IntelXe on 2026-11-05). It is a
@@ -278,6 +284,39 @@ Note: `kexts/NVRM/accel/iofam/`, `kexts/NVRM/accel/re/` and `kexts/NVRMAGDC/Appl
   - `nvmtl_needs_visible_link` keeps the translator's definite answer per AIR text (187ca9e, #567: System Settings >
     Displays); `nvmtl_needs_visible_link_once` keeps its own cache. 187ca9e's per-process RM clock boost (reverted
     upstream by 3a59286) is not carried.
+
+- **4:2:2 video textures (yuv422; upstream 29a183c, 6477073, 10a0b26, e09445e; Photo Booth #568 upstream):**
+  `MTLPixelFormatGBGR422` (240) and `BGRG422` (241), the formats CoreVideo gives camera frames ('2vuy', 'yuvs') to Metal
+  in, were refused (nil), and a camera preview stayed black. As upstream, such a texture is a full-width
+  `VK_FORMAT_R8G8B8A8_UNORM` image holding what Metal's sampler returns (R = Cr, G = Y, B = Cb, alpha 1; a pixel's chroma
+  is 3/4 of its own pair's and 1/4 of the neighbouring pair's on its side, as measured on Apple GPUs), with the packed
+  bytes kept beside it (`nvmtl_yuv422.h`): `replaceRegion` writes whole pairs and redecodes the rows, `getBytes` gives the
+  packed bytes back, `copyFromBuffer:toTexture:` (whole-width rows of level 0) runs a compute pass
+  (`nvmtl_y422_convert.h`, `nvmtl_y422_pixel.inc`, `nvmtl_y422_convert.comp`) into a scratch image then the ordinary copy,
+  and a texture over an IOSurface plane is decoded by the CPU at creation and again whenever the surface's seed moves.
+  2D, one level, even width, sampled only: render-target or shader-write descriptors, texture-to-texture and
+  texture-to-buffer blits and mipmap generation are refused with a log line. On by default; `NVMTL_YUV422=0` (in
+  `nvrm610.conf`, or with `NVMTL_PROCESS_ENV=1` for one process) turns them off. Not a Vulkan 4:2:2 format: ANV on Xe2
+  has `VK_FORMAT_G8B8G8R8_422_UNORM` / `B8G8R8G8_422_UNORM` (ISL `YCRCB_NORMAL` / `YCRCB_SWAPY`) and the 2- and 3-plane
+  422 formats, but only as `samplerYcbcrConversion` formats, which Vulkan binds as immutable samplers of the descriptor
+  set layout, while Metal pairs any sampler with any texture at run time; and Metal has no biplanar 4:2:2 pixel format
+  (CoreVideo's biplanar 4:2:2 buffers reach Metal as R8 / RG8 planes, already carried). Adapted to this copy:
+  - the switch is `nvmtl_y422_switched_off()` in `nvmtl_yuv422.h`, so the host check tests the rule the plugin runs
+    (upstream's `test_yuv422_default.py` read the source text);
+  - `nvmtl_surface_in_for_cb` returned for a texture without `_surf` before reaching the surface-in; a 4:2:2 video frame
+    has no `_surf` (it is decoded, not shared), so it is decoded there, at every use as upstream's;
+  - a texture over a surface decodes the surface's frame when it is made instead of first uploading a zero image;
+    `getBytes` of such a texture reads the surface as it is now; `iosurface` / `iosurfacePlane` name its surface, as on
+    Apple's drivers; a new frame (the whole image) makes `getBytes` answer again after a GPU copy;
+  - the conversion pipeline is made with `nvmtl_db_pipeline_flags()` (the descriptor-buffer model) and pvkCreateComputePipelines,
+    as the timestamp conversion's (upstream's `nvmtl_create_compute_pipeline` is not in this copy), and a failure is
+    latched; the scratch is a private (VRAM) buffer made through the device; the SPIR-V is upstream's, which
+    glslangValidator 16.6.0 (`-V --target-env vulkan1.2`) reproduces word for word;
+  - the blit refusals sit in this copy's primary blit methods (the `options:` and whole-texture variants forward to them).
+  Host check: `user/tests/plugin/yuv422_check.c` (upstream's two C tests, the bounds arms, the switch, the embedded SPIR-V;
+  run by `build-intelxe.sh tests`). GPU test: `user/tests/metal/mtl_yuv422.m` (own texture, IOSurface '2vuy' / 'yuvs'
+  rewritten by the CPU, `CVMetalTextureCache` over a '2vuy' pixel buffer, buffer blit; `--expect-off` under
+  `NVMTL_YUV422=0`), which passes on Apple's own driver (M1 Pro).
 
 - **Paths with no file-system form (0.1.8, Spotlight crash XR-164F1A39):** `-[NSString fileSystemRepresentation]`
   raises for an empty string and for one with an embedded NUL or an unpaired UTF-16 surrogate. On 0.1.7 it raised inside

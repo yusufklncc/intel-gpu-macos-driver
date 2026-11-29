@@ -17,8 +17,9 @@
 #   nvmtl/                -> /Library/GPUBundles/nvmtl/                (intel_icd.json + ANV, only if ANV_DYLIB is set)
 #   nvmtl-allow.txt       -> /Library/GPUBundles/nvmtl-allow.txt
 #   mtl_smoke, xlate_check, mtl_cube_read, mtl_props, mtl_f32filter, mtl_timestamps, mtl_gpu_icb, mtl_gpu_icb2, mtl_gpu_icb3, mtl_icb_kept, mtl_icb_cost, mtl_lod_pull, mtl_m4_inherit, mtl_sparse,
-#   mtl_reflection, mtl4_compiler, mtl_sparse_buffer, mtl4_linking, mtl_sparse_tier2, mtl_tile, mtl_mesh_object, mtl_fetch_order   tests (user/tests/metal);
-#   fetchorder_check (host, no GPU); cl_gbmicro (user/tests/gbcl);
+#   mtl_reflection, mtl4_compiler, mtl_sparse_buffer, mtl4_linking, mtl_sparse_tier2, mtl_tile, mtl_mesh_object, mtl_fetch_order,
+#   mtl_yuv422   tests (user/tests/metal);
+#   fetchorder_check (host, no GPU); yuv422_check (host, no GPU); cl_gbmicro (user/tests/gbcl);
 #   refl_host + refl/, link_host + link/, tile_host + tile/ (user/tests/plugin, no GPU)
 #
 # Nothing here installs or loads anything. Inputs (environment):
@@ -201,6 +202,14 @@ if want tests || [ "$WHAT" = all ]; then
   # -> no path and no exception (an exception there took Spotlight down on 0.1.7, XR-164F1A39)
   xcrun --sdk "$SDK" clang -isysroot "$SDK" -fobjc-arc -O1 -Wall -Wextra -Werror -I"$NM/plugin" \
     -o "$OUT/fspath_check" "$REPO/user/tests/plugin/fspath_check.m" -framework Foundation && "$OUT/fspath_check" | tail -1
+  # host check of the 4:2:2 video textures (plugin/nvmtl_yuv422.h, nvmtl_y422_convert.h, nvmtl_y422_pixel.inc): the decoder
+  # against values measured on an Apple GPU, the GPU pass's rule against it, the pass's bounds, the NVMTL_YUV422 switch
+  xcrun --sdk "$SDK" clang -isysroot "$SDK" -O1 -Wall -Wextra -Werror -I"$NM/plugin" \
+    -o "$OUT/yuv422_check" "$REPO/user/tests/plugin/yuv422_check.c" && "$OUT/yuv422_check" | tail -1
+  # mtl_yuv422: the same textures on the GPU (own, IOSurface, CVMetalTextureCache '2vuy', buffer blit); passes on Apple's driver
+  xcrun --sdk "$SDK" clang -isysroot "$SDK" -arch x86_64 -mmacosx-version-min=15.0 -fobjc-arc -O1 -g -Wall -I"$NM/plugin" \
+    -Werror=unguarded-availability-new -o "$OUT/mtl_yuv422" "$REPO/user/tests/metal/mtl_yuv422.m" \
+    -framework Foundation -framework Metal -framework IOSurface -framework CoreVideo
   # refl_host: the plugin's pipeline reflection against Apple's answers, no GPU (refl_host NVMTLDriver.bundle refl)
   xcrun --sdk "$SDK" clang -isysroot "$SDK" -arch x86_64 -mmacosx-version-min=15.0 -fobjc-arc -O1 -g -Wall -I"$REPO/user/tests/metal" \
     -o "$OUT/refl_host" "$REPO/user/tests/plugin/refl_host.m" -framework Foundation -framework Metal

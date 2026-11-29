@@ -533,6 +533,9 @@ void nvmtl_vk_cmd_draw_indexed_indirect_n(nvk_cmdbuf *c, nvk_buffer *idx, size_t
                                           uint32_t n, uint32_t stride);
 void nvmtl_vk_cmd_dispatch_indirect(nvk_cmdbuf *c, nvk_pipeline *p, nvk_buffer *b, size_t off);
 void nvmtl_vk_cmd_barrier(nvk_cmdbuf *c);
+/* yuv422: packed 4:2:2 rows (GBGR422 / BGRG422, Metal format 240 / 241) of src at src_off, pitch bytes apart, decoded into
+   w*h RGBA8 words in dst by a compute pass outside a render pass; -1 when refused (nvmtl_y422_convert_check) */
+int nvmtl_vk_cmd_y422_convert(nvk_cmdbuf *c, nvk_buffer *src, size_t src_off, size_t pitch, nvk_buffer *dst, uint32_t w, uint32_t h, uint32_t mtl_format);
 void nvmtl_vk_buffer_destroy(nvk_buffer *b);
 void nvmtl_vk_image_destroy(nvk_image *i);
 int nvmtl_vk_defer_image_free(nvk_image *img, nvk_buffer *buf);   /* svfix2: free after the submissions made so far; 0 = not deferred */

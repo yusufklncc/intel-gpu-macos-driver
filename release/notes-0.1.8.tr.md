@@ -1,8 +1,9 @@
-GPU ve ekran için bir düzeltme sürümü: **başka bir uygulama GPU belleğini bıraktığında artık bir GPU programı hata
-almıyor** (0.1.7'nin bilinen sorunu: Safari açıkken Geekbench OpenCL), **arka planı yoğun bulanık web sayfaları akıcı
-çalışıyor** ve **açılışta kapalı olan bir monitör**, açıldığında en yüksek yenileme hızını ve Değişken yenilemeyi geri
-alıyor. Yalnızca iki çekirdek sürücüsü değişti (`IntelXe.kext`, `IntelXeFB.kext`); güncellerken EFI'deki
-`IntelXe.kext`'i değiştirin.
+GPU, ekran ve Metal sürücüsü için bir düzeltme sürümü: **başka bir uygulama GPU belleğini bıraktığında görülen GPU
+hataları çok daha seyrek** (0.1.7'nin bilinen sorunu: Safari açıkken Geekbench OpenCL; henüz tamamen gitmedi, Bilinen
+sorunlar'a bakın), **arka planı yoğun bulanık web sayfaları akıcı çalışıyor**, **açılışta kapalı olan bir monitör**,
+açıldığında en yüksek yenileme hızını ve Değişken yenilemeyi geri alıyor, **Memoji seçici, kilit ekranı ve Spotlight
+artık Metal sürücüsünde çökmüyor** ve **B550 ve diğer AMD anakartlarında SSDT-ARCOFF'u EFI araçları hazırlıyor**.
+Güncellerken EFI'deki `IntelXe.kext`'i değiştirin.
 
 > [!WARNING]
 > Deneysel. Tek bir makinede, tek bir kartla (Arc B580) test edildi; Arc B570, Pro B60 ve Pro B50 destekleniyor ama
@@ -15,8 +16,8 @@ alıyor. Yalnızca iki çekirdek sürücüsü değişti (`IntelXe.kext`, `IntelX
 
 ### Öne çıkanlar
 
-- **Başka bir uygulama GPU belleğini bıraktığında GPU hatası yok.** 0.1.7'de Safari açıkken (arka planda bile) Geekbench
-  7 OpenCL gibi ağır bir OpenCL programı bir GPU hatasıyla (`MEMORY_CAT_ERROR`) düşebiliyordu. Neden Safari'nin kendi
+- **Başka bir uygulama GPU belleğini bıraktığında çok daha az GPU hatası.** 0.1.7'de Safari açıkken (arka planda
+  bile) Geekbench 7 OpenCL gibi ağır bir OpenCL programı bir GPU hatasıyla (`MEMORY_CAT_ERROR`) düşebiliyordu. Neden Safari'nin kendi
   işi değildi: bir uygulama GPU belleğini bıraktığında sürücü, GPU'ya önbelleğindeki adres çevirilerini atmasını
   söyler (TLB geçersizlemesi). Sürücü bunun "ağır" türünü istiyordu; bu GPU'da ağır tür, yoldaki bütün işler
   yerleşene kadar her motoru durduruyor ve GPU'nun yazılımı yaklaşık 27 mikrosaniye sonra başka uygulamanın çalışan
@@ -24,7 +25,8 @@ alıyor. Yalnızca iki çekirdek sürücüsü değişti (`IntelXe.kext`, `IntelX
   yerlerde sürücü artık "hafif" türü kullanıyor; o yalnızca çevirileri atıyor, bellek de yine o işler bittikten sonra
   geri veriliyor. Ayrıca, Linux'taki gibi, GPU yazılımından hatanın türünü istiyor ve video belleğini ancak temizlenmesi
   bittikten sonra geri veriyor. B580'de: 17 koşunun 17'si hatasız (Safari açıkken ve Geekbench çalışırken bellek
-  bırakan bir test programıyla); önceden Safari açıkken 6 koşunun 5'inde hata vardı.
+  bırakan bir test programıyla); önceden Safari açıkken 6 koşunun 5'inde hata vardı. Sonraki koşularda başka türden,
+  daha seyrek bir hata yine görüldü (Bilinen sorunlar).
 - **Yoğun bulanıklıkta akıcılık.** Büyük bulanık arka planları olan sayfalar (buzlu cam temaları, yarı saydam
   paneller), güç yöneticisinin seçtiği hızda GPU saatinin verebileceğinden fazlasını istiyordu; bu yüzden kareler
   kaçıyordu. GPU saat takviyesi artık kaçan karelerin sayısına göre uyarlanıyor: GPU saatini kademe kademe yükseltiyor
@@ -36,13 +38,30 @@ alıyor. Yalnızca iki çekirdek sürücüsü değişti (`IntelXe.kext`, `IntelX
   monitörün tanımını (EDID) okuyamıyor ve sabit bir mod listesiyle kalıyordu: en fazla 165 Hz ve Değişken yenileme yok.
   `IntelXeFB.kext` artık monitör uyandığında (uzun bir hotplug sinyali) EDID'i yeniden okuyor, mod listesini ve Değişken
   yenilemeyi yeniden kuruyor ve macOS'a bildiriyor; 180 Hz ve Değişken yenileme yeniden başlatmadan geri geliyor.
+- **nullmoth 3.0 ve 3.1'den Metal sürücüsü düzeltmeleri.** Memoji seçici ve kilit ekranı Apple'ın VFX'inde çökebiliyordu:
+  VFX'in ışın izleme kernel'lerinden bazıları derlenemiyor, VFX de sıfır iş parçacığı sayısına bölüyordu. Shader
+  çeviricisi artık bunları derliyor (önceden reddedilen 10 kernel). Sistem Ayarları > Ekranlar daha hızlı açılıyor
+  (sürücü, çeviricinin cevabını her shader kitaplığı için saklıyor, yeniden sormuyor); WindowServer her yüzeyi her
+  kullanımda değil, komut tamponu başına bir kez işaretliyor; kareleri VideoToolbox ile dönüştüren videolarda dönüştürme
+  kernel'i artık her karede yeniden taranmıyor. Böylece masaüstü ve video oynatma WindowServer'a daha az yük getiriyor.
+- **Spotlight artık shader önbelleğinde çökmüyor.** Bir önbellek yolunu dosya adına çevirmek bir istisna fırlatabiliyordu
+  (dosya sisteminde karşılığı olmayan bir karakter içeren bir ad) ve bu, Metal Performance Shaders kernel'lerini
+  yüklerken Spotlight'ı düşürüyordu. Böyle bir önbellek kaydı artık çökmeden atlanıyor (saklanmıyor); log da
+  karakteri gösteriyor.
+- **B550 ve diğer AMD anakartlar: üç seviyeli SSDT-ARCOFF.** Anakartın ACPI tabloları kartın kendi upstream portunu değil
+  yalnızca PCIe kök portunu adlandırıyorsa (AMD B550, issue #1) `efi.sh`, `IntelXe-EFI.ps1` ve IntelXe Manager (macOS
+  ve Windows) `SSDT-ARCOFF`'u uyarlayamıyor ve dışarıda bırakıyordu. Artık kök portu adlandırıp upstream portu tabloda
+  tanımlıyorlar (iki yerine üç seviye); tablo, iasl'in derlediğiyle bayt bayt aynı. IntelXe Manager'ın EFI sayfası portu
+  kök portunun altındaki bir PCI köprüsü olarak gösteriyor. Rehber bunu ve Sistem Bilgisi'nin GPU için gösterdiği
+  "Gen1 x1"in kartın kendi anahtarının içindeki bağlantı olduğunu açıklıyor (yuvanın bağlantısı tanılama raporunun
+  özetinde).
 
 ### Paketler
 
 | Dosya | Ne için | Nerede açılmalı |
 |---|---|---|
-| `IntelXe-Manager-0.1.8.zip` | IntelXe Manager uygulaması (macOS 15 ve sonrası; sürüm numarası dışında değişmedi) | macOS |
-| `IntelXeManager-0.1.8-win-x64.zip` | Windows için IntelXe Manager: Windows'tan 2. ve 4. aşamalar, bilgisayarın denetimi, kurulum adımları, raporlar (sürüm numarası dışında değişmedi) | Windows 10 ya da 11 (x64) |
+| `IntelXe-Manager-0.1.8.zip` | IntelXe Manager uygulaması (macOS 15 ve sonrası; EFI sayfası üç seviyeli SSDT-ARCOFF'u gösteriyor) | macOS |
+| `IntelXeManager-0.1.8-win-x64.zip` | Windows için IntelXe Manager: Windows'tan 2. ve 4. aşamalar, bilgisayarın denetimi, kurulum adımları, raporlar (artık üç seviyeli SSDT-ARCOFF ile) | Windows 10 ya da 11 (x64) |
 | `intel-gpu-macos-driver-0.1.8-tahoe.zip` | macOS 26 Tahoe | macOS |
 | `intel-gpu-macos-driver-0.1.8-sequoia.zip` | macOS 15 Sequoia (aynı kaynaklar; Sequoia'da yeniden denenmedi) | macOS |
 | `intel-gpu-macos-driver-0.1.8-efi.zip` | OpenCore parçaları: `IntelXe.kext`, `SSDT-ARCOFF`, `HybridPM.kext` (isteğe bağlı), `IntelXe-EFI.ps1` ve `efi-rules.json` | herhangi bir sistem |
@@ -50,10 +69,11 @@ alıyor. Yalnızca iki çekirdek sürücüsü değişti (`IntelXe.kext`, `IntelX
 | `intel-gpu-macos-driver-0.1.8-vulkan.zip` | isteğe bağlı, deneysel: Wine için Vulkan (0.1.5'in ikili dosyaları) | macOS |
 | `xe-probe-stick-0.1.0.img.zip` | isteğe bağlı, deneysel: sürücünün henüz desteklemediği Intel GPU'ları için Xe tarama belleği görüntüsü (0.1.5'ten beri aynı görüntü) | bir USB belleğe yazılır |
 
-0.1.8 için yeniden derlenenler: `IntelXe.kext`, `IntelXeFB.kext`. Değişmeyen kaynaklardan yalnızca sürüm numarası için
-yeniden derlenenler: Metal sürücüsü (iki kopyası da), `HybridPM.kext`, IntelXe Manager (macOS ve Windows). 0.1.7'dekilerle
-aynı dosyalar: Mesa'nın Vulkan sürücüsü, shader çeviricisi, `NMXAccel.kext`, `NMXAGDC.kext`, video eklentileri ve FFmpeg
-(her paketteki `SOURCES.md` bütün ikili dosyaları listeliyor).
+0.1.8 için yeniden derlenenler: `IntelXe.kext`, `IntelXeFB.kext`, Metal sürücüsü (iki kopyası da) ve shader çeviricisi
+(nullmoth 3.0/3.1, Spotlight düzeltmesi), `NMXAccel.kext` (yeni bir tanılama), IntelXe Manager (macOS ve Windows: üç
+seviyeli SSDT-ARCOFF); `efi.sh` ve `IntelXe-EFI.ps1` de bununla değişti. Değişmeyen kaynaklardan yalnızca sürüm
+numarası için yeniden derlenen: `HybridPM.kext`. 0.1.7'dekilerle aynı dosyalar: Mesa'nın Vulkan sürücüsü,
+`NMXAGDC.kext`, video eklentileri ve FFmpeg (her paketteki `SOURCES.md` bütün ikili dosyaları listeliyor).
 
 Sağlama toplamları: `intel-gpu-macos-driver-0.1.8.sha256`, projenin anahtarıyla
 `intel-gpu-macos-driver-0.1.8.sha256.sig` içinde imzalı; Windows uygulamasının zip'ini ve tarama belleği görüntüsünü
@@ -64,15 +84,16 @@ de listeliyor. Kurulum rehberi: her macOS paketinde `README-INSTALL.tr.md` ve
 ### 0.1.7'den yükseltme
 
 1. Paketi kurun (uygulamada *v0.1.8 sürümünü indir*, sonra *Bu paketi kur*; ya da `sudo ./install.sh --apply`). Bu adım
-   yeni `IntelXeFB.kext`'i kurar.
+   yeni `IntelXeFB.kext`'i, `NMXAccel.kext`'i ve Metal sürücüsünü kurar.
 2. Yeniden başlatmadan önce **EFI'deki `IntelXe.kext`'i değiştirin**: macOS'ta uygulamanın EFI sayfası ya da
    `sudo ./efi.sh --apply`; Windows'ta Windows için IntelXe Manager (EFI sayfası, *IntelXe.kext ve SSDT-ARCOFF
    (4. aşama)*) ya da `IntelXe-EFI.ps1`; ya da elle. `config.plist` kaydı olduğu gibi kalır. Kullanılıyorsa
    `HybridPM.kext`'i de aynı adım değiştirir. GPU hatası düzeltmesi ve bulanıklık takviyesi `IntelXe.kext`'in içinde:
-   EFI'de 0.1.7'ninki kalırsa ikisi de gelmez.
+   EFI'de 0.1.7'ninki kalırsa ikisi de gelmez. B550'de ya da kart portu için önceden `SSDT-ARCOFF` olmayan başka bir
+   anakartta aynı adım artık üç seviyeli tabloyu ekliyor.
 3. Safari için sistem diski kopyasını kurduysanız bu paketinkini de kurun (uygulamanın Sürücü sayfası, *Safari ve
-   WebKit*; ya da `sudo ./system-volume/ssv-install.sh --apply`). İçindeki Metal sürücüsü yalnızca sürüm numarası için
-   yeniden derlendi; siz kurana kadar `install.sh`, her süreç `/Library` kopyasını kullansın diye
+   WebKit*; ya da `sudo ./system-volume/ssv-install.sh --apply`). İçindeki Metal sürücüsü bu sürümün düzeltmelerini
+   taşıyor; siz kurana kadar `install.sh`, her süreç `/Library` kopyasını kullansın diye
    `NVMTLDriver.use-library` dosyasını oluşturur, `ssv-install.sh --apply` de bu dosyayı yeniden siler.
 4. Yeniden başlatın.
 
@@ -83,10 +104,17 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
 ### Düzeltilenler
 
 - `IntelXe.kext`: başka bir uygulama GPU belleğini bırakırken çalışan bir OpenCL ya da hesaplama programında GPU
-  hataları (`MEMORY_CAT_ERROR`); en sık Safari açıkken (0.1.7'nin bilinen sorunu, yukarıda).
+  hataları (`MEMORY_CAT_ERROR`); en sık Safari açıkken (0.1.7'nin bilinen sorunu, yukarıda): çok daha seyrek, ama
+  tamamen gitmedi (Bilinen sorunlar).
 - `IntelXe.kext`: arka planı yoğun bulanık sayfalarda kaçan kareler (yukarıda).
 - `IntelXeFB.kext`: açılışta kapalı ya da bekleme modunda olan bir monitör, en yüksek yenileme hızı ve Değişken yenileme
   olmadan sabit bir mod listesinde kalıyordu (yukarıda).
+- Metal sürücüsü: Memoji seçici ve kilit ekranı VFX'te çöküyordu (çeviricinin reddettiği ışın izleme kernel'leri);
+  Spotlight, bir shader önbelleği yolunun dosya sisteminde karşılığı olmadığında çöküyordu (issue #1, yukarıda).
+- Metal sürücüsü: bir tampon artık hiçbir zaman çok örnekli (multisample) bir görüntüye kopyalanmıyor (kopya reddedilip
+  log'a yazılıyor) ve oluşturulurken reddedilen bir aygıt, GPU'ları listeleyen süreci artık çökertmiyor (nullmoth 3.0).
+- `efi.sh`, `IntelXe-EFI.ps1` ve IntelXe Manager: kartın upstream portunun ACPI adı olmayan anakartlarda `SSDT-ARCOFF`
+  yoktu (B550, issue #1, yukarıda). `efi.sh` ayrıca tablomuz yüklü olup yazdığı EFI'de olmadığında da onu tanıyor.
 
 ### Geliştiriciler için
 
@@ -102,6 +130,20 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
 - Hotplug'da EDID: `debug.intelxefb_edidinfo` ve `debug.intelxefb_hpdinfo` neyin ne zaman okunduğunu gösteriyor;
   `debug.intelxefb_edid_reprobe`'a yazmak yeniden okumayı hemen yapıyor. Host testi
   `kernel/IntelXeFB/tests/edidhpd_test.cpp`.
+- Kare zamanlaması (issue #1'deki 60 fps bildirimi): `debug.intelxefb_pacing`, `IntelXeFB.kext`'in vblank iş
+  parçacığını neyin yönettiğini (vblank kesmesi, bir yoklama zamanlayıcısı ya da Değişken yenileme zamanlayıcısı), onun
+  periyodunu ve son uyanmadan beri kareleri, kesmeleri, iş parçacığının çalışmalarını, vblank istemcisi başına
+  çağrıları ve macOS'a verilen VBL çarpanını söylüyor; `debug.nmxaccel_present_us` (`NMXAccel.kext`) sunulan bir karenin
+  her aşamasını mikrosaniye olarak veriyor (sayı, ortalama, en yüksek; herhangi bir yazma sıfırlar). Tanılama raporu
+  ikisini, vblank kaçırma sayaçlarını ve ısıl durumu (`pmset -g therm`) topluyor. İkisi de karelerin zamanlamasını
+  değiştirmiyor. Host testleri `kernel/IntelXeFB/tests/pacing_test.cpp` ve
+  `nullmoth/kexts/NVRM/accel/tests/nmx_present_stats_test.cpp`.
+- Doğrudan gönderim (`debug.intelxe.direct`, varsayılan olarak açık): işin video belleğine yazılan batch'i ve
+  tanımlayıcıları artık posta kutusu işi bırakmadan önce görünür kılınıyor (Linux'un taşıma semaforundaki gibi önce bir
+  aygıt yazma bariyeri); önceden yalnızca sistem belleğindeki posta kutusu boşaltılıyordu. Buna bağlanan bir hata
+  görülmedi.
+- nullmoth 3.0/3.1: neyin alınıp neyin dışarıda bırakıldığı ve eklentinin istisna fırlatmayan yol dönüşümü
+  (`nvmtl_fspath.h`, host testi `user/tests/plugin/fspath_check.m`) `nullmoth/CHANGES.md` içinde.
 - Ölçülüp olduğu gibi bırakılanlar: GuC düşük gecikme ipucu varsayılan olarak kapalı kalıyor, `ANV_UFENCE` isteğe bağlı
   kalıyor (ikisi de 0.1.7'nin yığınında Geekbench 7 OpenCL'i değiştirmedi); Zink'in descriptor buffer'ları ile
   descriptor set'leri ANV'de artık aynı maliyette (`docs/design/DESIGN-zink-gpu-gap.md`, 7. bölüm).
@@ -109,10 +151,11 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
 ### Bilinen sorunlar
 
 - **Bu sürüm B580'de paket olarak:** TODO (sürüm adayı koşusu).
-- **Sürüm adayının çekirdek sürücüsünde bir kez görülen GPU hatası:** 17 Kasım'da Geekbench 7 OpenCL sırasında,
-  başka bir uygulamanın işinde iki `MEMORY_CAT_ERROR` ve bir GPU sıfırlaması (Geekbench'in kendisi normal bitip skor
-  verdi). Ardından yeniden başlatmanın hemen sonrası da dahil 18 koşuda tekrarlanmadı. Bir `MEMORY_CAT_ERROR`
-  görürseniz lütfen IntelXe Manager'dan rapor gönderin.
+- **Safari açıkken daha seyrek bir GPU hatası hâlâ açık:** 17 Kasım'da sürüm adayının çekirdek sürücüsü, Safari
+  açıkken Geekbench 7 OpenCL sırasında başka bir uygulamanın işinde yine `MEMORY_CAT_ERROR`'lar aldı, bazıları bir GPU
+  sıfırlamasıyla: yaklaşık 45 koşunun 4'ünde (0.1.7: 6 koşunun 5'i). Yukarıda düzeltilen hatanın örüntüsüne uymuyor
+  (hemen önceki mikrosaniyelerde bir geçersizleme yok) ve inceleniyor. Geekbench'in kendisi normal bitip skor verdi.
+  Bir `MEMORY_CAT_ERROR` görürseniz lütfen IntelXe Manager'dan rapor gönderin.
 - **HiDPI modları açıkken yeniden başlattıktan sonraki ilk saniyeler:** yaklaşık 10 saniye boyunca ekranın sol üst
   çeyreğinde duvar kağıdının yarım boyutlu bir kopyası görünüyor; macOS masaüstünü varsayılan 1280x720 boyutunda
   başlatıyor, sizin boyutunuzu ancak oturum açıldıktan sonra uyguluyor. Ekran ayarında bunu değiştiren bir şey yok;

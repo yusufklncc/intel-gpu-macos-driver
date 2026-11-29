@@ -1,7 +1,9 @@
-A fix release for the GPU and the display: **a GPU program no longer faults when another app frees GPU memory** (0.1.7's
-known issue: Geekbench OpenCL with Safari open), **web pages with heavy background blur run smoothly**, and **a monitor
-that was off at startup gets its full refresh rate and Variable refresh back** when it is switched on. Only the two
-kernel drivers changed (`IntelXe.kext`, `IntelXeFB.kext`); replace `IntelXe.kext` in the EFI when you update.
+A fix release for the GPU, the display and the Metal driver: **GPU faults when another app frees GPU memory are much
+rarer** (0.1.7's known issue: Geekbench OpenCL with Safari open; not gone yet, see Known issues), **web pages with heavy
+background blur run smoothly**, **a monitor that was off at startup gets its full refresh rate and Variable refresh
+back** when it is switched on, **the Memoji picker, the lock screen and Spotlight no longer crash** in the Metal driver,
+and **B550 and other AMD boards get their SSDT-ARCOFF from the EFI tools**. Replace `IntelXe.kext` in the EFI when you
+update.
 
 > [!WARNING]
 > Experimental. Tested on one machine with one GPU (Arc B580); the Arc B570, Pro B60 and Pro B50 are supported but
@@ -14,8 +16,8 @@ kernel drivers changed (`IntelXe.kext`, `IntelXeFB.kext`); replace `IntelXe.kext
 
 ### Highlights
 
-- **No GPU faults when another app frees GPU memory.** In 0.1.7, with Safari open (even in the background), a heavy
-  OpenCL program such as Geekbench 7 OpenCL could fail with a GPU fault (`MEMORY_CAT_ERROR`). The cause was not
+- **Far fewer GPU faults when another app frees GPU memory.** In 0.1.7, with Safari open (even in the background), a
+  heavy OpenCL program such as Geekbench 7 OpenCL could fail with a GPU fault (`MEMORY_CAT_ERROR`). The cause was not
   Safari's own work: when an app frees GPU memory, the driver tells the GPU to drop its cached address translations
   (a TLB invalidation). It asked for the "heavy" kind, which on this GPU stalls every engine until all work in flight
   has settled, and the GPU firmware then reset the other app's running compute work about 27 microseconds later. Where
@@ -23,24 +25,40 @@ kernel drivers changed (`IntelXe.kext`, `IntelXeFB.kext`); replace `IntelXe.kext
   which only drops the translations; the memory still goes back only after that work has ended. It also asks the
   firmware for the fault type (as Linux does) and returns video memory only after its clearing has finished. On the
   B580: 17 of 17 runs without a fault (Safari open, and a reproducer that frees memory while Geekbench runs), against
-  faults in 5 of 6 runs with Safari open before.
+  faults in 5 of 6 runs with Safari open before. Later runs still met a rarer fault of another kind (Known issues).
 - **Smooth heavy blur.** Pages with large blurred backgrounds (frosted-glass themes, translucent panels) asked more of
   the GPU than its clock gave them at the speed the power manager chose, so frames were missed. The display boost now
   adapts to how many frames are missed: it raises the GPU clock in steps (2000 MHz, 2400 MHz, the top), checks whether
-  the misses stop, and when a higher clock does not help it waits before it tries again (2 seconds, doubling up to 30). On the B580 a page with heavy
-  backdrop blur went from about 90 to 173-177 frames per second at 180 Hz. Video playback and an idle desktop are
-  unchanged.
+  the misses stop, and when a higher clock does not help it waits before it tries again (2 seconds, doubling up to
+  30). On the B580 a page with heavy backdrop blur went from about 90 to 173-177 frames per second at 180 Hz. Video
+  playback and an idle desktop are unchanged.
 - **A monitor that was off at startup.** When the Mac starts while the monitor is off or in standby, the display
   driver could not read the monitor's description (EDID) and kept a fixed list of modes: 165 Hz at most and no Variable
   refresh. `IntelXeFB.kext` now reads the EDID again when the monitor wakes up (a long hotplug pulse), rebuilds the
   mode list and Variable refresh, and tells macOS, so 180 Hz and Variable refresh come back without a restart.
+- **Metal driver fixes from nullmoth 3.0 and 3.1.** The Memoji picker and the lock screen could crash in Apple's VFX:
+  some of its ray-tracing kernels could not be built, and VFX then divided by a thread count of zero. The shader
+  translator now builds them (10 kernels that were refused before). System Settings > Displays opens faster (the
+  driver keeps the translator's answer for each shader library instead of asking again), WindowServer marks
+  each surface once per command buffer instead of once per use, and video that converts frames through VideoToolbox no
+  longer scans the conversion kernel again for every frame, so the desktop and video playback cost WindowServer less.
+- **Spotlight no longer crashes in the shader cache.** Turning a cache path into a file name could raise an exception
+  (a name with a character that has no file-system form), and it took Spotlight down while it loaded Metal
+  Performance Shaders kernels. Such a cache entry is now simply not stored, and the log names the character.
+- **B550 and other AMD boards: the three-level SSDT-ARCOFF.** Where the board's ACPI tables name only the PCIe root
+  port and not the card's own upstream port (AMD B550, issue #1), `efi.sh`, `IntelXe-EFI.ps1` and IntelXe Manager
+  (macOS and Windows) could not adapt `SSDT-ARCOFF` and left it out. They now name the root port and declare the
+  upstream port in the table (three levels instead of two), byte for byte the table iasl builds; IntelXe Manager's EFI
+  page shows the port as a PCI bridge under its root port. The guide explains it, and that System Information's
+  "Gen1 x1" for the GPU is the link inside the card's own switch (the slot's link is in the diagnostics report's
+  summary).
 
 ### Packages
 
 | File | For | Unpack on |
 |---|---|---|
-| `IntelXe-Manager-0.1.8.zip` | the IntelXe Manager app (macOS 15 or later; unchanged apart from its version) | macOS |
-| `IntelXeManager-0.1.8-win-x64.zip` | IntelXe Manager for Windows: stages 2 and 4 from Windows, a check of the PC, the setup steps, reports (unchanged apart from its version) | Windows 10 or 11 (x64) |
+| `IntelXe-Manager-0.1.8.zip` | the IntelXe Manager app (macOS 15 or later; its EFI page shows the three-level SSDT-ARCOFF) | macOS |
+| `IntelXeManager-0.1.8-win-x64.zip` | IntelXe Manager for Windows: stages 2 and 4 from Windows, a check of the PC, the setup steps, reports (now with the three-level SSDT-ARCOFF) | Windows 10 or 11 (x64) |
 | `intel-gpu-macos-driver-0.1.8-tahoe.zip` | macOS 26 Tahoe | macOS |
 | `intel-gpu-macos-driver-0.1.8-sequoia.zip` | macOS 15 Sequoia (same sources; not re-tested on Sequoia) | macOS |
 | `intel-gpu-macos-driver-0.1.8-efi.zip` | the OpenCore pieces: `IntelXe.kext`, `SSDT-ARCOFF`, `HybridPM.kext` (optional), `IntelXe-EFI.ps1` and `efi-rules.json` | any system |
@@ -48,10 +66,11 @@ kernel drivers changed (`IntelXe.kext`, `IntelXeFB.kext`); replace `IntelXe.kext
 | `intel-gpu-macos-driver-0.1.8-vulkan.zip` | optional, experimental: Vulkan for Wine (0.1.5's binaries) | macOS |
 | `xe-probe-stick-0.1.0.img.zip` | optional, experimental: the Xe probe stick's image, for Intel GPUs the driver does not support yet (the same image as since 0.1.5) | write it to a USB stick |
 
-Rebuilt for 0.1.8: `IntelXe.kext`, `IntelXeFB.kext`. Rebuilt from unchanged sources for their version: the Metal driver
-(both copies), `HybridPM.kext`, IntelXe Manager (macOS and Windows). The same files as in 0.1.7: Mesa's Vulkan driver,
-the shader translator, `NMXAccel.kext`, `NMXAGDC.kext`, the video plug-ins and FFmpeg (`SOURCES.md` in each package
-lists every binary).
+Rebuilt for 0.1.8: `IntelXe.kext`, `IntelXeFB.kext`, the Metal driver (both copies) and the shader translator
+(nullmoth 3.0/3.1, the Spotlight fix), `NMXAccel.kext` (a new diagnostic), IntelXe Manager (macOS and Windows: the
+three-level SSDT-ARCOFF); `efi.sh` and `IntelXe-EFI.ps1` changed with it. Rebuilt from unchanged sources for its
+version: `HybridPM.kext`. The same files as in 0.1.7: Mesa's Vulkan driver, `NMXAGDC.kext`, the video plug-ins and
+FFmpeg (`SOURCES.md` in each package lists every binary).
 
 Checksums: `intel-gpu-macos-driver-0.1.8.sha256`, signed with the project's key in
 `intel-gpu-macos-driver-0.1.8.sha256.sig`; it lists the Windows app's zip and the probe stick's image too. Install
@@ -62,13 +81,14 @@ guide: `README-INSTALL.md` in each macOS package and
 ### Upgrading from 0.1.7
 
 1. Install the package (the app: *Download v0.1.8*, then *Install this package*; or `sudo ./install.sh --apply`). This
-   installs the new `IntelXeFB.kext`.
+   installs the new `IntelXeFB.kext`, `NMXAccel.kext` and Metal driver.
 2. **Replace `IntelXe.kext` in the EFI** before you restart: the app's EFI page or `sudo ./efi.sh --apply` on macOS;
    on Windows IntelXe Manager for Windows (EFI page, *IntelXe.kext and SSDT-ARCOFF (stage 4)*) or `IntelXe-EFI.ps1`;
    or by hand. Its `config.plist` entry stays as it is. The same step replaces `HybridPM.kext` where it is used. The
-   GPU fault fix and the blur boost are in `IntelXe.kext`: with 0.1.7's left in the EFI, neither is there.
+   GPU fault fix and the blur boost are in `IntelXe.kext`: with 0.1.7's left in the EFI, neither is there. On a B550
+   or another board whose card port had no `SSDT-ARCOFF` before, the same step now adds the three-level table.
 3. If you installed the system-volume copy for Safari, install this package's too (the app's Driver page, *Safari and
-   WebKit*; or `sudo ./system-volume/ssv-install.sh --apply`). Its Metal driver is rebuilt for the version only; until
+   WebKit*; or `sudo ./system-volume/ssv-install.sh --apply`). It carries this release's Metal driver fixes; until
    you install it, `install.sh` makes `NVMTLDriver.use-library` so that every process uses the `/Library` copy, and
    `ssv-install.sh --apply` removes that file again.
 4. Restart.
@@ -80,10 +100,16 @@ first.
 ### Fixed
 
 - `IntelXe.kext`: GPU faults (`MEMORY_CAT_ERROR`) in a running OpenCL or compute program while another app freed GPU
-  memory, most often with Safari open (0.1.7's known issue, above).
+  memory, most often with Safari open (0.1.7's known issue, above): much rarer, not gone (Known issues).
 - `IntelXe.kext`: missed frames on pages with heavy background blur (above).
 - `IntelXeFB.kext`: a monitor that was off or in standby at startup kept a fixed mode list without its top refresh
   rate and without Variable refresh (above).
+- The Metal driver: the Memoji picker and the lock screen crashed in VFX (ray-tracing kernels the translator refused);
+  Spotlight crashed when a shader-cache path had no file-system form (issue #1, above).
+- The Metal driver: a buffer is never copied into a multisample image (the copy is refused and logged), and a device
+  refused while it is being created no longer crashes the process that lists the GPUs (nullmoth 3.0).
+- `efi.sh`, `IntelXe-EFI.ps1` and IntelXe Manager: no `SSDT-ARCOFF` on boards whose card upstream port has no ACPI
+  name (B550, issue #1, above). `efi.sh` also recognises our table when it is loaded but not in the EFI it writes to.
 
 ### For developers
 
@@ -97,6 +123,18 @@ first.
   `debug.intelxe.disp_boost_stats` shows the steps and verdicts. Host test `kernel/IntelXe/tests/dispboost_test.cpp`; design in `docs/design/DESIGN-display-boost.md`.
 - The EDID on a hotplug: `debug.intelxefb_edidinfo` and `debug.intelxefb_hpdinfo` show what was read and when;
   writing `debug.intelxefb_edid_reprobe` runs the re-read now. Host test `kernel/IntelXeFB/tests/edidhpd_test.cpp`.
+- Frame pacing (the 60 fps report in issue #1): `debug.intelxefb_pacing` says what paces `IntelXeFB.kext`'s vblank
+  thread (the vblank interrupt, a polling timer or the Variable refresh timer), its period, and since the last wake the
+  frames, interrupts, the thread's runs, the calls per vblank client and the VBL multiplier macOS was given;
+  `debug.nmxaccel_present_us` (`NMXAccel.kext`) gives each stage of a presented frame in microseconds (count, average,
+  maximum; any write resets it). The diagnostics report collects both, the vblank-miss counters and the thermal state
+  (`pmset -g therm`). Neither changes how frames are paced. Host tests `kernel/IntelXeFB/tests/pacing_test.cpp` and
+  `nullmoth/kexts/NVRM/accel/tests/nmx_present_stats_test.cpp`.
+- Direct submission (`debug.intelxe.direct`, on by default): the job's batch and descriptors written into video memory
+  are now made visible before the mailbox releases the job (a device write barrier first, as Linux's migration
+  semaphore does); before, only the system-memory mailbox was flushed. No fault has been traced to it.
+- nullmoth 3.0/3.1: what was taken and what was left out, and the plugin's non-throwing path conversion
+  (`nvmtl_fspath.h`, host test `user/tests/plugin/fspath_check.m`), are in `nullmoth/CHANGES.md`.
 - Measured and left as they are: the GuC low-latency hint stays off by default and `ANV_UFENCE` stays opt-in (neither
   moved Geekbench 7 OpenCL on 0.1.7's stack); Zink's descriptor buffers and descriptor sets now cost the same on ANV
   (`docs/design/DESIGN-zink-gpu-gap.md`, section 7).
@@ -104,10 +142,11 @@ first.
 ### Known issues
 
 - **This release on the B580 as a package:** TODO (release candidate run).
-- **A GPU fault seen once on the release candidate's kernel driver:** on 17 November, two `MEMORY_CAT_ERROR`s and one
-  GPU reset during Geekbench 7 OpenCL, in another app's work (Geekbench itself finished and scored normally). It did
-  not happen again in the following 18 runs, including right after restarts. If you see a `MEMORY_CAT_ERROR`, please
-  send a report from IntelXe Manager.
+- **A rarer GPU fault with Safari open is still open:** on 17 November the release candidate's kernel driver still met
+  `MEMORY_CAT_ERROR`s during Geekbench 7 OpenCL with Safari open, in another app's work, some with a GPU reset: about 4
+  of 45 runs (0.1.7: 5 of 6 runs). It does not follow the pattern of the fault fixed above (no invalidation in the
+  microseconds before it) and is being investigated. Geekbench itself finished and scored normally. If you see a
+  `MEMORY_CAT_ERROR`, please send a report from IntelXe Manager.
 - **With the HiDPI modes on, the first seconds after a restart** show a half-size copy of the wallpaper in the top-left
   quarter of the screen for about 10 seconds: macOS starts the desktop in its default 1280x720 size and applies your
   size only after login. Nothing in the display override changes that; turn the modes off if you don't use a HiDPI

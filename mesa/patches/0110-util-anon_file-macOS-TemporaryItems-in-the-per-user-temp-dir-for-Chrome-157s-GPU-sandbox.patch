@@ -1,0 +1,61 @@
+Subject: [PATCH] util/anon_file: on macOS, fall back to TemporaryItems in the
+ per-user temp dir (Chrome 157's GPU process)
+
+Chromium 157 turned WebNNCompilerProcess on by default on macOS
+(services/webnn/public/mojom/features.mojom). With it, and with
+MacSandboxRestrictGpuDarwinUserDirs (on by default since 156), the GPU
+process's sandbox (sandbox/policy/mac/gpu.sb, allow-webnn-temp-dir) no
+longer lets it create files in the per-user temporary directory itself:
+only file-read* and file-write-unlink in T/webnn_gpu_protected, and
+create, write and unlink in T/TemporaryItems. /tmp was never allowed.
+os_create_anonymous_file() then failed in both places it tried (0009's
+per-user temp dir and /tmp/xdg-runtime-mesa-<uid>), anv_state_table_init()
+returned VK_ERROR_INITIALIZATION_FAILED, vkCreateDevice() failed, Metal
+had no device in Chrome's GPU process and ANGLE stopped at
+"GLDisplayEGL::Initialize failed": Chrome, Edge, Brave and the other
+Chromium browsers drew everything in software (issue #11; the
+--disable-gpu-sandbox test brought the GPU back). The location of the
+Metal plugin does not matter there: gpu.sb reads both /Library/GPUBundles
+and /System/Library/Extensions.
+
+When the file cannot be created in the per-user temp dir, try its
+TemporaryItems subdirectory (made with mode 0700 when missing) before
+/tmp. Every other process keeps the order it had. The file is still
+unlinked at once by create_tmpfile_cloexec(), and its use is unchanged.
+
+Applies on top of 0009 (on the released tree: intelxe.diff carries it).
+
+Generated-by: LLM
+
+diff --git a/src/util/anon_file.c b/src/util/anon_file.c
+index ec62c3bd73bca4aa25e79260412119552ce152f8..a90b87404f7b68353c3f633b0163a1b449277d50 100644
+--- a/src/util/anon_file.c
++++ b/src/util/anon_file.c
+@@ -282,6 +282,27 @@ os_create_anonymous_file(int64_t size, const char *debug_name)
+ 
+             if (path) {
+                 fd = create_tmpfile_in_dir(path, debug_name);
++                /*
++                 * Chrome's GPU process (Chromium 157 and later, with the
++                 * WebNNCompilerProcess and MacSandboxRestrictGpuDarwinUserDirs
++                 * features on by default) may not create files in the
++                 * per-user temporary directory itself, nor in /tmp, but may
++                 * create, write and unlink them in its TemporaryItems
++                 * subdirectory (sandbox/policy/mac/gpu.sb,
++                 * allow-webnn-temp-dir). Without a file there,
++                 * anv_state_table_init() failed, vkCreateDevice() returned
++                 * VK_ERROR_INITIALIZATION_FAILED and Chrome had no Metal
++                 * device. The file is unlinked at once, as above.
++                 */
++                if (fd == -1) {
++                    char *items;
++
++                    if (asprintf(&items, "%s/TemporaryItems", path) >= 0 && items) {
++                        if (mkdir(items, 0700) == 0 || errno == EEXIST)
++                            fd = create_tmpfile_in_dir(items, debug_name);
++                        free(items);
++                    }
++                }
+                 free(path);
+             }
+         }

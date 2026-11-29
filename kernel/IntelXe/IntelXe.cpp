@@ -813,6 +813,18 @@ static int directHandler SYSCTL_HANDLER_ARGS {
 }
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, direct, CTLTYPE_INT | CTLFLAG_RW, nullptr, 0, directHandler, "I", "1 = direct submission for low-latency compute queues (armed ring slot, mailbox; default, -intelxe_nodirect: 0); 0 = off");
 SYSCTL_INT(_debug_intelxe, OID_AUTO, direct_idle_us, CTLFLAG_RW, &gDirectIdleUs, 0, "direct submission: a queue leaves after this long without a job (us, 20-1000000)");
+// debug.intelxe.irq_wake / sync_spin_us / waitlat_stats (dispatchlat, xe_waitlat.h): a small job's completion seen sooner.
+// irq_wake 1: the MSI filter wakes the waiters before the work loop handles the interrupt. sync_spin_us N: a syncobj wait
+// polls its queue seqnos for up to N us (max 1000) with the client lock dropped before it sleeps. Both 0 by default.
+SYSCTL_INT(_debug_intelxe, OID_AUTO, irq_wake, CTLFLAG_RW, &gIrqWake, 0, "1 = wake waiters from the interrupt filter (dispatchlat); 0 = from the work loop only (default)");
+SYSCTL_INT(_debug_intelxe, OID_AUTO, sync_spin_us, CTLFLAG_RW, &gSyncSpinUs, 0, "syncobj waits poll their seqnos this long before sleeping (us, 0 = off, max 1000; dispatchlat)");
+static int waitLatStatsHandler SYSCTL_HANDLER_ARGS {
+	char buf[320];
+	const int n = xeWaitLatString(buf, sizeof buf);
+	return SYSCTL_OUT(req, buf, (size_t)(n > 0 && n < (int)sizeof buf - 1 ? n : (int)sizeof buf - 1) + 1);
+}
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, waitlat_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY, nullptr, 0, waitLatStatsHandler, "A",
+	"dispatchlat: interrupt-filter wakeups and syncobj-wait polls");
 // debug.intelxe.dump: every value a report needs, read-only, in one call (tools/report/collect-macos.sh reads it first).
 // Format: "intelxe-dump 1", then "[section]" blocks: the integer tunables as name = value, the bring-up report
 // (debug.intelxe.state), interrupt/scheduler/TLB counters (stats), VRAM and BAR window use (vram) and the VRAM-shared
@@ -1070,6 +1082,9 @@ bool IntelXe::start(IOService *provider) {
 	sysctl_register_oid(&sysctl__debug_intelxe_jobtime_stats);
 	sysctl_register_oid(&sysctl__debug_intelxe_direct);
 	sysctl_register_oid(&sysctl__debug_intelxe_direct_idle_us);
+	sysctl_register_oid(&sysctl__debug_intelxe_irq_wake);
+	sysctl_register_oid(&sysctl__debug_intelxe_sync_spin_us);
+	sysctl_register_oid(&sysctl__debug_intelxe_waitlat_stats);
 	sysctl_register_oid(&sysctl__debug_intelxe_surfvram);
 	sysctl_register_oid(&sysctl__debug_intelxe_surfvram_mb);
 	sysctl_register_oid(&sysctl__debug_intelxe_surfvram_stats);
@@ -1211,6 +1226,9 @@ void IntelXe::stop(IOService *provider) {
 	sysctl_unregister_oid(&sysctl__debug_intelxe_sensors);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_sensors_raw);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_jobtime_stats);
+	sysctl_unregister_oid(&sysctl__debug_intelxe_waitlat_stats);
+	sysctl_unregister_oid(&sysctl__debug_intelxe_sync_spin_us);
+	sysctl_unregister_oid(&sysctl__debug_intelxe_irq_wake);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_direct_idle_us);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_direct);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_jobtime);
@@ -3815,8 +3833,15 @@ bool IntelXe::irqInit() {
 		return false;
 	}
 	workLoop = IOWorkLoop::workLoop();
-	irqSource = workLoop ? IOInterruptEventSource::interruptEventSource(this,
-		[](OSObject *o, IOInterruptEventSource *, int) { static_cast<IntelXe *>(o)->irqHandle(); }, pci, index) : nullptr;
+	// dispatchlat: a filter source, whose filter (xeIrqFilter: debug.intelxe.irq_wake) runs in primary interrupt context
+	// and always lets the handler run on the work loop as before; -intelxe_noirqfilter: the plain source.
+	char dummy[8];
+	const bool filter = !intelxeBootArg("IntelXe", "-intelxe_noirqfilter", dummy, sizeof(dummy));
+	const IOInterruptEventSource::Action act = [](OSObject *o, IOInterruptEventSource *, int) { static_cast<IntelXe *>(o)->irqHandle(); };
+	if (workLoop && filter)
+		irqSource = IOFilterInterruptEventSource::filterInterruptEventSource(this, act,
+			[](OSObject *, IOFilterInterruptEventSource *) -> bool { xeIrqFilter(); return true; }, pci, index);
+	else irqSource = workLoop ? IOInterruptEventSource::interruptEventSource(this, act, pci, index) : nullptr;
 	if (!irqSource || workLoop->addEventSource(irqSource) != kIOReturnSuccess) {
 		OSSafeReleaseNULL(irqSource);
 		OSSafeReleaseNULL(workLoop);

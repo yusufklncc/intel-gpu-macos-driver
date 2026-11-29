@@ -403,6 +403,7 @@ int  nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
 #define nvmtl_vk_submit_wait(c) nvmtl_vk_submit_wait_at((c), __func__)
 #define nvmtl_vk_submit_begin(c, f) nvmtl_vk_submit_begin_at((c), (f), __func__)
 int  nvmtl_vk_submit_finish(nvmtl_inflight *f);
+void nvmtl_vk_fence_reset_spent(void);   // dispatchlat NVMTL_FENCE_RESET_LATE: reset the spent submit fences (after a completion is published)
 /* GPU reset recovery: submit/finish return -2 backend down, -3 lost (this one saw the loss; the device was recovered),
    -4 lost (in flight across a recovery), -5 its fence gave up with no loss reported. Counters for tests and logs. */
 int  nvmtl_vk_recover_counts(unsigned *recoveries, unsigned *gen, unsigned long long *hang, unsigned long long *victim);

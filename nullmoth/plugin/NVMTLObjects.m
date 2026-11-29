@@ -7852,12 +7852,36 @@ NVMTL_G4_FIX(nvmtl_uncommitted_handlers_on, "NVMTL_UNCOMMITTED_HANDLERS", "handl
 }
 - (CFTimeInterval)kernelStartTime { return _legacyKernelStart; }
 - (CFTimeInterval)kernelEndTime { return _legacyKernelEnd; }
+/* dispatchlat NVMTL_DONE_SPIN_US=<n> (A/B, default 0, at most 1000): -waitUntilCompleted polls the completion (and then its
+   completed handlers) for up to n us before it sleeps on the condition, so a short command buffer's waiter is running
+   when the execution worker publishes it instead of being woken by the broadcast (DONESPLIT "broadcast -> waiter awake")
+   or by the handlers' group. The flag is read without the lock only as a hint; the wait below decides under it. */
+static long nvmtl_done_spin_us(void) {
+    static long us = -1;
+    if (us < 0) { const char *e = getenv("NVMTL_DONE_SPIN_US"); long v = e && *e ? atol(e) : 0; us = v < 0 ? 0 : v > 1000 ? 1000 : v;
+                  if (us) nvlog("commit: waitUntilCompleted polls for %ld us before sleeping (NVMTL_DONE_SPIN_US)", us); }
+    return us;
+}
 - (void)waitUntilCompleted {
-    _nWait++; const uint64_t t = nvmtl_hitch_t0(); [_completionCondition lock];
+    _nWait++; const uint64_t t = nvmtl_hitch_t0();
+    const long spin = nvmtl_done_spin_us();
+    const uint64_t spin_end = spin ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)spin * 1000ull : 0;
+    if (spin) while (!__atomic_load_n(&_completionReady, __ATOMIC_ACQUIRE) && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < spin_end)
+        __builtin_ia32_pause();
+    [_completionCondition lock];
     while (!_completionReady) [_completionCondition wait];
     [_completionCondition unlock];
-    { extern int nvmtl_done_split_on(void); extern void nvmtl_done_split_woke(uint64_t);
-      if (nvmtl_done_split_on()) nvmtl_done_split_woke(_doneSplitNs); }
+    { extern int nvmtl_done_split_on(void); extern void nvmtl_done_split_woke(uint64_t), nvmtl_done_split_handlers(uint64_t);
+      if (nvmtl_done_split_on()) {
+          nvmtl_done_split_woke(_doneSplitNs);
+          const uint64_t h0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+          if (dispatch_group_wait(_callbackGroup, DISPATCH_TIME_NOW)) {   // handlers still running: how long they hold the waiter
+              dispatch_group_wait(_callbackGroup, DISPATCH_TIME_FOREVER);
+              nvmtl_done_split_handlers(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - h0);
+          }
+      } }
+    if (spin) while (dispatch_group_wait(_callbackGroup, DISPATCH_TIME_NOW) && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < spin_end)
+        __builtin_ia32_pause();
     dispatch_group_wait(_callbackGroup, DISPATCH_TIME_FOREVER);
     nvmtl_hitch_add(NVH_WAITCOMPLETED, t, 0);
 }

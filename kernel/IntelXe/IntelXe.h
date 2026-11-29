@@ -7,6 +7,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOInterruptEventSource.h>
+#include <IOKit/IOFilterInterruptEventSource.h>
 #include <IOKit/IOWorkLoop.h>
 #include <kern/thread_call.h>
 #include <IOKit/pci/IOPCIDevice.h>
@@ -421,6 +422,9 @@ extern int gBarRevoke, gBarRevokeMaxMb, gBarRevokeHotMs;
 int xePurgeStats(char *out, size_t len);      // rb7r debug.intelxe.purge_stats
 int xeFdStats(char *out, size_t len);         // rb7t debug.intelxe.fd_stats (object fds, xe_fd.cpp)
 void xeIrqEvent(bool gtEvent);
+void xeIrqFilter();                            // dispatchlat: the MSI filter routine (primary interrupt context)
+int xeWaitLatString(char *b, size_t len);     // dispatchlat: debug.intelxe.waitlat_stats
+extern int gIrqWake, gSyncSpinUs;             // dispatchlat: debug.intelxe.irq_wake, sync_spin_us (xe_waitlat.h)
 void xeShutdown();
 void intelxeCrumb(const char *stage);   // NVRAM "intelxe-shutdown" = stage, synced at once (IntelXe.cpp)
 void xeRequestGtReset();

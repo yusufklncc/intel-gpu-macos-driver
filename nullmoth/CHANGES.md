@@ -330,6 +330,40 @@ Note: `kexts/NVRM/accel/iofam/`, `kexts/NVRM/accel/re/` and `kexts/NVRMAGDC/Appl
   folder the file calls cannot name, and the apple-twin lookup no longer passes a nil realpath string on. Host test:
   `user/tests/plugin/fspath_check.m` (run by `build-intelxe.sh tests`).
 
+- **Metal 4 gaps (branch `mtl4gaps`, `NVMTLMetal4.m`; the layer is still off unless `NVMTL_METAL4=1`):**
+  - commit feedback handlers no longer crash the app: `MTL4CommitOptions` keeps them in an `_MTL4CommitFeedbackDispatch`
+    (macOS 26 and 27), which the layer took for an array of blocks and called as a block on the feedback queue. The
+    handlers now run through its `-executeBlocksWithCommitFeedback:`, once per commit, after the last of its command
+    buffers (also when that one was empty), with the first command buffer's GPU start and the last one's GPU end;
+  - depth and stencil attachments: Metal 4 render and mesh pipeline descriptors have no depth or stencil format, and this
+    copy builds the Vulkan render pass from the pipeline's formats, so a Metal 4 pass with a depth texture drew with no
+    depth test. The compiler keeps the Metal 3 descriptor on the pipeline, and a render encoder whose pass has a depth or
+    stencil texture binds a variant built with the pass's formats, once per pipeline and formats
+    (`NVMTL_M4_DEPTH_VARIANT=0`: as before). Indirect command buffers that set their own pipelines do not get variants;
+  - suspending / resuming render encoders: each part is still a pass of its own, but a suspending part stores every
+    attachment and a resuming part loads them (and accumulates visibility results), so a pass split across command
+    buffers keeps all its parts; custom sample positions and the visibility result type of the pass are carried;
+  - acceleration structures: `MTL4ComputeCommandEncoder` builds, refits (both forms), copies, compacts and writes the
+    compacted size (64-bit) through the Metal 3 acceleration structure encoder; MTL4 descriptors (triangle, bounding box
+    and curve geometry, instance and indirect instance) become Metal 3 ones with every `MTL4BufferRange` resolved to its
+    buffer and offset, also for the device's size queries. Before, a build was logged and dropped and the other five
+    selectors were unrecognized (the app aborted). Motion geometry stays refused, as on the Metal 3 path;
+  - `setResource:atBufferIndex:` with an acceleration structure's resource ID binds the structure as the Metal 3 encoders
+    do (structures are noted in the Metal 4 address table when they are made), and with a visible or intersection
+    function table's ID binds the table's buffer; before, every resource ID in a buffer slot became an 8-byte constant,
+    which a shader's `primitive_acceleration_structure` or function table argument does not read. Other IDs are unchanged;
+  - the two tensor copies of `MTL4ComputeCommandEncoder` are answered (dropped: this device makes no tensors) instead of
+    aborting the app;
+  - `MTL4CommandAllocator allocatedSize` is an estimate of the commands recorded with it since its last reset (1 KiB per
+    command buffer, 256 B per encoder, 64 B per command) instead of 0, and `reset` clears it.
+  - Still open: `dispatchThreadsWithIndirectBuffer:` (dropped: the threadgroup size is in GPU memory), every MTL4 queue on
+    one Metal 3 queue (a queue waiting for an event a later commit on another queue signals waits for ever, by reading the code: `mtl4_e2e events` checks it),
+    `setColorAttachmentMap:`, machine-learning encoders and pipelines, compute `setImageblockWidth:height:`.
+  - Tests: `user/tests/plugin/m4_host.m` (no GPU: the layer over stand-in Metal 3 objects, 42 checks, run against the
+    rc018b plugin it fails 16 and aborts in two cases; `build-intelxe.sh tests` builds it); `user/tests/metal/mtl4_e2e.m`
+    (merged from `mtl4e2e`) runs `depth`, `suspend`, `allocsize` and a new `accel` case in `all` (Apple M1 Pro: 49/49,
+    `accel` SKIP there: no Metal 4 ray tracing; its kernel and expected hits checked through Metal 3 on the M1).
+
 ### Translator (`translator/`)
 
 - **Structurizer:**

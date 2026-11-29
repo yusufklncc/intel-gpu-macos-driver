@@ -5970,6 +5970,7 @@ void nvmtl_heap_back(NVMTLHeap *h, NSUInteger size, int shared) {
     if (nvmtl_vk_buffer_create_placed(len, &_hm, off, &a->_b)) { nvlog("heap newAccelerationStructureWithSize:%lu offset:%lu FAILED", (unsigned long)size, (unsigned long)off); return nil; }
     a->_heap = self; a->_heapOffset = off; if (off + len > _used) _used = off + len;
     nvmtl_heap_register(self, a);
+    if (nvmtl_m4_enabled()) nvmtl_m4_note_buffer(a, nvmtl_vk_buffer_address(&a->_b), a->_b.size);   // Metal 4 argument tables (NVMTLMetal4.m)
     nvlog("heap newAccelerationStructureWithSize:%lu offset:%lu -> %p", (unsigned long)size, (unsigned long)off, (__bridge void *)a);
     return a;
 }

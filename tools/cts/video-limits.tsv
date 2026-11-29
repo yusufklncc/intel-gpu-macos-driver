@@ -1,0 +1,20 @@
+# Per-group limits of the video kit (stage.sh --video installs this as the kit's limits.tsv; columns as limits.tsv).
+# Every video group: at most 10 hangs and 200 crashes (a stuck video engine or the AV1 encoder crashing in every case
+# stops the group, not the run). gv14 (5,383 AV1 encodes at 720x480, ~5.7 s each on 4 Nov = 8.5 h) runs every 10th
+# case by default (539 cases, ~50 min); set its stride to - for all of them.
+gv00_capabilities	-	-	-	10	-	-	200
+gv01_profiles_decode	-	-	-	10	-	-	200
+gv02_profiles_encode	-	-	-	10	-	-	200
+gv03_formats_decode	-	-	-	10	-	-	200
+gv04_formats_encode	-	-	-	10	-	-	200
+gv05_decode_h264	-	-	-	10	-	-	200
+gv06_decode_h265	-	-	-	10	-	-	200
+gv07_decode_av1	-	-	-	10	-	-	200
+gv08_decode_vp9	-	-	-	10	-	-	200
+gv09_sync_decode	-	-	-	10	-	-	200
+gv10_encode_h264	-	-	-	10	-	-	200
+gv11_encode_h265	-	-	-	10	-	-	200
+gv12_sync_encode	-	-	-	10	-	-	200
+gv13_encode_av1_small	-	-	-	10	-	-	200
+gv14_encode_av1_720x480	-	-	-	10	-	10	200
+gv15_encode_av1_large	-	-	-	10	-	-	200

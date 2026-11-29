@@ -11,3 +11,4 @@
 ^dEQP-VK\.sparse_resources\.
 ^dEQP-VK\.memory_model\.
 ^dEQP-VK\.compute\..*large
+^dEQP-VK\.spirv_assembly\.constant_data\.

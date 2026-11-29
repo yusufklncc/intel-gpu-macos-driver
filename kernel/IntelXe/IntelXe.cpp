@@ -80,6 +80,7 @@ uint32_t xeGucSubmitVersion() {
 #include "xe_aspm.h"   // PCIe capability register offsets
 #include "uapi/intelxe_bootargs.h"   // the boot-arg names before the rename, for one release
 #include "xe_tlbinval.h"   // xeBindTlbFenceWrite (debug.intelxe.bind_tlb_fence)
+#include "xe_l2flush.h"   // presentcost: forcewake domains of the L2 flush
 #include "uapi/intelxe_bootguard.h"  // the boot guard's rules (shared with IntelXeFB.kext and tests/bootguard_test.cpp)
 
 OSDefineMetaClassAndStructors(IntelXe, IOService)
@@ -692,6 +693,27 @@ static int fwHoldHandler SYSCTL_HANDLER_ARGS {
 	return err;
 }
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, fw_hold, CTLTYPE_INT | CTLFLAG_RW, nullptr, 0, fwHoldHandler, "I", "1 holds GT and render forcewake (no RC6)");
+// presentcost (xe_l2flush.h): the forcewake of the L2 flush NMXAccel asks for before every flip, and its time
+int gL2FlushFw = 0;
+XeL2Stat gL2Stat;
+static int l2FlushFwHandler SYSCTL_HANDLER_ARGS {
+	int v = gL2FlushFw, err = sysctl_handle_int(oidp, &v, 0, req);
+	if (err || !req->newptr) return err;
+	if (v != 0 && v != 1) return EINVAL;
+	gL2FlushFw = v;
+	return 0;
+}
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, l2flush_fw, CTLTYPE_INT | CTLFLAG_RW, nullptr, 0, l2FlushFwHandler, "I",
+	"presentcost: forcewake of the L2 flush before a flip: 0 = GT + render (default), 1 = the GT domain alone (Linux xe_device_l2_flush)");
+static int l2FlushUsHandler SYSCTL_HANDLER_ARGS {
+	if (req->newptr) { bzero(&gL2Stat, sizeof gL2Stat); return 0; }   // any write starts the samples over
+	char b[320];
+	int n = xeL2StatFormat(b, sizeof b, gL2Stat);
+	if (n < 0) n = 0;
+	return SYSCTL_OUT(req, b, (size_t)n + 1);
+}
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, l2flush_us, CTLTYPE_STRING | CTLFLAG_RW, nullptr, 0, l2FlushUsHandler, "A",
+	"presentcost: L2 flushes (n, failed, GT-only) and their time in us (avg max): forcewake get, XE2_GLOBAL_INVAL, put, total; write to reset");
 // slpcboost (xe_slpcboost.h, docs/design/DESIGN-game-mode.md): any user may write N MHz for a ten-second floor lease
 // (renewed by the next write, 0 ends it; one lease, the latest write wins; clamped to RPn..slpc_max; 10 requests a
 // second, releases always taken; EAGAIN while the GT sleeps or resets; sleep ends it). Read: the lease's floor (0 =
@@ -908,7 +930,7 @@ SYSCTL_PROC(_debug_intelxe, OID_AUTO, dump, CTLTYPE_STRING | CTLFLAG_RD | CTLFLA
 	X(slpc_param_val) X(gucrc) X(rc6) X(mmio_addr) X(fw_hold) X(slpc_boost) X(slpc_boost_ms) X(disp_boost) X(disp_boost_ms) \
 	X(disp_boost_misses) X(disp_boost_mhz) X(disp_boost_idle_ms) X(disp_boost_stats) X(disp_boost_adapt) \
 	X(disp_boost_eff_pct) X(disp_boost_eval_ms) X(disp_boost_sustain_ms) X(disp_boost_down_ms) X(disp_boost_hold_ms) \
-	X(disp_boost_hold_max_ms) X(disp_boost_step0_mhz) X(disp_boost_step1_mhz)
+	X(disp_boost_hold_max_ms) X(disp_boost_step0_mhz) X(disp_boost_step1_mhz) X(l2flush_fw) X(l2flush_us)
 #define INTELXE_REG_OID(n) sysctl_register_oid(&sysctl__debug_intelxe_##n);
 #define INTELXE_UNREG_OID(n) sysctl_unregister_oid(&sysctl__debug_intelxe_##n);
 
@@ -1605,29 +1627,64 @@ bool IntelXe::forcewake(bool on, uint32_t gt) {
 	bool ok = true;
 	const char *dom = "GT";
 	IOLockLock(gFwLock);
+	// presentcost: the L2 flush's GT-only references (fwGtOnly, forcewakeGt) keep the GT domain awake on their own; a
+	// primary-GT get then only adds render, and its last put leaves GT to them (xe_l2flush.h)
+	const XeFwRefs refs = { fwCount[g], g ? 0u : fwGtOnly };
 	if (on) {
 		if (!fwCount[g]) {
-			wr(gt + FORCEWAKE_GT, 0x10001);
-			ok = waitFor(gt + FORCEWAKE_ACK_GT_MTL, 1, 1, 50000, &ack) && ack != ~0u;
-			if (ok && !gt) {
+			const unsigned w = g ? kXeFwWakeGt : xeFwGetFull(refs);
+			if (w & kXeFwWakeGt) {
+				wr(gt + FORCEWAKE_GT, 0x10001);
+				ok = waitFor(gt + FORCEWAKE_ACK_GT_MTL, 1, 1, 50000, &ack) && ack != ~0u;
+			}
+			if (ok && (w & kXeFwWakeRender)) {
 				dom = "render";
 				wr(FORCEWAKE_RENDER, 0x10001);
 				ok = waitFor(FORCEWAKE_ACK_RENDER, 1, 1, 50000, &ack) && ack != ~0u;
 				if (!ok) wr(FORCEWAKE_RENDER, 0x10000);
 			}
-			if (!ok) wr(gt + FORCEWAKE_GT, 0x10000);
+			if (!ok && (g ? true : (xeFwGetFullUndo(refs) & kXeFwSleepGt))) wr(gt + FORCEWAKE_GT, 0x10000);
 		}
 		if (ok) fwCount[g]++;
 	} else if (fwCount[g] && !--fwCount[g]) {
-		if (!gt) {
+		const unsigned w = g ? kXeFwSleepGt : xeFwPutFull({ fwCount[g], fwGtOnly });
+		if (w & kXeFwSleepRender) {
 			wr(FORCEWAKE_RENDER, 0x10000);
 			if (!waitFor(FORCEWAKE_ACK_RENDER, 1, 0, 50000, &ack)) { ok = false; dom = "render"; }
 		}
-		wr(gt + FORCEWAKE_GT, 0x10000);
-		if (!waitFor(gt + FORCEWAKE_ACK_GT_MTL, 1, 0, 50000, &ack)) ok = false;
+		if (w & kXeFwSleepGt) {
+			wr(gt + FORCEWAKE_GT, 0x10000);
+			if (!waitFor(gt + FORCEWAKE_ACK_GT_MTL, 1, 0, 50000, &ack)) ok = false;
+		}
 	}
 	IOLockUnlock(gFwLock);
 	if (!ok) say("%sforcewake %s (%s): no ack (0x%08x)\n", gt ? "media " : "", on ? "on" : "off", dom, ack);
+	return ok;
+}
+
+// presentcost: the GT domain of the primary GT alone, for the L2 flush with debug.intelxe.l2flush_fw 1, as Linux's
+// xe_device_l2_flush takes XE_FW_GT (xe_device.c:1224). Counted in fwGtOnly beside forcewake's fwCount[0], under the
+// same lock: the GT domain stays awake while either holds it, render only for fwCount[0] (xe_l2flush.h).
+bool IntelXe::forcewakeGt(bool on) {
+	uint32_t ack = 0;
+	bool ok = true;
+	IOLockLock(gFwLock);
+	if (on) {
+		if (xeFwGetGt({ fwCount[0], fwGtOnly }) & kXeFwWakeGt) {
+			wr(FORCEWAKE_GT, 0x10001);
+			ok = waitFor(FORCEWAKE_ACK_GT_MTL, 1, 1, 50000, &ack) && ack != ~0u;
+			if (!ok) wr(FORCEWAKE_GT, 0x10000);
+		}
+		if (ok) fwGtOnly++;
+	} else if (fwGtOnly) {
+		fwGtOnly--;
+		if (xeFwPutGt({ fwCount[0], fwGtOnly }) & kXeFwSleepGt) {
+			wr(FORCEWAKE_GT, 0x10000);
+			if (!waitFor(FORCEWAKE_ACK_GT_MTL, 1, 0, 50000, &ack)) ok = false;
+		}
+	}
+	IOLockUnlock(gFwLock);
+	if (!ok) say("forcewake %s (GT alone): no ack (0x%08x)\n", on ? "on" : "off", ack);
 	return ok;
 }
 
@@ -2185,9 +2242,9 @@ void IntelXe::gpuSuspend() {
 	}
 	if (irqOn) wr(0x190008, 0);   // DG1_MSTR_TILE_INTR
 	IOLockLock(gFwLock);
-	const uint32_t f0 = fwCount[0], f1 = fwCount[1];
+	const uint32_t f0 = fwCount[0], f1 = fwCount[1], fg = fwGtOnly;
 	IOLockUnlock(gFwLock);
-	if (f0 || f1) say("suspend: forcewake still referenced (GT %u, media %u): re-requested at resume\n", f0, f1);
+	if (f0 || f1 || fg) say("suspend: forcewake still referenced (GT %u, media %u, GT alone %u): re-requested at resume\n", f0, f1, fg);
 	// The energy counters may restart while the card is off: the first reading after resume only re-bases them. Set
 	// together with `suspended` under gPmtLock, so that no PMT read between the two takes the re-base before sleep.
 	IOLockLock(gPmtLock);
@@ -2207,9 +2264,11 @@ void IntelXe::forcewakeRestore() {
 	IOLockLock(gFwLock);
 	uint32_t ack = 0;
 	bool ok = true;
-	if (fwCount[0]) {
+	if (fwCount[0] || fwGtOnly) {   // presentcost: a GT-only reference (forcewakeGt) holds the GT domain alone
 		wr(FORCEWAKE_GT, 0x10001);
 		ok = waitFor(FORCEWAKE_ACK_GT_MTL, 1, 1, 50000, &ack) && ok;
+	}
+	if (fwCount[0]) {
 		wr(FORCEWAKE_RENDER, 0x10001);
 		ok = waitFor(FORCEWAKE_ACK_RENDER, 1, 1, 50000, &ack) && ok;
 	}

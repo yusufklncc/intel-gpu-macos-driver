@@ -119,6 +119,13 @@ Note: `kexts/NVRM/accel/iofam/`, `kexts/NVRM/accel/re/` and `kexts/NVRMAGDC/Appl
   max): the gap between presents, the worker's start, the wait for the GPU work, the L2 write-back, armed -> on the
   panel, the worker's hop after it, and the whole; any write resets it (`nmx_present_stats.h`, new; host test
   `tests/nmx_present_stats_test.cpp`). It only measures: nothing changes how frames are paced.
+- **Present cost (presentcost, untested on hardware, off by default):** `debug.nmxaccel_finish_direct=1` (boot-arg
+  `nmxfindirect=1`, NVRAM `nmx-finish-direct=1`) finishes a frame on IntelXeFB's VBL thread when its flip is on the
+  panel and no frame is queued behind it, instead of waking the present worker for it (the "finish" stage of
+  `debug.nmxaccel_present_us`); late, aborted and home completions, and any frame with one queued behind it, still go
+  to the worker (`nmx_finish_route.h`, new; host test `tests/nmx_finish_route_test.cpp`). Counter
+  `debug.nmxaccel_finish_direct_frames`. The queue depth stays 0 by default: depth 2 completes a transaction before its
+  flip is on the panel, so CoreDisplay reuses a surface whose scan-out buffer is still being scanned (the 6 Nov tearing).
 - **`iofam/IOAccelSurface.h`, `iofam/IOAccelLegacySurface.h`:** one line each. `submitCopyForward` and `set_shape_backing_length_ext` return `IOReturn` (not `void`), which matches the family and lets the override report a result.
 
 ### NMXAGDC (`kexts/NVRMAGDC/nvrm-agdc.cpp`, `nvrm-agdc-k5.h`, `Info-NMX-IntelXe.plist`)

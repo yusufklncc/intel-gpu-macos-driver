@@ -154,6 +154,13 @@ the clients and the flip completions came after the start of vblank, the falls b
 IOGraphics was given. NMXAccel's side of a frame is `sysctl debug.nmxaccel_present_us`. Host test of the text:
 `cd kernel/IntelXeFB/tests && c++ -std=c++17 -Wall -Wextra -Wconversion -Wsign-conversion -Werror -I.. -o pacing_test pacing_test.cpp && ./pacing_test`.
 
+Present cost (presentcost, in this tree, untested on hardware, every switch off by default): `debug.intelxefb_flip_first=1`
+completes the flip in flight before the VBL clients are called instead of after them (the "flip seen" latency of
+`debug.intelxefb_pacing` shows the difference). In IntelXe.kext, `debug.intelxe.l2flush_us` times the L2 write-back
+NMXAccel asks for before every flip (forcewake get, `XE2_GLOBAL_INVAL`, put; any write resets it) and
+`debug.intelxe.l2flush_fw=1` takes the GT forcewake domain alone for it, as Linux's `xe_device_l2_flush` does
+(`xe_device.c:1224`), instead of GT and render (`xe_l2flush.h`; host test `tests/l2flush_test.cpp`).
+
 EDID re-detection on a DP hotplug (edidhpd, in this tree, untested on hardware): a long HPD pulse on the panel's port runs
 Linux's full detection (`intel_dp_detect`: the sink's DPCD, the link state with a retrain if needed, the EDID again),
 then `intel_ddi_hotplug`'s retries (5 x 1 s on a Type-C port). Two complete, identical EDID reads that differ from the one
@@ -212,6 +219,7 @@ c++ -std=c++17 -Wall -Wextra -I.. -o aspm_test aspm_test.cpp && ./aspm_test
 c++ -std=c++17 -Wall -Wextra -I.. -o pcode_test pcode_test.cpp ../xe_platform.cpp && ./pcode_test
 c++ -std=c++17 -Wall -Wextra -I.. -o sensors_test sensors_test.cpp && ./sensors_test
 c++ -std=c++17 -Wall -Wextra -I.. -o dispboost_test dispboost_test.cpp && ./dispboost_test
+c++ -std=c++17 -Wall -Wextra -Werror -I.. -o l2flush_test l2flush_test.cpp && ./l2flush_test
 ```
 
 `platform_test` checks the descriptor table against the constants the code used, XeProbe's former family table and

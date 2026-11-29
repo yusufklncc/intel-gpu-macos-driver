@@ -244,6 +244,10 @@ int gVrrModes = 1;         // macOS Adaptive-Sync modes: IOFBTimingRange + progr
 int gHwCursor = 1;         // debug.intelxefb_hwcursor: 0 = decline the hardware cursor (WindowServer draws it)
 int gDpms = 0;             // debug.intelxefb_dpms: display sleep powers the output down (see blank)
 int gVblPrecise = 1;       // debug.intelxefb_vbl_precise: wake in two legs (see early())
+// presentcost: debug.intelxefb_flip_first 1 = the VBL thread completes the flip in flight (flipCheck -> NMXAccel's
+// nmxFlipDone) before it calls the VBL clients, so the frame's completion does not wait behind IOFramebuffer's and the
+// display pipe's VBL handlers; 0 (default) = after them, as before. debug.intelxefb_pacing's "flip seen" latency shows it.
+int gFlipFirst = 0;
 int gPmGuard = 1;          // debug.intelxefb_pm_guard: after a resume, restore pagingState if IOGraphics' wake left it off (pmGuard)
 int gEdidDropDisplayId = 0;   // debug.intelxefb_edid_test_drop_displayid (test knob): EDID re-reads lose their DisplayID blocks
 // Pipe post-CSC gamma (stage 4: CoreDisplay's EOTF / system gamma in the display pipe instead of its GPU pass). Linux
@@ -996,6 +1000,7 @@ private:
 		uint32_t frame = me->rd(FRMCOUNT(me->fPipe));
 		me->fVblRuns++;
 		me->irqWatch(frame != me->fLastFrame);
+		if (gFlipFirst) me->flipCheck();   // presentcost: the flip's completion first (the call below then finds nothing)
 		if (!me->fVblLocked || frame != me->fLastFrame) {
 			if (gVrrLogOn && me->fVblLocked) me->evLog(kEvFrame, (uint16_t)(frame - me->fLastFrame), frame, 0, me->rd(FRMTMSTMP(me->fPipe)));
 			me->fLastFrame = frame;
@@ -1873,6 +1878,8 @@ SYSCTL_INT(_debug, OID_AUTO, intelxefb_dpms, CTLFLAG_RW | CTLFLAG_LOCKED, &gDpms
             "1 = display sleep turns the output off (sink D3, transcoder/DDI/PLL off) and wakes with a full modeset");
 SYSCTL_INT(_debug, OID_AUTO, intelxefb_vbl_precise, CTLFLAG_RW | CTLFLAG_LOCKED, &gVblPrecise, 0,
             "1 = the VBL timer wakes in two legs so timer coalescing cannot delay vblank/flip-done handling by ~0.7 ms");
+SYSCTL_INT(_debug, OID_AUTO, intelxefb_flip_first, CTLFLAG_RW | CTLFLAG_LOCKED, &gFlipFirst, 0,
+            "presentcost: 1 = the VBL thread completes the flip in flight before calling the VBL clients; 0 = after them (default)");
 SYSCTL_INT(_debug, OID_AUTO, intelxefb_vrrlog_on, CTLFLAG_RW | CTLFLAG_LOCKED, &gVrrLogOn, 0,
             "1 = record frames, flips, pushes and VBL callbacks in debug.intelxefb_vrrlog");
 static int intelxefb_vrrlog SYSCTL_HANDLER_ARGS;
@@ -2261,6 +2268,7 @@ void IntelXeFramebuffer::vblFireVrr()
 		if (fVrrModeWants && fStampFn) vrrStamp(stamp);
 	}
 	if (gVrrLogOn >= 2) evLog(8, hw, rd(PLANE_SURFLIVE(p)), rd(TRANS_PUSH(p)), now);
+	if (gFlipFirst) flipCheck();   // presentcost: the flip's completion before the VBL clients (debug.intelxefb_flip_first)
 	const uint32_t tick = gVrrTickUs ? gVrrTickUs : fVrrVminUs;
 	const bool due = (int32_t)(now - fLastCbUs) >= (int32_t)tick - 100;
 	bool cb = gVrrVbl == 0 ? hw : gVrrVbl == 1 ? due : (hw || due);
@@ -4255,7 +4263,7 @@ bool IntelXeFramebuffer::start(IOService *provider)
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrr); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_vbl);
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrr_tick_us); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_lfc); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_pace_lo_pct); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_pace_hi_pct);
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrrlog_on); sysctl_register_oid(&sysctl__debug_intelxefb_vrrlog);
-	sysctl_register_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_register_oid(&sysctl__debug_intelxefb_pacing); sysctl_register_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_register_oid(&sysctl__debug_intelxefb_dpms); sysctl_register_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_register_oid(&sysctl__debug_intelxefb_irq);
+	sysctl_register_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_register_oid(&sysctl__debug_intelxefb_pacing); sysctl_register_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_register_oid(&sysctl__debug_intelxefb_flip_first); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_register_oid(&sysctl__debug_intelxefb_dpms); sysctl_register_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_register_oid(&sysctl__debug_intelxefb_irq);
 	sysctl_register_oid(&sysctl__debug_intelxefb_pm); sysctl_register_oid(&sysctl__debug_intelxefb_pminfo); sysctl_register_oid(&sysctl__debug_intelxefb_pm_guard);
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrr_window);
 	sysctl_register_oid(&sysctl__debug_intelxefb_hpd); sysctl_register_oid(&sysctl__debug_intelxefb_hpdinfo);
@@ -4352,7 +4360,7 @@ void IntelXeFramebuffer::stop(IOService *provider)
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_vbl);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_tick_us); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_lfc); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_pace_lo_pct); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_pace_hi_pct);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrlog_on); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrlog);
-		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_pacing); sysctl_unregister_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_unregister_oid(&sysctl__debug_intelxefb_dpms); sysctl_unregister_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_unregister_oid(&sysctl__debug_intelxefb_irq);
+		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_pacing); sysctl_unregister_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_unregister_oid(&sysctl__debug_intelxefb_flip_first); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_unregister_oid(&sysctl__debug_intelxefb_dpms); sysctl_unregister_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_unregister_oid(&sysctl__debug_intelxefb_irq);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_pm); sysctl_unregister_oid(&sysctl__debug_intelxefb_pminfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_pm_guard);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_window);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_hpd); sysctl_unregister_oid(&sysctl__debug_intelxefb_hpdinfo);

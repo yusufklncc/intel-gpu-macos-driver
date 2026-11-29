@@ -7,7 +7,8 @@
  * A frame WindowServer presents (performTransaction -> nmxIopAsyncStart) is taken by the present worker (a thread call),
  * waits for its GPU work (the plugin's mark), has the GPU's L2 written back (intelxeL2Flush, BMG Wa_16023588340), is armed
  * as a flip that latches at the next start of vblank, is seen on the panel by IntelXeFB's VBL thread (nmxFlipDone), and
- * is finished on the worker again (signalTransactionInterrupt), which is when WindowServer may present the next one.
+ * is finished on the worker again (signalTransactionInterrupt; on the VBL thread itself with debug.nmxaccel_finish_direct,
+ * nmx_finish_route.h), which is when WindowServer may present the next one.
  */
 #pragma once
 #include <stdint.h>

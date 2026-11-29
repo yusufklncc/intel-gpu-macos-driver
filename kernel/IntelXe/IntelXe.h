@@ -97,6 +97,7 @@ private:
 	IOBufferMemoryDescriptor *lrc1Mem {nullptr}, *sysPage {nullptr};
 	uint32_t h2gTail {0}, g2hHead {0}, fence {0};
 	uint32_t fwCount[2] {}, mediaEngCount {0};   // forcewake references (gFwLock): primary/media GT, media engines
+	uint32_t fwGtOnly {0};        // presentcost: the L2 flush's GT-domain-only references (gFwLock, forcewakeGt, xe_l2flush.h)
 	uint32_t ringTail {0};        // bytes; nonzero once step 6 has registered and enabled context 0
 	// The standalone media GT (gt1, steps 14/15): its own GuC with its own ADS, CT, HWSPs and test LRC in the shared GGTT.
 	IOBufferMemoryDescriptor *mAdsMem {nullptr}, *mCtMem {nullptr}, *mMiscMem {nullptr}, *mLrcMem {nullptr};
@@ -132,6 +133,7 @@ private:
 	void publishVram();
 	// gt: register base of the GT (0 primary, MEDIA_GT_GSI_OFFSET media); applies to registers below 0x40000 only.
 	bool forcewake(bool on, uint32_t gt = 0);
+	bool forcewakeGt(bool on);   // presentcost: the primary GT's GT domain alone (xe_device_l2_flush's XE_FW_GT), counted
 	void forcewakeRestore();   // resume: request again the forcewake domains still referenced
 	void ggttInvalidate(uint32_t gt);   // GGTT TLB over MMIO, forcewake held (rb8d: xeGgttInvalidate's fallback)
 	int readGt();
@@ -237,7 +239,8 @@ public:
 	// before what follows by a posted MMIO write (VF_CAP_REG 0x1901f8, which needs no forcewake), as xe does after
 	// writing a ring or a CT buffer in VRAM (xe_lrc_write_ring, h2g_write).
 	void deviceWmb() { asm volatile("sfence" : : : "memory"); wr(0x1901f8, 0); }
-	// xe_device_l2_flush (Wa_16023588340): XE2_GLOBAL_INVAL under GT forcewake, waited up to 1 ms; false on timeout
+	// xe_device_l2_flush (Wa_16023588340): XE2_GLOBAL_INVAL under GT forcewake, waited up to 1 ms; false on timeout.
+	// debug.intelxe.l2flush_fw picks the domains (0 GT + render, 1 GT alone as Linux), debug.intelxe.l2flush_us times it.
 	bool l2Flush();
 	void ggttClear(uint32_t ggtt, uint32_t len, uint32_t gt = 0);
 	void ggttInvalidateMmio(uint32_t gt) { ggttInvalidate(gt); }   // rb8d: for xeGgttInvalidate
@@ -307,6 +310,9 @@ extern int gVideoWanted;
 // GPU page fault as G2H REPORT_PAGE_FAULT_REQ_DESC (address, ASID, access) instead of a bare MEMORY_CAT_ERROR.
 // gUsm: boot-arg -intelxe_nousm = 0 (no UM queues; a fault is then a CAT error as before rb7j); read-only after boot.
 extern int gUsm;
+extern int gL2FlushFw;   // presentcost: debug.intelxe.l2flush_fw (IntelXe.cpp)
+struct XeL2Stat;
+extern XeL2Stat gL2Stat;   // debug.intelxe.l2flush_us (xe_l2flush.h)
 extern uint64_t gUmDpa;
 static constexpr uint32_t umG = 0xa800000, kUmQueueBytes = 0x10000, kUmBytes = 3 * kUmQueueBytes;
 // The UM queues' DPA for a usable VRAM end: its last 192 KB, 64 KB aligned (0: VRAM too small, no UM queues).

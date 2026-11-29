@@ -6,6 +6,8 @@
 #include "uapi/intelxe_surfvram_kabi.h"
 #include <IOKit/IOUserClient.h>
 #include <sys/errno.h>
+#include <kern/clock.h>
+#include "xe_l2flush.h"
 
 struct XeClientState;
 XeClientState *xeClientCreate(void *task);
@@ -183,12 +185,30 @@ IOReturn IOAccelIntelXeClient::clientMemoryForType(UInt32 type, IOOptionBits *op
 	return kIOReturnSuccess;
 }
 
+// presentcost: the forcewake it takes (debug.intelxe.l2flush_fw: 0 GT + render, 1 the GT domain alone as Linux's
+// xe_device_l2_flush, xe_device.c:1224) and where its time goes (debug.intelxe.l2flush_us), xe_l2flush.h
+static uint64_t xeL2Us(uint64_t from, uint64_t to) {
+	uint64_t ns = 0;
+	if (to > from) absolutetime_to_nanoseconds(to - from, &ns);
+	return ns / 1000;
+}
 bool IntelXe::l2Flush() {
-	if (!forcewake(true)) return false;
+	const bool gtOnly = gL2FlushFw == 1;
+	const uint64_t t0 = mach_absolute_time();
+	if (!(gtOnly ? forcewakeGt(true) : forcewake(true))) {
+		const uint64_t us[4] = { xeL2Us(t0, mach_absolute_time()), 0, 0, xeL2Us(t0, mach_absolute_time()) };
+		xeL2StatAdd(gL2Stat, us, false, gtOnly);
+		return false;
+	}
+	const uint64_t t1 = mach_absolute_time();
 	wr(0xb404, 1);   // XE2_GLOBAL_INVAL
 	uint32_t last = 0;
 	const bool ok = waitFor(0xb404, 1, 0, 1000, &last);
-	forcewake(false);
+	const uint64_t t2 = mach_absolute_time();
+	if (gtOnly) forcewakeGt(false); else forcewake(false);
+	const uint64_t t3 = mach_absolute_time();
+	const uint64_t us[4] = { xeL2Us(t0, t1), xeL2Us(t1, t2), xeL2Us(t2, t3), xeL2Us(t0, t3) };
+	xeL2StatAdd(gL2Stat, us, ok, gtOnly);
 	return ok;
 }
 

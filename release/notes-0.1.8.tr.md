@@ -70,9 +70,10 @@ Güncellerken EFI'deki `IntelXe.kext`'i değiştirin.
 | `xe-probe-stick-0.1.0.img.zip` | isteğe bağlı, deneysel: sürücünün henüz desteklemediği Intel GPU'ları için Xe tarama belleği görüntüsü (0.1.5'ten beri aynı görüntü) | bir USB belleğe yazılır |
 
 0.1.8 için yeniden derlenenler: `IntelXe.kext`, `IntelXeFB.kext`, Metal sürücüsü (iki kopyası da) ve shader çeviricisi
-(nullmoth 3.0/3.1, Spotlight düzeltmesi), `NMXAccel.kext` (yeni bir tanılama), IntelXe Manager (macOS ve Windows: üç
+(nullmoth 3.0/3.1, Spotlight düzeltmesi), Mesa'nın Vulkan sürücüsü (`0110` yaması, Chromium'un GPU sandbox'ı),
+`NMXAccel.kext` (yeni bir tanılama), IntelXe Manager (macOS ve Windows: üç
 seviyeli SSDT-ARCOFF; macOS: rapor düzeltmeleri); `efi.sh` ve `IntelXe-EFI.ps1` de bununla değişti. Değişmeyen kaynaklardan yalnızca sürüm
-numarası için yeniden derlenen: `HybridPM.kext`. 0.1.7'dekilerle aynı dosyalar: Mesa'nın Vulkan sürücüsü,
+numarası için yeniden derlenen: `HybridPM.kext`. 0.1.7'dekilerle aynı dosyalar:
 `NMXAGDC.kext`, video eklentileri ve FFmpeg (her paketteki `SOURCES.md` bütün ikili dosyaları listeliyor).
 
 Sağlama toplamları: `intel-gpu-macos-driver-0.1.8.sha256`, projenin anahtarıyla
@@ -123,6 +124,9 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
   Spotlight, bir shader önbelleği yolunun dosya sisteminde karşılığı olmadığında çöküyordu (issue #1, yukarıda).
 - Metal sürücüsü: bir tampon artık hiçbir zaman çok örnekli (multisample) bir görüntüye kopyalanmıyor (kopya reddedilip
   log'a yazılıyor) ve oluşturulurken reddedilen bir aygıt, GPU'ları listeleyen süreci artık çökertmiyor (nullmoth 3.0).
+- Mesa'nın Vulkan sürücüsü: Chrome, Edge ve diğer Chromium 157+ tarayıcılarda GPU hızlandırması yoktu, çünkü GPU
+  sandbox'ları artık Mesa'nın paylaşımlı bellek dosyasını geçici klasörde oluşturmasına izin vermiyor; Mesa onu artık
+  sandbox'ın izin verdiği klasörde oluşturuyor (`0110` yaması, issue #11).
 - `efi.sh`, `IntelXe-EFI.ps1` ve IntelXe Manager: kartın upstream portunun ACPI adı olmayan anakartlarda `SSDT-ARCOFF`
   yoktu (B550, issue #1, yukarıda). `efi.sh` ayrıca tablomuz yüklü olup yazdığı EFI'de olmadığında da onu tanıyor.
 

@@ -67,10 +67,11 @@ update.
 | `xe-probe-stick-0.1.0.img.zip` | optional, experimental: the Xe probe stick's image, for Intel GPUs the driver does not support yet (the same image as since 0.1.5) | write it to a USB stick |
 
 Rebuilt for 0.1.8: `IntelXe.kext`, `IntelXeFB.kext`, the Metal driver (both copies) and the shader translator
-(nullmoth 3.0/3.1, the Spotlight fix), `NMXAccel.kext` (a new diagnostic), IntelXe Manager (macOS and Windows: the
+(nullmoth 3.0/3.1, the Spotlight fix), Mesa's Vulkan driver (patch `0110`, Chromium's GPU sandbox), `NMXAccel.kext`
+(a new diagnostic), IntelXe Manager (macOS and Windows: the
 three-level SSDT-ARCOFF; macOS: the report fixes); `efi.sh` and `IntelXe-EFI.ps1` changed with it. Rebuilt from unchanged sources for its
-version: `HybridPM.kext`. The same files as in 0.1.7: Mesa's Vulkan driver, `NMXAGDC.kext`, the video plug-ins and
-FFmpeg (`SOURCES.md` in each package lists every binary).
+version: `HybridPM.kext`. The same files as in 0.1.7: `NMXAGDC.kext`, the video plug-ins and FFmpeg (`SOURCES.md` in each
+package lists every binary).
 
 Checksums: `intel-gpu-macos-driver-0.1.8.sha256`, signed with the project's key in
 `intel-gpu-macos-driver-0.1.8.sha256.sig`; it lists the Windows app's zip and the probe stick's image too. Install
@@ -118,6 +119,9 @@ first.
   Spotlight crashed when a shader-cache path had no file-system form (issue #1, above).
 - The Metal driver: a buffer is never copied into a multisample image (the copy is refused and logged), and a device
   refused while it is being created no longer crashes the process that lists the GPUs (nullmoth 3.0).
+- Mesa's Vulkan driver: Chrome, Edge and other Chromium 157+ browsers had no GPU acceleration, because their GPU
+  sandbox no longer lets Mesa create its shared-memory file in the temp folder; Mesa now creates it in the folder the
+  sandbox allows (patch `0110`, issue #11).
 - `efi.sh`, `IntelXe-EFI.ps1` and IntelXe Manager: no `SSDT-ARCOFF` on boards whose card upstream port has no ACPI
   name (B550, issue #1, above). `efi.sh` also recognises our table when it is loaded but not in the EFI it writes to.
 

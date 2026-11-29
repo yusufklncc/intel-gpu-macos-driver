@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // scale_test: offline check of IntelXeFBScale.h (issue #10), no GPU needed: which driver modes the GPU scales with the
-// knob on and off, the plane size setDisplayMode programs for each, and the order programMode writes a size change in.
+// knob on and off, the plane size setDisplayMode programs for each, and the order programMode writes a size change in
+// (the default order, the late-detach order, and which one each knob setting picks).
 // c++ -std=c++17 -Wall -Wextra -Wconversion -Wsign-conversion -Werror -I.. -o scale_test scale_test.cpp && ./scale_test
 #include <stdio.h>
 #include "IntelXeFBScale.h"
@@ -52,10 +53,24 @@ static void testPlaneSize()
 static void testOrder()
 {
 	Step s[3];
-	CHECK(programOrder(true, s) == 3 && s[0] == kNoarm && s[1] == kScalerOn && s[2] == kArm,
-	      "scaled: noarm, scaler, then PLANE_CTL/PLANE_SURF (icl_plane_update_arm)");
-	CHECK(programOrder(false, s) == 3 && s[0] == kNoarm && s[1] == kArm && s[2] == kScalerOff,
-	      "native: the scaler is detached after the plane is armed (commit_pipe_post_planes)");
+	for (int late = 0; late <= 1; late++)
+		CHECK(programOrder(true, late != 0, s) == 3 && s[0] == kNoarm && s[1] == kScalerOn && s[2] == kArm,
+		      "scaled (late %d): noarm, scaler, then PLANE_CTL/PLANE_SURF (icl_plane_update_arm)", late);
+	CHECK(programOrder(false, true, s) == 3 && s[0] == kNoarm && s[1] == kArm && s[2] == kScalerOff,
+	      "native, late detach: the scaler is detached after the plane is armed (commit_pipe_post_planes)");
+	CHECK(programOrder(false, false, s) == 3 && s[0] == kNoarm && s[1] == kScalerOff && s[2] == kArm,
+	      "native, default: the scaler is detached before the plane is armed (0.1.7's order)");
+	// which order programMode takes: the default (knob 0, gpuscale off) is the old one; the knob or GPU scaling picks Linux's
+	CHECK(!lateDetach(0, kPlaneScaler), "default: detach before the arm");
+	CHECK(lateDetach(1, kPlaneScaler), "debug.intelxefb_scaler_late_detach 1: after the arm");
+	CHECK(lateDetach(0, kGpuScaler) && lateDetach(1, kGpuScaler), "intelxefb_gpuscale 1: always after the arm");
+	CHECK(!lateDetach(2, kPlaneScaler) && !lateDetach(-1, kPlaneScaler), "an unknown knob value is the default");
+	CHECK(!lateDetach(0, 2), "an unknown gpuscale value is the default");
+	// the default path, end to end: knob 0 + gpuscale 0 gives the old order for a native mode
+	CHECK(programOrder(false, lateDetach(0, kPlaneScaler), s) == 3 && s[1] == kScalerOff && s[2] == kArm,
+	      "knob off, gpuscale off: old order");
+	CHECK(programOrder(false, lateDetach(0, kGpuScaler), s) == 3 && s[1] == kArm && s[2] == kScalerOff,
+	      "gpuscale on: Linux order");
 }
 
 int main()

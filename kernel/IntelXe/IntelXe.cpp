@@ -81,6 +81,7 @@ uint32_t xeGucSubmitVersion() {
 #include "uapi/intelxe_bootargs.h"   // the boot-arg names before the rename, for one release
 #include "xe_tlbinval.h"   // xeBindTlbFenceWrite (debug.intelxe.bind_tlb_fence)
 #include "xe_l2flush.h"   // presentcost: forcewake domains of the L2 flush
+#include "xe_waitlat.h"    // dispatchlat: the interrupt source choice (xeIrqFilterWanted)
 #include "uapi/intelxe_bootguard.h"  // the boot guard's rules (shared with IntelXeFB.kext and tests/bootguard_test.cpp)
 
 OSDefineMetaClassAndStructors(IntelXe, IOService)
@@ -836,9 +837,23 @@ static int directHandler SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, direct, CTLTYPE_INT | CTLFLAG_RW, nullptr, 0, directHandler, "I", "1 = direct submission for low-latency compute queues (armed ring slot, mailbox; default, -intelxe_nodirect: 0); 0 = off");
 SYSCTL_INT(_debug_intelxe, OID_AUTO, direct_idle_us, CTLFLAG_RW, &gDirectIdleUs, 0, "direct submission: a queue leaves after this long without a job (us, 20-1000000)");
 // debug.intelxe.irq_wake / sync_spin_us / waitlat_stats (dispatchlat, xe_waitlat.h): a small job's completion seen sooner.
-// irq_wake 1: the MSI filter wakes the waiters before the work loop handles the interrupt. sync_spin_us N: a syncobj wait
-// polls its queue seqnos for up to N us (max 1000) with the client lock dropped before it sleeps. Both 0 by default.
-SYSCTL_INT(_debug_intelxe, OID_AUTO, irq_wake, CTLFLAG_RW, &gIrqWake, 0, "1 = wake waiters from the interrupt filter (dispatchlat); 0 = from the work loop only (default)");
+// irq_wake 1: the MSI filter wakes the waiters before the work loop handles the interrupt; only with the filter source
+// (opt-in: boot-arg -intelxe_irqfilter or NVRAM intelxe-irqfilter=1), otherwise it is kept but does nothing (one log
+// line). sync_spin_us N: a syncobj wait polls its queue seqnos for up to N us (max 1000) with the client lock dropped
+// before it sleeps. Both 0 by default.
+static int irqWakeHandler SYSCTL_HANDLER_ARGS {
+	int v = gIrqWake, err = sysctl_handle_int(oidp, &v, 0, req);
+	if (err || !req->newptr) return err;
+	gIrqWake = v ? 1 : 0;
+	static bool told;
+	if (gIrqWake && !gIrqFilterOn && !told) {
+		told = true;
+		say("irq_wake 1 has no effect: the interrupt has the plain source (boot with -intelxe_irqfilter or NVRAM intelxe-irqfilter=1)\n");
+	}
+	return 0;
+}
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, irq_wake, CTLTYPE_INT | CTLFLAG_RW, &gIrqWake, 0, irqWakeHandler, "I",
+	"1 = wake waiters from the interrupt filter (dispatchlat; needs the filter source: -intelxe_irqfilter / NVRAM intelxe-irqfilter=1); 0 = from the work loop only (default)");
 SYSCTL_INT(_debug_intelxe, OID_AUTO, sync_spin_us, CTLFLAG_RW, &gSyncSpinUs, 0, "syncobj waits poll their seqnos this long before sleeping (us, 0 = off, max 1000; dispatchlat)");
 static int waitLatStatsHandler SYSCTL_HANDLER_ARGS {
 	char buf[320];
@@ -874,7 +889,7 @@ static int dumpHandler SYSCTL_HANDLER_ARGS {
 		&sysctl__debug_intelxe_irq, &sysctl__debug_intelxe_unbind_async, &sysctl__debug_intelxe_bind_async, &sysctl__debug_intelxe_hugepages,
 		&sysctl__debug_intelxe_range_inval, &sysctl__debug_intelxe_tlb_op, &sysctl__debug_intelxe_ctx_policies, &sysctl__debug_intelxe_rc_yield, &sysctl__debug_intelxe_lrc_vram, &sysctl__debug_intelxe_usm,
 		&sysctl__debug_intelxe_job_timeout_ms, &sysctl__debug_intelxe_video, &sysctl__debug_intelxe_media_slpc, &sysctl__debug_intelxe_vcs_single,
-		&sysctl__debug_intelxe_nonpriv, &sysctl__debug_intelxe_direct_idle_us,
+		&sysctl__debug_intelxe_nonpriv, &sysctl__debug_intelxe_direct_idle_us, &sysctl__debug_intelxe_irq_wake, &sysctl__debug_intelxe_sync_spin_us,
 		&sysctl__debug_intelxe_surfvram, &sysctl__debug_intelxe_surfvram_mb, &sysctl__debug_intelxe_surfvram_wsfull, &sysctl__debug_intelxe_display_irqs,
 		&sysctl__debug_intelxe_freq, &sysctl__debug_intelxe_freq_manual, &sysctl__debug_intelxe_slpc_min,
 		&sysctl__debug_intelxe_slpc_max, &sysctl__debug_intelxe_slpc_ignore_eff, &sysctl__debug_intelxe_slpc_strategy,
@@ -905,6 +920,10 @@ static int dumpHandler SYSCTL_HANDLER_ARGS {
 	{
 		const int k = xeDispBoostStats(t, 16384);   // t: free until the stats below
 		dumpText(b, kLen, &n, "disp_boost", t, k > 0 ? (size_t)(k < 16383 ? k : 16383) : 0);
+	}
+	{
+		const int k = xeWaitLatString(t, 16384);   // dispatchlat: the interrupt source, irq_wake, the poll counters
+		dumpText(b, kLen, &n, "waitlat_stats", t, k > 0 ? (size_t)(k < 16383 ? k : 16383) : 0);
 	}
 	IOLockLock(gSayLock);
 	dumpText(b, kLen, &n, "state", gState, strnlen(gState, sizeof(gState)));
@@ -3892,10 +3911,21 @@ bool IntelXe::irqInit() {
 		return false;
 	}
 	workLoop = IOWorkLoop::workLoop();
-	// dispatchlat: a filter source, whose filter (xeIrqFilter: debug.intelxe.irq_wake) runs in primary interrupt context
-	// and always lets the handler run on the work loop as before; -intelxe_noirqfilter: the plain source.
-	char dummy[8];
-	const bool filter = !intelxeBootArg("IntelXe", "-intelxe_noirqfilter", dummy, sizeof(dummy));
+	// dispatchlat: the plain source by default (as 0.1.7). With -intelxe_irqfilter or NVRAM intelxe-irqfilter=1 (read when
+	// the interrupt is first set up) a filter source, whose filter (xeIrqFilter: debug.intelxe.irq_wake) runs in primary
+	// interrupt context and always lets the handler run on the work loop as before. -intelxe_noirqfilter (the switch of
+	// the first dispatchlat build) wins over both (xe_waitlat.h xeIrqFilterWanted).
+	static int filterWanted = -1;
+	if (filterWanted < 0) {
+		char dummy[8], nv[8];
+		const bool on = intelxeBootArg("IntelXe", "-intelxe_irqfilter", dummy, sizeof(dummy));
+		const bool off = intelxeBootArg("IntelXe", "-intelxe_noirqfilter", dummy, sizeof(dummy));
+		const bool nvSet = guardNvRead("intelxe-irqfilter", nv, sizeof nv);
+		filterWanted = xeIrqFilterWanted(on, off, nvSet ? nv : nullptr) ? 1 : 0;
+		say("interrupt source: %s\n", filterWanted ? "filter (-intelxe_irqfilter / intelxe-irqfilter=1)" :
+			off && (on || nvSet) ? "plain (-intelxe_noirqfilter)" : "plain (default)");
+	}
+	const bool filter = filterWanted == 1;
 	const IOInterruptEventSource::Action act = [](OSObject *o, IOInterruptEventSource *, int) { static_cast<IntelXe *>(o)->irqHandle(); };
 	if (workLoop && filter)
 		irqSource = IOFilterInterruptEventSource::filterInterruptEventSource(this, act,
@@ -3908,6 +3938,8 @@ bool IntelXe::irqInit() {
 		return false;
 	}
 	irqOn = true;
+	gIrqFilterOn = filter;
+	if (gIrqWake && !filter) say("irq_wake 1 has no effect: the interrupt has the plain source\n");
 	irqSource->enable();
 	wr(DG1_MSTR_TILE_INTR, 1u << 31);
 	(void)rd(DG1_MSTR_TILE_INTR);

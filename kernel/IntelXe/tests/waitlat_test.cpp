@@ -3,6 +3,8 @@
 //   - xeSpinUntil: no poll with the knob off, a poll-only wait (timeout 0) or a deadline already past; the poll ends at
 //     min(now + knob, the wait's deadline); the knob is capped at kXeSpinMaxUs
 //   - xeSpinMet: WAIT_ALL needs every fence, otherwise one; no fence never meets
+//   - xeIrqFilterWanted / xeIrqWakeActive: the plain interrupt source unless asked for, -intelxe_noirqfilter wins,
+//     irq_wake only with the filter
 //   - xeJtIrqFor: a wake between the end-of-job store and the interrupt stamp moves the interrupt to the wake, across the
 //     32-bit RING_TIMESTAMP wrap too; any other order is left as it was (jtCollect then skips it as before)
 // c++ -std=c++17 -Wall -Wextra -I.. -o waitlat_test waitlat_test.cpp && ./waitlat_test
@@ -58,6 +60,14 @@ int main() {
 		// the bins jtCollect makes from it stay non-negative
 		CHECK((int32_t)(got - d) >= 0 && (int32_t)(wake - got) >= 0, "r %d: negative bin", r);
 	}
+	// the interrupt source: plain by default, the filter on request (boot-arg or NVRAM '1'), -intelxe_noirqfilter wins
+	CHECK(!xeIrqFilterWanted(false, false, nullptr), "default: the plain source");
+	CHECK(xeIrqFilterWanted(true, false, nullptr), "-intelxe_irqfilter: the filter source");
+	CHECK(xeIrqFilterWanted(false, false, "1"), "NVRAM intelxe-irqfilter=1: the filter source");
+	CHECK(!xeIrqFilterWanted(false, false, "0") && !xeIrqFilterWanted(false, false, ""), "NVRAM 0 or empty: plain");
+	CHECK(!xeIrqFilterWanted(true, true, "1") && !xeIrqFilterWanted(false, true, nullptr), "-intelxe_noirqfilter wins");
+	CHECK(!xeIrqWakeActive(1, false) && !xeIrqWakeActive(0, false), "irq_wake without the filter source: no effect");
+	CHECK(xeIrqWakeActive(1, true) && !xeIrqWakeActive(0, true), "irq_wake with the filter source");
 	printf("waitlat_test: %d checks, %d failures\n", checks, fails);
 	return fails != 0;
 }

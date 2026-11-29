@@ -38,15 +38,23 @@ static inline PlaneSize planeSize(bool prog, bool gpu, uint32_t w, uint32_t h, u
 	return { w, h };
 }
 
-// The order programMode writes a plane size change in (Linux: icl_plane_update_arm programs the scaler before PLANE_CTL
-// and PLANE_SURF, "so that we don't get a catastrophic underrun"; commit_pipe_post_planes / intel_update_crtc detach
-// unused scalers only after the planes, intel_display.c). Steps for the caller, in order.
+// The order programMode writes a plane size change in. Default (as through 0.1.8): the scaler is set up or detached
+// first, then the plane is armed. The Linux order (icl_plane_update_arm programs the scaler before PLANE_CTL and
+// PLANE_SURF, "so that we don't get a catastrophic underrun"; commit_pipe_post_planes / intel_update_crtc detach unused
+// scalers only after the planes, intel_display.c) differs only when the scaler is detached: it comes after the arm.
+// lateDetach picks it (debug.intelxefb_scaler_late_detach, or GPU scaling on). Steps for the caller, in order.
 enum Step { kNoarm = 1, kScalerOn, kArm, kScalerOff };
-static inline int programOrder(bool scaled, Step out[3])
+static inline int programOrder(bool scaled, bool lateDetach, Step out[3])
 {
 	if (scaled) { out[0] = kNoarm; out[1] = kScalerOn; out[2] = kArm; }
-	else { out[0] = kNoarm; out[1] = kArm; out[2] = kScalerOff; }
+	else if (lateDetach) { out[0] = kNoarm; out[1] = kArm; out[2] = kScalerOff; }
+	else { out[0] = kNoarm; out[1] = kScalerOff; out[2] = kArm; }
 	return 3;
 }
+
+// Whether programMode detaches the scaler after the plane arm: the knob (debug.intelxefb_scaler_late_detach 1, boot-arg
+// intelxefb_scaler_late_detach=1), and always with GPU scaling on (intelxefb_gpuscale=1, which was built and host-tested
+// with the Linux order). Off by default: the order of 0.1.7 and earlier.
+static inline bool lateDetach(int knob, int gpuScale) { return knob == 1 || gpuScale == kGpuScaler; }
 
 } // namespace intelxescale

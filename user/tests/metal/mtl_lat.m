@@ -17,7 +17,8 @@
 //                      command buffer a tiny dependent kernel with setBytes scalars and dispatchThreadgroups, commit +
 //                      waitUntilCompleted; a) one per command buffer, b) the same with one empty completed handler (MPS adds
 //                      them), c) 16 such kernels, each in its own encoder, in one command buffer; with the split of a)/b)
-//                      (dispatchlat: the knobs to A/B are debug.intelxe.sync_spin_us / irq_wake, NVMTL_DONE_SPIN_US,
+//                      (dispatchlat: the knobs to A/B are debug.intelxe.sync_spin_us / irq_wake (irq_wake needs the
+//                      filter interrupt source: boot-arg -intelxe_irqfilter or NVRAM intelxe-irqfilter=1), NVMTL_DONE_SPIN_US,
 //                      NVMTL_FENCE_RESET_LATE, NVMTL_DONE_SPLIT=1 for the plugin's own part)
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>

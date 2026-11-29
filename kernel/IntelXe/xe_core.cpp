@@ -229,6 +229,7 @@ static void wakeAll() {
 }
 // dispatchlat (xe_waitlat.h): debug.intelxe.irq_wake, sync_spin_us; counters in debug.intelxe.waitlat_stats
 int gIrqWake = 0, gSyncSpinUs = 0;
+bool gIrqFilterOn = false;   // the filter source is installed (IntelXe::irqInit: -intelxe_irqfilter / intelxe-irqfilter=1)
 static XeWaitLatStats gWl;
 static void wlAdd(uint64_t *c, uint64_t v) { __atomic_fetch_add(c, v, __ATOMIC_RELAXED); }
 
@@ -5130,12 +5131,13 @@ void xeShutdown() {
 // (rb8e) bind user fences wait for a clear.
 void xeIrqEvent(bool gtEvent) {
 	if (!gtEvent) return;
-	if (gJobTime && gJtEngBase && !gIrqWake) gJtIrqTs = jtNow(gJtEngBase);   // irq_wake: the filter stamped it
+	if (gJobTime && gJtEngBase && !xeIrqWakeActive(gIrqWake, gIrqFilterOn)) gJtIrqTs = jtNow(gJtEngBase);   // irq_wake: the filter stamped it
 	wakeAll();
 	if (gSchedHead || gNDef || gUfaN) schedKick();
 }
 
-// dispatchlat: the MSI's filter routine (IntelXe::irqInit, IOFilterInterruptEventSource), in primary interrupt context:
+// dispatchlat: the MSI's filter routine (IntelXe::irqInit, IOFilterInterruptEventSource, installed only with
+// -intelxe_irqfilter or NVRAM intelxe-irqfilter=1), in primary interrupt context:
 // no lock may be taken and nothing may sleep. With irq_wake 1 every waiter is woken here, before the work loop thread
 // runs irqHandle (its MMIO acknowledges and its wakeAll still follow: a wakeup lost to the race between a waiter's
 // generation test and its sleep, which gWaitLock closes for wakeAll only, costs what it costs without the knob). The
@@ -5153,9 +5155,10 @@ void xeIrqFilter() {
 int xeWaitLatString(char *b, size_t len) {
 	const uint64_t sp = __atomic_load_n(&gWl.spins, __ATOMIC_RELAXED), hit = __atomic_load_n(&gWl.spinHits, __ATOMIC_RELAXED),
 		ns = __atomic_load_n(&gWl.spinNs, __ATOMIC_RELAXED);
-	return snprintf(b, len, "irq_wake %d sync_spin_us %d; filter irqs %llu early wakes %llu; spins %llu hits %llu "
+	return snprintf(b, len, "irq source %s; irq_wake %d%s sync_spin_us %d; filter irqs %llu early wakes %llu; spins %llu hits %llu "
 		"(%llu.%llu us average) skipped %llu",
-		gIrqWake, gSyncSpinUs, __atomic_load_n(&gWl.filterIrqs, __ATOMIC_RELAXED), __atomic_load_n(&gWl.earlyWakes, __ATOMIC_RELAXED),
+		gIrqFilterOn ? "filter (-intelxe_irqfilter / intelxe-irqfilter=1)" : "plain (default)", gIrqWake,
+		gIrqWake && !gIrqFilterOn ? " (inactive: no filter source)" : "", gSyncSpinUs, __atomic_load_n(&gWl.filterIrqs, __ATOMIC_RELAXED), __atomic_load_n(&gWl.earlyWakes, __ATOMIC_RELAXED),
 		sp, hit, sp ? ns / sp / 1000 : 0, sp ? ns / sp % 1000 / 100 : 0, __atomic_load_n(&gWl.spinSkipped, __ATOMIC_RELAXED));
 }
 

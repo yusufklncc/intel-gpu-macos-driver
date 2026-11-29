@@ -7,7 +7,12 @@
 // after MSI -> work loop thread -> wakeAll -> waiter (the plugin's NVMTL_FENCE_SPIN_US polled the same way from user
 // space, one ioctl and one client-lock round per poll). Linux xe does not poll (drm_syncobj.c:1174 schedule_timeout).
 //
-// debug.intelxe.irq_wake (default 0): the interrupt's filter routine (primary interrupt context) bumps the wait
+// The filter interrupt source (IntelXe::irqInit) is opt-in: the plain IOInterruptEventSource of 0.1.7 is the default; the
+// boot-arg -intelxe_irqfilter or NVRAM intelxe-irqfilter=1 (read once, when the interrupt is first set up) installs the
+// IOFilterInterruptEventSource whose filter is xeIrqFilter. -intelxe_noirqfilter (the switch of the first dispatchlat
+// build, when the filter was the default) is kept and wins over both. debug.intelxe.irq_wake acts only with the filter.
+//
+// debug.intelxe.irq_wake (default 0; needs the filter source): the interrupt's filter routine (primary interrupt context) bumps the wait
 // generation and wakes the waiters at once; the work loop's handler still acknowledges the interrupt and wakes them
 // again under gWaitLock, so a wakeup the filter loses to the sleep race (no lock in interrupt context) costs what it
 // costs today. Linux signals the fence from the hard interrupt (xe_irq.c:767 request_irq, xe_hw_engine.c:1046
@@ -39,6 +44,15 @@ static inline uint32_t xeJtIrqFor(uint32_t d, uint32_t irq, uint32_t wake) {
 	if ((int32_t)(wake - irq) < 0 && (int32_t)(wake - d) >= 0) return wake;
 	return irq;
 }
+
+// Whether irqInit installs the filter source: the request (boot-arg -intelxe_irqfilter, or NVRAM intelxe-irqfilter whose
+// value starts with '1'; nv may be null: not set) unless -intelxe_noirqfilter is given.
+static inline bool xeIrqFilterWanted(bool argOn, bool argOff, const char *nv) {
+	if (argOff) return false;
+	return argOn || (nv && nv[0] == '1');
+}
+// irq_wake's effect: only with the filter source installed (without it nothing runs in interrupt context).
+static inline bool xeIrqWakeActive(int irqWake, bool filterInstalled) { return irqWake != 0 && filterInstalled; }
 
 // Counters of debug.intelxe.waitlat_stats (relaxed atomics: interrupt context and waiters update them).
 struct XeWaitLatStats {

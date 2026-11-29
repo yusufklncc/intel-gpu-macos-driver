@@ -161,6 +161,20 @@ NMXAccel asks for before every flip (forcewake get, `XE2_GLOBAL_INVAL`, put; any
 `debug.intelxe.l2flush_fw=1` takes the GT forcewake domain alone for it, as Linux's `xe_device_l2_flush` does
 (`xe_device.c:1224`), instead of GT and render (`xe_l2flush.h`; host test `tests/l2flush_test.cpp`).
 
+Completion latency (dispatchlat, in this tree, untested on hardware, every switch off by default): the interrupt keeps
+0.1.7's plain `IOInterruptEventSource` unless the boot-arg `-intelxe_irqfilter` or NVRAM `intelxe-irqfilter=1` asks for
+the filter source (read when the interrupt is first set up; `-intelxe_noirqfilter` wins over both). Only with the filter
+source does `debug.intelxe.irq_wake=1` wake the waiters from the filter routine, before the work loop runs; without it
+the value is kept, does nothing, and one log line says so. `debug.intelxe.sync_spin_us=N` (at most 1000) lets a syncobj
+wait that would sleep poll its queue seqnos for up to N us. `debug.intelxe.waitlat_stats` (also in `debug.intelxe.dump`)
+names the interrupt source and counts the filter's runs, its wakeups and the polls (`xe_waitlat.h`; host test
+`tests/waitlat_test.cpp`).
+
+Plane scaler order (issue #10 work, in this tree, untested on hardware): a mode change that turns the plane scaler off
+detaches it before the plane is armed, as through 0.1.7. `debug.intelxefb_scaler_late_detach=1` (or the boot-arg
+`intelxefb_scaler_late_detach=1`) detaches it after the arm, as Linux does (`commit_pipe_post_planes`); that order is
+also taken whenever `intelxefb_gpuscale=1` (`IntelXeFBScale.h`; host test `IntelXeFB/tests/scale_test.cpp`).
+
 EDID re-detection on a DP hotplug (edidhpd, in this tree, untested on hardware): a long HPD pulse on the panel's port runs
 Linux's full detection (`intel_dp_detect`: the sink's DPCD, the link state with a retrain if needed, the EDID again),
 then `intel_ddi_hotplug`'s retries (5 x 1 s on a Type-C port). Two complete, identical EDID reads that differ from the one

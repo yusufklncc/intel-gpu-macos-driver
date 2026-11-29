@@ -242,10 +242,11 @@ qsys() {
 }
 INTELXE_SYSCTLS="state stats sensors vram surfvram_stats display_irqs step irq video hugepages range_inval unbind_async rc6 gucrc
 fw_hold slpc_min slpc_max slpc_strategy slpc_profile slpc_ignore_eff media_slpc ctx_policies rc_yield job_timeout_ms
-surfvram surfvram_mb freq freq_manual gt_reset dumpexec l2flush_fw l2flush_us"
+surfvram surfvram_mb freq freq_manual gt_reset dumpexec l2flush_fw l2flush_us
+irq_wake sync_spin_us waitlat_stats"
 INTELXEFB_SYSCTLS="intelxefb_dpms intelxefb_hwcursor intelxefb_vbl_precise intelxefb_vrr_lfc intelxefb_vrr_vbl intelxefb_vrr_tick_us
 intelxefb_vrr_floor_hz intelxefb_vrr_pace_lo_pct intelxefb_vrr_pace_hi_pct intelxefb_vrrlog_on intelxefb_pacing
-intelxefb_vrr_window intelxefb_flip_first"
+intelxefb_vrr_window intelxefb_flip_first intelxefb_gpuscale intelxefb_scaler_late_detach"
 NMX_SYSCTLS="nmxaccel_headless nmxaccelfb nmxaccel_iop nmxaccel_async nmxaccel_flip nmxaccel_gamma nmxaccel_gamma_loads
 nmxaccel_gamma_fail nmxaccel_color_unhandled nmxaccel_scanout_copies nmxaccel_copy_forwards nmxaccel_mark_wait_max_us
 nmxaccel_iop_ok nmxaccel_iop_fail nmxaccel_iop_empty nmxaccel_iop_blank nmxaccel_iop_copy_us nmxaccel_flips
@@ -636,7 +637,7 @@ nvk() { if _v=$(nvram "$1" 2>/dev/null); then printf '%s = %s\n' "$1" "$(printf 
 	echo
 	echo "== boot guard and driver NVRAM keys"
 	for k in intelxe-accel-off intelxe-guard intelxe-guard-cleared intelxe-shutdown intelxefb-shutdown intelxe-fb-armed \
-		intelxefb-hidpi intelxefb-vrr-modes intelxe-rename; do nvk "$k"; done
+		intelxefb-hidpi intelxefb-vrr-modes intelxe-rename intelxe-irqfilter intelxefb-gpuscale nmx-finish-direct; do nvk "$k"; done
 	grep -E '"IntelXeFBGuard(Prev)?" =' "$IOREGL" | sed 's/^[ |+-]*//'
 	echo "IntelXe.kext's reading of this boot (debug.intelxe.bootguard, 0.1.5 and later):"
 	if [ -s "$TMPBASE/.bootguard" ]; then sed 's/^/  /' "$TMPBASE/.bootguard"; else echo "  (not reported: IntelXe.kext older than 0.1.5 or not loaded)"; fi

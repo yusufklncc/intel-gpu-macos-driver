@@ -181,13 +181,15 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
 - nullmoth 3.0/3.1: neyin alınıp neyin dışarıda bırakıldığı ve eklentinin istisna fırlatmayan yol dönüşümü
   (`nvmtl_fspath.h`, host testi `user/tests/plugin/fspath_check.m`) `nullmoth/CHANGES.md` içinde.
 - Küçük bir GPU işinin tamamlanma gecikmesi (hepsi varsayılan olarak kapalı, A/B testleri için; B580'de henüz
-  çalışmadı): `debug.intelxe.irq_wake=1` bekleyenleri iş döngüsünden önce, kesme filtresinden uyandırıyor;
-  `debug.intelxe.sync_spin_us=N` (en çok 1000) uyuyacak bir syncobj beklemesinin önce N us'ye kadar fence'lerini
-  yoklamasını sağlıyor; `debug.intelxe.waitlat_stats` ikisini de sayıyor. Metal sürücüsünde `NVMTL_FENCE_RESET_LATE=1`
-  bir komut tamponunun fence'ini tamamlanması duyurulduktan sonra sıfırlıyor, `NVMTL_DONE_SPIN_US=N` de
-  `waitUntilCompleted`'ın uyumadan önce N us'ye kadar yoklamasını sağlıyor. Bir anahtara bağlı olmayan değişiklik:
-  `IntelXe.kext` kesmesini artık bir filtre kesme kaynağıyla alıyor (`irq_wake` 1 değilse filtre yalnızca sayıyor);
-  `-intelxe_noirqfilter` boot-arg'ı düz kaynağı geri getirir. Host testi `kernel/IntelXe/tests/waitlat_test.cpp`;
+  çalışmadı): `-intelxe_irqfilter` boot-arg'ı ya da NVRAM `intelxe-irqfilter=1`, `IntelXe.kext`'in kesmesine bir
+  filtre kesme kaynağı veriyor (varsayılan, 0.1.7'nin düz kaynağı olarak kalıyor; `-intelxe_noirqfilter` ikisinden de
+  önce gelir); `debug.intelxe.irq_wake=1` ancak o zaman bekleyenleri iş döngüsünden önce, kesme filtresinden
+  uyandırıyor (filtre kaynağı yoksa hiçbir şey yapmıyor ve log bunu söylüyor); `debug.intelxe.sync_spin_us=N` (en çok
+  1000) uyuyacak bir syncobj beklemesinin önce N us'ye kadar fence'lerini yoklamasını sağlıyor;
+  `debug.intelxe.waitlat_stats` kesme kaynağını gösteriyor ve ikisini de sayıyor. Metal sürücüsünde
+  `NVMTL_FENCE_RESET_LATE=1` bir komut tamponunun fence'ini tamamlanması duyurulduktan sonra sıfırlıyor,
+  `NVMTL_DONE_SPIN_US=N` de `waitUntilCompleted`'ın uyumadan önce N us'ye kadar yoklamasını sağlıyor. Tanılama raporu
+  çekirdeğin değerlerini topluyor. Host testi `kernel/IntelXe/tests/waitlat_test.cpp`;
   `user/tests/metal/mtl_lat.m gbsync` cihazda ölçüyor.
 - Sunulan bir karenin sabit maliyeti (hepsi varsayılan olarak kapalı; B580'de henüz çalışmadı):
   `debug.intelxefb_flip_first=1` yoldaki flip'i vblank istemcileri çağrılmadan önce tamamlıyor;
@@ -198,11 +200,13 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
   süresini ölçüyor. Tanılama raporu bunları topluyor. Host testleri `kernel/IntelXe/tests/l2flush_test.cpp` ve
   `nullmoth/kexts/NVRM/accel/tests/nmx_finish_route_test.cpp`; ayrıntılar `kernel/README.md` içinde.
 - Ölçeklenmiş ekran modları (issue #10), varsayılan olarak kapalı ve henüz hiçbir panelde denenmedi:
-  `intelxefb_gpuscale=1` boot-arg'ı ya da NVRAM `intelxefb-gpuscale=1` ile (açılışta okunur; `debug.intelxefb_gpuscale`
-  gösterir) panelden küçük ve panelle aynı en-boy oranındaki bir sürücü modu, HiDPI modları gibi GPU'da ölçeklenen bir
-  mod olarak sunuluyor: WindowServer onu ölçekliyor, ekran düzlemi panelin boyutunda kalıyor. Anahtara bağlı olmayan
-  değişiklik: bir mod değişikliği düzlem ölçekleyicisini kapattığında ölçekleyici artık Linux'taki gibi düzlem
-  etkinleştirildikten sonra ayrılıyor (önceden ondan önce). Host testi `kernel/IntelXeFB/tests/scale_test.cpp`.
+  `intelxefb_gpuscale=1` boot-arg'ı ya da NVRAM `intelxefb-gpuscale=1` ile (açılışta okunur;
+  `debug.intelxefb_gpuscale` gösterir) panelden küçük ve panelle aynı en-boy oranındaki bir sürücü modu, HiDPI modları
+  gibi GPU'da ölçeklenen bir mod olarak sunuluyor: WindowServer onu ölçekliyor, ekran düzlemi panelin boyutunda
+  kalıyor. İkinci bir anahtar, `debug.intelxefb_scaler_late_detach=1` (ya da `intelxefb_scaler_late_detach=1`
+  boot-arg'ı), bir mod değişikliği düzlem ölçekleyicisini kapattığında onu Linux'taki gibi düzlem etkinleştirildikten
+  sonra ayırıyor; varsayılan olarak 0.1.7'deki gibi önce ayrılıyor. `intelxefb_gpuscale=1` her zaman Linux sırasını
+  kullanıyor. Host testi `kernel/IntelXeFB/tests/scale_test.cpp`.
 - Ölçülüp olduğu gibi bırakılanlar: GuC düşük gecikme ipucu varsayılan olarak kapalı kalıyor, `ANV_UFENCE` isteğe bağlı
   kalıyor (ikisi de 0.1.7'nin yığınında Geekbench 7 OpenCL'i değiştirmedi); Zink'in descriptor buffer'ları ile
   descriptor set'leri ANV'de artık aynı maliyette (`docs/design/DESIGN-zink-gpu-gap.md`, 7. bölüm).

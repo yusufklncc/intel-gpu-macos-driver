@@ -167,14 +167,16 @@ first.
   semaphore does); before, only the system-memory mailbox was flushed. No fault has been traced to it.
 - nullmoth 3.0/3.1: what was taken and what was left out, and the plugin's non-throwing path conversion
   (`nvmtl_fspath.h`, host test `user/tests/plugin/fspath_check.m`), are in `nullmoth/CHANGES.md`.
-- Latency of a small GPU job's completion (all off by default, for A/B tests; not yet run on the B580):
-  `debug.intelxe.irq_wake=1` wakes the waiters from the interrupt filter, before the work loop runs;
-  `debug.intelxe.sync_spin_us=N` (at most 1000) lets a syncobj wait that would sleep poll its fences for up to N us
-  first; `debug.intelxe.waitlat_stats` counts both. In the Metal driver, `NVMTL_FENCE_RESET_LATE=1` resets a command
-  buffer's fence after its completion is published, and `NVMTL_DONE_SPIN_US=N` lets `waitUntilCompleted` poll for up to
-  N us before it sleeps. Not behind a switch: `IntelXe.kext` now takes its interrupt through a filter interrupt source
-  (the filter only counts unless `irq_wake` is 1); the boot-arg `-intelxe_noirqfilter` restores the plain source. Host
-  test `kernel/IntelXe/tests/waitlat_test.cpp`; `user/tests/metal/mtl_lat.m gbsync` measures it on the device.
+- Latency of a small GPU job's completion (all off by default, for A/B tests; not yet run on the B580): the boot-arg
+  `-intelxe_irqfilter` or NVRAM `intelxe-irqfilter=1` gives `IntelXe.kext`'s interrupt a filter interrupt source (the
+  default stays 0.1.7's plain source; `-intelxe_noirqfilter` wins over both), and only then does
+  `debug.intelxe.irq_wake=1` wake the waiters from the interrupt filter, before the work loop runs (without the filter
+  source it does nothing and the log says so); `debug.intelxe.sync_spin_us=N` (at most 1000) lets a syncobj wait that
+  would sleep poll its fences for up to N us first; `debug.intelxe.waitlat_stats` names the interrupt source and
+  counts both. In the Metal driver, `NVMTL_FENCE_RESET_LATE=1` resets a command buffer's fence after its completion is
+  published, and `NVMTL_DONE_SPIN_US=N` lets `waitUntilCompleted` poll for up to N us before it sleeps. The
+  diagnostics report collects the kernel's values. Host test `kernel/IntelXe/tests/waitlat_test.cpp`;
+  `user/tests/metal/mtl_lat.m gbsync` measures it on the device.
 - The fixed cost of a presented frame (all off by default; not yet run on the B580): `debug.intelxefb_flip_first=1`
   completes the flip in flight before the vblank clients are called; `debug.nmxaccel_finish_direct=1` (or the boot-arg
   `nmxfindirect=1` / NVRAM `nmx-finish-direct=1`) finishes a frame with nothing queued behind it on the vblank thread,
@@ -185,9 +187,10 @@ first.
 - Scaled display modes (issue #10), off by default and not yet tried on any panel: with the boot-arg
   `intelxefb_gpuscale=1` or NVRAM `intelxefb-gpuscale=1` (read at startup; `debug.intelxefb_gpuscale` shows it), a
   driver mode smaller than the panel and of the panel's shape is offered as GPU scaled, as the HiDPI modes are:
-  WindowServer scales it and the display plane stays at the panel's size. Not behind the switch: when a mode change
-  turns the plane scaler off, it is now detached after the plane is armed, as Linux does (before, ahead of it). Host
-  test `kernel/IntelXeFB/tests/scale_test.cpp`.
+  WindowServer scales it and the display plane stays at the panel's size. A second switch,
+  `debug.intelxefb_scaler_late_detach=1` (or the boot-arg `intelxefb_scaler_late_detach=1`), detaches the plane scaler
+  after the plane is armed when a mode change turns it off, as Linux does; by default it is detached before, as in
+  0.1.7. `intelxefb_gpuscale=1` always takes the Linux order. Host test `kernel/IntelXeFB/tests/scale_test.cpp`.
 - Measured and left as they are: the GuC low-latency hint stays off by default and `ANV_UFENCE` stays opt-in (neither
   moved Geekbench 7 OpenCL on 0.1.7's stack); Zink's descriptor buffers and descriptor sets now cost the same on ANV
   (`docs/design/DESIGN-zink-gpu-gap.md`, section 7).

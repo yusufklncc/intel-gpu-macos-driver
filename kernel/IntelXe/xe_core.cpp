@@ -3935,8 +3935,13 @@ void xeTlbWordPublish() {
 		}
 }
 
-// The mailbox, out of the CPU cache (the semaphore polls memory) after everything written before it.
+// The mailbox, out of the CPU cache (the semaphore polls memory) after everything written before it. dswmb: first
+// xe_device_wmb (sfence + posted MMIO write), so that writes into VRAM through the BAR (the job's batch and descriptors,
+// write-combined) reach the device before the mailbox releases the job, as Linux orders the ring contents its migration
+// ULLS semaphore releases (xe_lrc.c: the xe_device_wmb at the end of xe_lrc_write_ring, then the semaphore write and
+// another xe_device_wmb). WAS clflush + mfence of the mailbox only: ordered for system memory, not for posted BAR writes.
 static void dsMboxSet(const XeQueue *q, uint32_t v) {
+	gDev->deviceWmb();
 	volatile uint32_t *m = dsCpu(dsMboxG(q));
 	*m = v;
 	flushRange(const_cast<uint32_t *>(m), 4);

@@ -10438,15 +10438,8 @@ static int syncobjWait(XeClientState *c, uint64_t handles, uint64_t points, uint
 			XeFence f;
 			if (!syncFind(so, pt[i], &f) && (pt[i] ? syncValue(so) < pt[i] : true)) return EINVAL;   // point 0: no fence
 		}
-	if (gSyncSpinUs > 0 && !avail) syncSpin(c, h, pt, count, all, timeout);
 	bool gone = false;
-	// in 30 s pieces: a wait still going after one says, in the kernel log, what the client's queues are doing (a fence
-	// that never signals: a job still in a FIFO behind its in-fences, one on the hardware, a ban)
-	const int64_t end = timeout;
-	for (uint32_t round = 0;; round++) {
-	const int64_t piece = (int64_t)(nowNs() + 30000000000ull);
-	timeout = end <= 0 || end < piece ? end : piece;
-	err = waitUntil(c, timeout, kWaitSync, [&] {
+	auto met = [&] {
 		uint32_t ok = 0;
 		for (uint32_t i = 0; i < count; i++) {
 			auto *so = static_cast<XeSyncobj *>(c->syncs.get(h[i]));   // looked up again: the lock was dropped
@@ -10469,7 +10462,18 @@ static int syncobjWait(XeClientState *c, uint64_t handles, uint64_t points, uint
 		}
 		*first = 0;
 		return all && ok == count;
-	});
+	};
+	// dispatchlat: poll only a wait that would sleep (a timeline already past its point by a CPU signal may have its
+	// next fence unsignaled)
+	if (gSyncSpinUs > 0 && !avail && timeout > 0 && !met() && !gone) syncSpin(c, h, pt, count, all, timeout);
+	gone = false;
+	// in 30 s pieces: a wait still going after one says, in the kernel log, what the client's queues are doing (a fence
+	// that never signals: a job still in a FIFO behind its in-fences, one on the hardware, a ban)
+	const int64_t end = timeout;
+	for (uint32_t round = 0;; round++) {
+	const int64_t piece = (int64_t)(nowNs() + 30000000000ull);
+	timeout = end <= 0 || end < piece ? end : piece;
+	err = waitUntil(c, timeout, kWaitSync, met);
 	if (!err && gJobTime && gJtEngBase) gJtWakeTs = jtNow(gJtEngBase);
 	if (err != ETIME || gone || timeout == end) break;
 	clientQueueReport(c, round);

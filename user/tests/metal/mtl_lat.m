@@ -13,6 +13,12 @@
 //   buf                shared vs private vs managed bandwidth (copy and sum kernels), CPU writes before dispatch
 //   alu                ALU (FMA) throughput and device-memory bandwidth against the B580 peaks, GPU-timestamped
 //   loop <sec> <mode>  keep a workload running for <sec> seconds (mode lat|small|alu) - for clock sampling / sample(1)
+//   gbsync [n]         Geekbench 7's synchronous dispatch (thorium MetalKernel::dispatch, MPSGraph's synchronous run): per
+//                      command buffer a tiny dependent kernel with setBytes scalars and dispatchThreadgroups, commit +
+//                      waitUntilCompleted; a) one per command buffer, b) the same with one empty completed handler (MPS adds
+//                      them), c) 16 such kernels, each in its own encoder, in one command buffer; with the split of a)/b)
+//                      (dispatchlat: the knobs to A/B are debug.intelxe.sync_spin_us / irq_wake, NVMTL_DONE_SPIN_US,
+//                      NVMTL_FENCE_RESET_LATE, NVMTL_DONE_SPLIT=1 for the plugin's own part)
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <mach/mach_time.h>
@@ -25,6 +31,8 @@ kernel void nop(device uint *o [[buffer(0)]], uint i [[thread_position_in_grid]]
 kernel void saxpy(device const float4 *x [[buffer(0)]], device float4 *y [[buffer(1)]], uint i [[thread_position_in_grid]]) {
     y[i] = fma(x[i], float4(1.0001f), y[i]);
 }
+kernel void gbk(device float *io [[buffer(0)]], constant uint &n [[buffer(1)]], constant float &a [[buffer(2)]],
+                constant float &b [[buffer(3)]], uint i [[thread_position_in_grid]]) { if (i < n) io[i] = fma(io[i], a, b); }
 kernel void copyk(device const float4 *in [[buffer(0)]], device float4 *out [[buffer(1)]], uint i [[thread_position_in_grid]]) {
     out[i] = in[i];
 }
@@ -180,6 +188,46 @@ static void testSplit(int n) {
 	}
 	if (!m) { printf("  no GPU times\n"); return; }
 	stats("commit -> GPU start", head, m); stats("GPU", gpu, m); stats("GPU end -> waiter awake", tail, m); stats("commit -> awake", tot, m);
+}
+
+// Geekbench-like synchronous small kernels (dispatchlat): wall time per kernel, and where a command buffer's round trip goes
+static void gbEncode(id<MTLCommandBuffer> cb, id<MTLComputePipelineState> p, id<MTLBuffer> io, int kernels) {
+	const uint32_t cnt = 256; const float a = 1.0001f, b = 0.5f;
+	for (int k = 0; k < kernels; k++) {
+		id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+		[e setComputePipelineState:p]; [e setBuffer:io offset:0 atIndex:0];
+		[e setBytes:&cnt length:4 atIndex:1]; [e setBytes:&a length:4 atIndex:2]; [e setBytes:&b length:4 atIndex:3];
+		[e dispatchThreadgroups:MTLSizeMake(cnt / 64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+		[e endEncoding];
+	}
+}
+static void testGbSync(int n) {
+	id<MTLComputePipelineState> p = pipe_(@"gbk");
+	id<MTLBuffer> io = [dev newBufferWithLength:4096 options:MTLResourceStorageModePrivate];
+	printf("[gbsync] Geekbench-style synchronous kernels (256 threads, 3 setBytes, own encoder), commit + waitUntilCompleted\n");
+	const char *nm[3] = { "a) 1 kernel/cb", "b) 1 kernel/cb + handler", "c) 16 kernels/cb" };
+	for (int mode = 0; mode < 3; mode++) {
+		const int K = mode == 2 ? 16 : 1, it = mode == 2 ? (n / 8 > 20 ? n / 8 : 20) : n;
+		double *tot = calloc(it, 8), *head = calloc(it, 8), *gpu = calloc(it, 8), *tail = calloc(it, 8); int m = 0;
+		for (int i = 0; i < it + 30; i++) @autoreleasepool {
+			id<MTLCommandBuffer> cb = [q commandBuffer];
+			if (mode == 1) [cb addCompletedHandler:^(id<MTLCommandBuffer> d) { (void)d; }];
+			const double t0 = now_us();
+			gbEncode(cb, p, io, K);
+			const double tc = now_us();
+			[cb commit]; [cb waitUntilCompleted];
+			const double t1 = now_us();
+			if (i < 30) continue;   // warm-up
+			tot[i - 30] = (t1 - t0) / K;
+			if (cb.GPUEndTime > cb.GPUStartTime) {
+				head[m] = cb.GPUStartTime * 1e6 - tc; gpu[m] = (cb.GPUEndTime - cb.GPUStartTime) * 1e6; tail[m] = t1 - cb.GPUEndTime * 1e6; m++;
+			}
+		}
+		char s[96];
+		snprintf(s, sizeof s, "%s: wall per kernel", nm[mode]); stats(s, tot, it);
+		if (m) { stats("  commit -> GPU start", head, m); stats("  GPU (whole command buffer)", gpu, m); stats("  GPU end -> waiter awake", tail, m); }
+		free(tot); free(head); free(gpu); free(tail);
+	}
 }
 
 static void testInflight(int n) {
@@ -394,6 +442,7 @@ int main(int argc, char **argv) {
 		else if (!strcmp(t, "handler")) testHandler(n);
 		else if (!strcmp(t, "latk")) testLatK(n);
 		else if (!strcmp(t, "split")) testSplit(n);
+		else if (!strcmp(t, "gbsync")) testGbSync(n);
 		else if (!strcmp(t, "inflight")) testInflight(n);
 		else if (!strcmp(t, "small")) testSmall();
 		else if (!strcmp(t, "buf")) testBuf();

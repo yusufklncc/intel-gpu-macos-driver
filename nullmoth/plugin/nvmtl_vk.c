@@ -8935,10 +8935,25 @@ static unsigned nvmtl_fence_cap(void)
         nvlog("vk: submit fences recycled (keep <= %d, NVMTL_FENCE_KEEP=%s)", cap, e ? e : "unset"); }
     return (unsigned)cap;
 }
+/* dispatchlat NVMTL_FENCE_RESET_LATE=1 (A/B, default 0): a signalled fence is kept as it is ("spent") and reset only
+   after its command buffer's completion has been published (nvmtl_vk_fence_reset_spent, from nvmtlFinishCallbacks
+   after the broadcast): vkResetFences is a DRM_IOCTL_SYNCOBJ_RESET into IntelXe.kext, one ioctl that otherwise sits
+   between the fence wait's return and the waiter's wake-up on every command buffer. A get that finds no reset fence
+   resets a spent one itself. Spent and reset fences share the NVMTL_FENCE_KEEP cap. */
+static VkFence g_fence_spent[NVMTL_FENCE_KEEP]; static unsigned g_nfence_spent;
+static int nvmtl_fence_reset_late_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("NVMTL_FENCE_RESET_LATE"); on = e && e[0] == '1';
+        if (on) nvlog("vk: submit fences are reset after the completion is published (NVMTL_FENCE_RESET_LATE=1)"); }
+    return on;
+}
 static VkFence nvmtl_fence_get(VkResult *r)
 {
-    VkFence f = VK_NULL_HANDLE;
-    if (nvmtl_fence_cap()) { pthread_mutex_lock(&g_fence_lock); if (g_nfence_keep) f = g_fence_keep[--g_nfence_keep]; pthread_mutex_unlock(&g_fence_lock); }
+    VkFence f = VK_NULL_HANDLE, spent = VK_NULL_HANDLE;
+    if (nvmtl_fence_cap()) { pthread_mutex_lock(&g_fence_lock); if (g_nfence_keep) f = g_fence_keep[--g_nfence_keep];
+                             else if (g_nfence_spent) spent = g_fence_spent[--g_nfence_spent]; pthread_mutex_unlock(&g_fence_lock); }
+    if (spent) { if (pvkResetFences(g_dev, 1, &spent) == VK_SUCCESS) f = spent; else pvkDestroyFence(g_dev, spent, NULL); }
     if (f) {
         if (nvmtl_reuse_check() && pvkWaitForFences(g_dev, 1, &f, VK_TRUE, 0) != VK_TIMEOUT) nvmtl_reuse_flag("fence (not reset)", 0, 0);
         *r = VK_SUCCESS; return f; }
@@ -8950,12 +8965,36 @@ static VkFence nvmtl_fence_get(VkResult *r)
 static void nvmtl_fence_put(VkFence f)
 {
     if (!f) return;
+    if (nvmtl_fence_cap() && nvmtl_fence_reset_late_on()) {
+        pthread_mutex_lock(&g_fence_lock);
+        if (g_nfence_keep + g_nfence_spent < nvmtl_fence_cap()) { g_fence_spent[g_nfence_spent++] = f; f = VK_NULL_HANDLE; }
+        pthread_mutex_unlock(&g_fence_lock);
+        if (!f) return;
+    }
     if (nvmtl_fence_cap() && pvkResetFences(g_dev, 1, &f) == VK_SUCCESS) {
         pthread_mutex_lock(&g_fence_lock);
         if (g_nfence_keep < nvmtl_fence_cap()) { g_fence_keep[g_nfence_keep++] = f; f = VK_NULL_HANDLE; }
         pthread_mutex_unlock(&g_fence_lock);
     }
     if (f) pvkDestroyFence(g_dev, f, NULL);
+}
+// NVMTL_FENCE_RESET_LATE: the spent fences reset and kept (one vkResetFences), off the completion's path
+void nvmtl_vk_fence_reset_spent(void)
+{
+    if (!nvmtl_fence_reset_late_on() || g_state != 1) return;
+    VkFence v[NVMTL_FENCE_KEEP]; unsigned n = 0;
+    pthread_mutex_lock(&g_fence_lock);
+    if (g_nfence_spent) { n = g_nfence_spent; memcpy(v, g_fence_spent, n * sizeof *v); g_nfence_spent = 0; }
+    pthread_mutex_unlock(&g_fence_lock);
+    if (!n) return;
+    const int ok = pvkResetFences(g_dev, n, v) == VK_SUCCESS;
+    unsigned k = 0;
+    if (ok) {
+        pthread_mutex_lock(&g_fence_lock);
+        while (k < n && g_nfence_keep < nvmtl_fence_cap()) g_fence_keep[g_nfence_keep++] = v[k++];
+        pthread_mutex_unlock(&g_fence_lock);
+    }
+    for (; k < n; k++) pvkDestroyFence(g_dev, v[k], NULL);   // a failed reset: destroyed, never reused
 }
 /* ---- implicit IOSurface sync (IntelXe.kext surface fences, uapi/intelxe_drm.h; Mesa anv_nvmtl_surface.c) -------------------
    Apple's drivers order a compositor's GPU read of an IOSurface after the producer's GPU write in the kernel, and

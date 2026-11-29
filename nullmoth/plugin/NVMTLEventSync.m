@@ -919,10 +919,13 @@ static int nvmtl_skip_empty_on(void) {
    fence return -> its broadcast (bookkeeping on the worker), and the broadcast -> the waiter awake (the wake-up).
    Averages logged every 3 s. */
 __thread uint64_t nvmtl_done_split_fence_ns;
-static _Atomic uint64_t ds_pub_ns, ds_pub_n, ds_wake_ns, ds_wake_n;
+static _Atomic uint64_t ds_pub_ns, ds_pub_n, ds_wake_ns, ds_wake_n, ds_hand_ns, ds_hand_n, ds_hand_cbs;
 int nvmtl_done_split_on(void) {
     static int on = -1; if (on < 0) { const char *e = getenv("NVMTL_DONE_SPLIT"); on = e && e[0] == '1'; } return on;
 }
+/* dispatchlat: -waitUntilCompleted's wait for the completed handlers (they run on the callback queue, a GCD thread, and
+   the waiter returns only after them, as Apple's driver): its time, for command buffers that had handlers */
+void nvmtl_done_split_handlers(uint64_t ns) { atomic_fetch_add(&ds_hand_ns, ns); atomic_fetch_add(&ds_hand_n, 1); }
 void nvmtl_done_split_woke(uint64_t published_ns) {
     if (!published_ns) return;
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -931,8 +934,11 @@ void nvmtl_done_split_woke(uint64_t published_ns) {
     if (now - l < 3000000000ull || !atomic_compare_exchange_strong(&last, &(uint64_t){ l }, now)) return;
     const uint64_t pn = atomic_exchange(&ds_pub_n, 0), pt = atomic_exchange(&ds_pub_ns, 0);
     const uint64_t wn = atomic_exchange(&ds_wake_n, 0), wt = atomic_exchange(&ds_wake_ns, 0);
-    nvlog_keep("DONESPLIT: fence return -> broadcast %.2f us (%llu), broadcast -> waiter awake %.2f us (%llu)",
-               pn ? pt / 1e3 / (double)pn : 0.0, (unsigned long long)pn, wn ? wt / 1e3 / (double)wn : 0.0, (unsigned long long)wn);
+    const uint64_t hn = atomic_exchange(&ds_hand_n, 0), ht = atomic_exchange(&ds_hand_ns, 0), hc = atomic_exchange(&ds_hand_cbs, 0);
+    nvlog_keep("DONESPLIT: fence return -> broadcast %.2f us (%llu), broadcast -> waiter awake %.2f us (%llu), "
+               "waiter -> its handlers done %.2f us (%llu waits; %llu command buffers with handlers)",
+               pn ? pt / 1e3 / (double)pn : 0.0, (unsigned long long)pn, wn ? wt / 1e3 / (double)wn : 0.0, (unsigned long long)wn,
+               hn ? ht / 1e3 / (double)hn : 0.0, (unsigned long long)hn, (unsigned long long)hc);
 }
 - (void)nvmtlFinishCallbacks {
     if (nvmtl_done_split_on()) {
@@ -948,9 +954,11 @@ void nvmtl_done_split_woke(uint64_t published_ns) {
         [_handlers removeAllObjects];
         void **v = _hv; const unsigned n = _hn; void *chunks = _hchunks;
         _hv = NULL; _hn = _hcap = 0; _hchunks = NULL;
+        if (nvmtl_done_split_on() && (n || first.count)) atomic_fetch_add(&ds_hand_cbs, 1);
         [self nvmtlDispatchHandlerVector:v count:n chunks:chunks first:first];
         _completionReady = YES;
         [_completionCondition broadcast]; [_completionCondition unlock];
+        nvmtl_vk_fence_reset_spent();   // NVMTL_FENCE_RESET_LATE: after the waiter has been told
         return;
     }
     NSMutableArray *handlers = [NSMutableArray arrayWithCapacity:_handlers.count + _hn];
@@ -958,9 +966,11 @@ void nvmtl_done_split_woke(uint64_t published_ns) {
     [_handlers removeAllObjects];
     for (unsigned k = 0; k < _hn; k++) [handlers addObject:(__bridge_transfer id)_hv[k]];
     _hn = 0;
+    if (nvmtl_done_split_on() && handlers.count) atomic_fetch_add(&ds_hand_cbs, 1);
     [self nvmtlDispatchHandlers:handlers scheduled:NO];
     _completionReady = YES;
     [_completionCondition broadcast]; [_completionCondition unlock];
+    nvmtl_vk_fence_reset_spent();   // NVMTL_FENCE_RESET_LATE: after the waiter has been told
 }
 static unsigned nvmtl_gsub_cap(void) {
     static int cap = -1;

@@ -71,7 +71,7 @@ Güncellerken EFI'deki `IntelXe.kext`'i değiştirin.
 
 0.1.8 için yeniden derlenenler: `IntelXe.kext`, `IntelXeFB.kext`, Metal sürücüsü (iki kopyası da) ve shader çeviricisi
 (nullmoth 3.0/3.1, Spotlight düzeltmesi), `NMXAccel.kext` (yeni bir tanılama), IntelXe Manager (macOS ve Windows: üç
-seviyeli SSDT-ARCOFF); `efi.sh` ve `IntelXe-EFI.ps1` de bununla değişti. Değişmeyen kaynaklardan yalnızca sürüm
+seviyeli SSDT-ARCOFF; macOS: rapor düzeltmeleri); `efi.sh` ve `IntelXe-EFI.ps1` de bununla değişti. Değişmeyen kaynaklardan yalnızca sürüm
 numarası için yeniden derlenen: `HybridPM.kext`. 0.1.7'dekilerle aynı dosyalar: Mesa'nın Vulkan sürücüsü,
 `NMXAGDC.kext`, video eklentileri ve FFmpeg (her paketteki `SOURCES.md` bütün ikili dosyaları listeliyor).
 
@@ -109,6 +109,16 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
 - `IntelXe.kext`: arka planı yoğun bulanık sayfalarda kaçan kareler (yukarıda).
 - `IntelXeFB.kext`: açılışta kapalı ya da bekleme modunda olan bir monitör, en yüksek yenileme hızı ve Değişken yenileme
   olmadan sabit bir mod listesinde kalıyordu (yukarıda).
+- `IntelXeFB.kext`: *Değişken* yenilemede masaüstü takılıyordu (0.1.7'nin bilinen sorunu; IntelXe Manager'ın akıcılık
+  testinde 4-49 fps, sabit 180 Hz'te 179,9). Değişken yenileme çalışırken panelin yenileme penceresi artık Linux'taki
+  gibi modun kendi penceresi olarak kalıyor; böylece hazır bir kare panele panelin en kısa karesi içinde ulaşıyor.
+  Önceden sürücü pencereyi her karede yeniden yazıyordu ve hazır bir kare en uzun kare kadar bekleyebiliyordu.
+  Derlendi ve host testinden geçti; B580'de henüz doğrulanmadı (Bilinen sorunlar).
+- Tanılama raporu (`tools/report`, IntelXe Manager'ın Rapor sayfası): 0.1.4-0.1.7 ile alınan raporlar neredeyse her
+  adımı "zaman aşımı" olarak işaretliyor ve sürücü sayaçlarının çoğunu kaybediyordu (GPU yükü değil, toplayıcının süre
+  sınırındaki bir hata). Düzeltildi: sürücünün sayaçları artık ilk önce, her biri 2 saniyelik bir sınırla okunuyor ve bir
+  adım yalnızca süresi gerçekten dolduğunda zaman aşımı sayılıyor. Kare hızı örneği, IntelXe Manager ilerleme
+  animasyonunu durdurmuşken alınıyor; uygulamanın kendi dönen göstergesi artık masaüstünün yeniden çizimi sayılmıyor.
 - Metal sürücüsü: Memoji seçici ve kilit ekranı VFX'te çöküyordu (çeviricinin reddettiği ışın izleme kernel'leri);
   Spotlight, bir shader önbelleği yolunun dosya sisteminde karşılığı olmadığında çöküyordu (issue #1, yukarıda).
 - Metal sürücüsü: bir tampon artık hiçbir zaman çok örnekli (multisample) bir görüntüye kopyalanmıyor (kopya reddedilip
@@ -138,6 +148,15 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
   ikisini, vblank kaçırma sayaçlarını ve ısıl durumu (`pmset -g therm`) topluyor. İkisi de karelerin zamanlamasını
   değiştirmiyor. Host testleri `kernel/IntelXeFB/tests/pacing_test.cpp` ve
   `nullmoth/kexts/NVRM/accel/tests/nmx_present_stats_test.cpp`.
+- Değişken yenileme: `debug.intelxefb_vrr_window` (0, varsayılan: VRR çalışırken modun penceresi; 1: CoreDisplay'in en
+  uzun karesi yalnızca VMAX'a; 2: 0.1.8'e kadarki davranış). VRR'si zorla açılmış sabit bir mod kadans düzenleyicisini
+  koruyor. `sudo sysctl -n debug.intelxefb_vrrinfo` politikayla ve CoreDisplay'in son istediği pencereyle bitiyor;
+  `kernel/IntelXeFB/scripts/vrrlog.py` VRR log halkasını çözüyor. Host testi
+  `kernel/IntelXeFB/tests/vrrwindow_test.cpp`; ayrıntılar `kernel/README.md` içinde.
+- Rapor toplayıcısı 4. sürümde: sürücünün sayaçları ilk önce, tek bir süreçte, değer başına 2 saniyelik sınırla
+  okunuyor (cevap vermeyen bir değer `# name: no answer within 2 s` olarak işaretlenip "Not collected" altında
+  listeleniyor); `XE_REPORT_QUIET=1` ile kare örneğini işaretliyor (`== quiet: frame sample` / `== quiet end`). Dosyalar
+  ve biçim aynı.
 - Doğrudan gönderim (`debug.intelxe.direct`, varsayılan olarak açık): işin video belleğine yazılan batch'i ve
   tanımlayıcıları artık posta kutusu işi bırakmadan önce görünür kılınıyor (Linux'un taşıma semaforundaki gibi önce bir
   aygıt yazma bariyeri); önceden yalnızca sistem belleğindeki posta kutusu boşaltılıyordu. Buna bağlanan bir hata
@@ -160,9 +179,12 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
   çeyreğinde duvar kağıdının yarım boyutlu bir kopyası görünüyor; macOS masaüstünü varsayılan 1280x720 boyutunda
   başlatıyor, sizin boyutunuzu ancak oturum açıldıktan sonra uyguluyor. Ekran ayarında bunu değiştiren bir şey yok;
   HiDPI boyutu kullanmıyorsanız modları kapatın.
-- **Değişken yenileme animasyonları takıltıyor** (0.1.7 ve öncesinde de): Sistem Ayarları > Ekranlar > Yenileme hızı'nda
-  *Değişken* seçiliyken masaüstü saniyede 40-50 karenin, hatta daha azının altına düşebiliyor (B580'de IntelXe
-  Manager'ın akıcılık testi: Değişken'de 4-49 fps, sabit 180 Hz'te 179,9). Düzelene kadar sabit bir yenileme hızı seçin.
+- **Değişken yenileme: bir düzeltme var, B580'de henüz doğrulanmadı.** 0.1.7 ve öncesinde Sistem Ayarları > Ekranlar >
+  Yenileme hızı'nda *Değişken* seçiliyken masaüstü saniyede 40-50 kareye, hatta daha aşağıya düşebiliyordu (B580'de
+  IntelXe Manager'ın akıcılık testi: Değişken'de 4-49 fps, sabit 180 Hz'te 179,9). Bu sürüm Değişken yenileme
+  penceresinin tutuluş biçimini değiştiriyor (Düzeltilenler, yukarıda), ama henüz cihazda çalışmadı. Değişken hâlâ
+  takılıyorsa sabit bir yenileme hızı seçin ve lütfen rapor gönderin; `sudo sysctl debug.intelxefb_vrr_window=2` eski
+  davranışı bir sonraki yeniden başlatmaya kadar geri getirir.
 - **4K bir panelde ölçeklenmiş 2560x1440 mod görüntüyü bozuyor** (issue #10, 0.1.4'ten beri); bildirenin tanılama
   verilerini bekliyoruz. O zamana kadar panelin kendi modunu ya da başka bir ölçeklenmiş modu kullanın.
 - **3440x1440 bir panelde 4. aşama** (issue #7) host testinde denetleniyor ama henüz böyle bir panelde çalışmadı. Bir

@@ -68,7 +68,7 @@ update.
 
 Rebuilt for 0.1.8: `IntelXe.kext`, `IntelXeFB.kext`, the Metal driver (both copies) and the shader translator
 (nullmoth 3.0/3.1, the Spotlight fix), `NMXAccel.kext` (a new diagnostic), IntelXe Manager (macOS and Windows: the
-three-level SSDT-ARCOFF); `efi.sh` and `IntelXe-EFI.ps1` changed with it. Rebuilt from unchanged sources for its
+three-level SSDT-ARCOFF; macOS: the report fixes); `efi.sh` and `IntelXe-EFI.ps1` changed with it. Rebuilt from unchanged sources for its
 version: `HybridPM.kext`. The same files as in 0.1.7: Mesa's Vulkan driver, `NMXAGDC.kext`, the video plug-ins and
 FFmpeg (`SOURCES.md` in each package lists every binary).
 
@@ -104,6 +104,16 @@ first.
 - `IntelXe.kext`: missed frames on pages with heavy background blur (above).
 - `IntelXeFB.kext`: a monitor that was off or in standby at startup kept a fixed mode list without its top refresh
   rate and without Variable refresh (above).
+- `IntelXeFB.kext`: with *Variable* refresh the desktop stuttered (0.1.7's known issue; 4 to 49 fps in IntelXe Manager's
+  smoothness test, against 179.9 at a fixed 180 Hz). While Variable refresh runs, the panel's refresh window now stays
+  the mode's own, as on Linux, so a finished frame reaches the panel within the panel's shortest frame; before, the
+  driver rewrote the window for every frame and a ready frame could wait for up to the longest one. Built and
+  host-tested; not yet confirmed on the B580 (Known issues).
+- The diagnostics report (`tools/report`, IntelXe Manager's Report page): reports made with 0.1.4 to 0.1.7 marked
+  nearly every step "timed out" and lost most of the driver's counters (a bug in the collector's time limit, not the
+  GPU load). Fixed: the driver's counters are now read first, each with a 2-second limit, and a step is marked timed
+  out only when it ran out of time. The frame-rate sample is taken while IntelXe Manager holds its progress animation
+  still, so the app's own spinner is no longer counted as the desktop's redraw.
 - The Metal driver: the Memoji picker and the lock screen crashed in VFX (ray-tracing kernels the translator refused);
   Spotlight crashed when a shader-cache path had no file-system form (issue #1, above).
 - The Metal driver: a buffer is never copied into a multisample image (the copy is refused and logged), and a device
@@ -130,6 +140,14 @@ first.
   maximum; any write resets it). The diagnostics report collects both, the vblank-miss counters and the thermal state
   (`pmset -g therm`). Neither changes how frames are paced. Host tests `kernel/IntelXeFB/tests/pacing_test.cpp` and
   `nullmoth/kexts/NVRM/accel/tests/nmx_present_stats_test.cpp`.
+- Variable refresh: `debug.intelxefb_vrr_window` (0, the default: the mode's window while VRR runs; 1: CoreDisplay's
+  longest frame into VMAX only; 2: the behaviour until 0.1.8). A fixed mode with VRR forced on keeps the cadence pacer.
+  `sudo sysctl -n debug.intelxefb_vrrinfo` ends with the policy and the window CoreDisplay last asked for;
+  `kernel/IntelXeFB/scripts/vrrlog.py` decodes the VRR log ring. Host test `kernel/IntelXeFB/tests/vrrwindow_test.cpp`;
+  details in `kernel/README.md`.
+- The report collector is version 4: the driver's counters are read first in one process with a 2-second limit per
+  value (one that does not answer is marked `# name: no answer within 2 s` and listed under "Not collected"), and with
+  `XE_REPORT_QUIET=1` it marks the frame sample (`== quiet: frame sample` / `== quiet end`). Same files and format.
 - Direct submission (`debug.intelxe.direct`, on by default): the job's batch and descriptors written into video memory
   are now made visible before the mailbox releases the job (a device write barrier first, as Linux's migration
   semaphore does); before, only the system-memory mailbox was flushed. No fault has been traced to it.
@@ -151,9 +169,12 @@ first.
   quarter of the screen for about 10 seconds: macOS starts the desktop in its default 1280x720 size and applies your
   size only after login. Nothing in the display override changes that; turn the modes off if you don't use a HiDPI
   size.
-- **Variable refresh makes animations stutter** (also in 0.1.7 and earlier): with *Variable* chosen in System Settings >
-  Displays > Refresh rate, the desktop can drop to 40-50 frames per second or less (IntelXe Manager's smoothness test on
-  the B580: 4 to 49 fps with Variable, 179.9 with a fixed 180 Hz). Choose a fixed refresh rate until it is fixed.
+- **Variable refresh: a fix is in, not yet confirmed on the B580.** In 0.1.7 and earlier, with *Variable* chosen in
+  System Settings > Displays > Refresh rate, the desktop could drop to 40-50 frames per second or less (IntelXe
+  Manager's smoothness test on the B580: 4 to 49 fps with Variable, 179.9 with a fixed 180 Hz). This release changes how
+  the Variable refresh window is kept (Fixed, above), but it has not yet run on the device. If Variable still stutters,
+  choose a fixed refresh rate and please send a report; `sudo sysctl debug.intelxefb_vrr_window=2` restores the old
+  behaviour until the next restart.
 - **A scaled 2560x1440 mode on a 4K panel garbles the output** (issue #10, since 0.1.4); we are waiting for the
   reporter's diagnostics. Until then use the panel's native mode or another scaled mode.
 - **Phase 4 on a 3440x1440 panel** (issue #7) is checked by the host test but has not yet run on such a panel. If a

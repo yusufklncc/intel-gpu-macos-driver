@@ -71,10 +71,10 @@ Güncellerken EFI'deki `IntelXe.kext`'i değiştirin.
 
 0.1.8 için yeniden derlenenler: `IntelXe.kext`, `IntelXeFB.kext`, Metal sürücüsü (iki kopyası da) ve shader çeviricisi
 (nullmoth 3.0/3.1, Spotlight düzeltmesi), Mesa'nın Vulkan sürücüsü (`0110` yaması, Chromium'un GPU sandbox'ı),
-`NMXAccel.kext` (yeni bir tanılama), IntelXe Manager (macOS ve Windows: üç
-seviyeli SSDT-ARCOFF; macOS: rapor düzeltmeleri); `efi.sh` ve `IntelXe-EFI.ps1` de bununla değişti. Değişmeyen kaynaklardan yalnızca sürüm
-numarası için yeniden derlenen: `HybridPM.kext`. 0.1.7'dekilerle aynı dosyalar:
-`NMXAGDC.kext`, video eklentileri ve FFmpeg (her paketteki `SOURCES.md` bütün ikili dosyaları listeliyor).
+`NMXAccel.kext` (yeni bir tanılama), IntelXe Manager (macOS ve Windows: üç seviyeli SSDT-ARCOFF; macOS: rapor
+düzeltmeleri); `efi.sh` ve `IntelXe-EFI.ps1` de bununla değişti. Değişmeyen kaynaklardan yalnızca sürüm numarası için
+yeniden derlenen: `HybridPM.kext`. 0.1.7'dekilerle aynı dosyalar: `NMXAGDC.kext`, video eklentileri ve FFmpeg (her
+paketteki `SOURCES.md` bütün ikili dosyaları listeliyor).
 
 Sağlama toplamları: `intel-gpu-macos-driver-0.1.8.sha256`, projenin anahtarıyla
 `intel-gpu-macos-driver-0.1.8.sha256.sig` içinde imzalı; Windows uygulamasının zip'ini ve tarama belleği görüntüsünü

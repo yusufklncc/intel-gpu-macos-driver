@@ -66,12 +66,11 @@ update.
 | `intel-gpu-macos-driver-0.1.8-vulkan.zip` | optional, experimental: Vulkan for Wine (0.1.5's binaries) | macOS |
 | `xe-probe-stick-0.1.0.img.zip` | optional, experimental: the Xe probe stick's image, for Intel GPUs the driver does not support yet (the same image as since 0.1.5) | write it to a USB stick |
 
-Rebuilt for 0.1.8: `IntelXe.kext`, `IntelXeFB.kext`, the Metal driver (both copies) and the shader translator
-(nullmoth 3.0/3.1, the Spotlight fix), Mesa's Vulkan driver (patch `0110`, Chromium's GPU sandbox), `NMXAccel.kext`
-(a new diagnostic), IntelXe Manager (macOS and Windows: the
-three-level SSDT-ARCOFF; macOS: the report fixes); `efi.sh` and `IntelXe-EFI.ps1` changed with it. Rebuilt from unchanged sources for its
-version: `HybridPM.kext`. The same files as in 0.1.7: `NMXAGDC.kext`, the video plug-ins and FFmpeg (`SOURCES.md` in each
-package lists every binary).
+Rebuilt for 0.1.8: `IntelXe.kext`, `IntelXeFB.kext`, the Metal driver (both copies) and the shader translator (nullmoth
+3.0/3.1, the Spotlight fix), Mesa's Vulkan driver (patch `0110`, Chromium's GPU sandbox), `NMXAccel.kext` (a new
+diagnostic), IntelXe Manager (macOS and Windows: the three-level SSDT-ARCOFF; macOS: the report fixes); `efi.sh` and
+`IntelXe-EFI.ps1` changed with it. Rebuilt from unchanged sources for its version: `HybridPM.kext`. The same files as in
+0.1.7: `NMXAGDC.kext`, the video plug-ins and FFmpeg (`SOURCES.md` in each package lists every binary).
 
 Checksums: `intel-gpu-macos-driver-0.1.8.sha256`, signed with the project's key in
 `intel-gpu-macos-driver-0.1.8.sha256.sig`; it lists the Windows app's zip and the probe stick's image too. Install

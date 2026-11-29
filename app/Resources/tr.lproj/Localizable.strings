@@ -674,6 +674,7 @@
 "Starting" = "Başlıyor";
 "Step %lld of %lld: %@" = "Adım %lld / %lld: %@";
 "%lld s" = "%lld sn";
+"Measuring the display's frame rate: this window holds still for a few seconds." = "Ekranın kare hızı ölçülüyor: bu pencere birkaç saniye hareketsiz kalır.";
 "Not available on macOS 26: it no longer gives the tables to apps. Dump them from Windows or Linux (SSDTTime)." = "macOS 26'da yok: tabloları artık uygulamalara vermiyor. Windows ya da Linux'tan (SSDTTime) alın.";
 
 /* Monitor: the CPU-visible window (1 GB BAR) */

@@ -332,6 +332,9 @@ func selfTest() {
     expect(Bundle.main.url(forResource: "efi", withExtension: "sh") != nil, "the app carries efi.sh for packages made before it")
     expect(Bundle.main.url(forResource: "hidpi", withExtension: "sh") != nil, "the app carries hidpi.sh for packages made before it")
     expect(Bundle.main.url(forResource: "collect-macos", withExtension: "sh") != nil, "the app carries the diagnostics report script")
+    let sampled = "== step 1/9: system\n== quiet: frame sample\n"
+    expect(!reportSamplingFrames("== step 1/9: system\n") && reportSamplingFrames(sampled) && !reportSamplingFrames(sampled + "== quiet end\n== step 2/9: pci\n"),
+           "the report window holds still between the script's \"== quiet\" and \"== quiet end\"")
     print("health on this machine:", healthIssues(SystemFacts.probe()).map { $0.code })
     let hOn = HiDPIStatus(text: "hidpi_supported=1\nhidpi_nvram=1\nhidpi_override=ours\nhidpi_active=1\ndisplay=4c2d:750c\n")
     let hPending = HiDPIStatus(text: "hidpi_supported=1\nhidpi_nvram=1\nhidpi_override=ours\nhidpi_active=0\n")

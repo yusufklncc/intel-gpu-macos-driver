@@ -565,7 +565,8 @@ struct BusyBar: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
         } else if let busy = manager.busy {
             HStack(spacing: 10) {
-                ProgressView().controlSize(.small)
+                // still while the report samples the frame rate (an indeterminate spinner redraws at the display's rate)
+                if manager.reportQuiet { Image(systemName: "pause.circle") } else { ProgressView().controlSize(.small) }
                 Text(busy)
             }
             .padding(.horizontal, 14).padding(.vertical, 8)

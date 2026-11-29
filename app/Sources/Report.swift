@@ -24,6 +24,12 @@ func issueFormURL(template: String, field: String, value: String?) -> URL {
 
 let reportTitle = String(localized: "Create a diagnostics report")
 
+/// Whether the report's output so far ends inside its frame sample: "== quiet: ..." printed, "== quiet end" not yet.
+func reportSamplingFrames<S: StringProtocol>(_ output: S) -> Bool {
+    guard let r = output.range(of: "== quiet", options: .backwards) else { return false }
+    return !output[r.upperBound...].hasPrefix(" end")
+}
+
 /// The report's progress: collect-macos.sh prints "== step N/TOTAL: NAME" as each section starts; the bar follows the
 /// last one in the run's output (the log, read every half second while it runs).
 struct ReportProgress: View {
@@ -52,14 +58,23 @@ struct ReportProgress: View {
         let nums = parts.first?.split(separator: "/").compactMap { Int($0) } ?? []
         let n = nums.count == 2 ? nums[0] : 0, total = nums.count == 2 ? max(nums[1], 1) : 1
         let name = parts.count == 2 ? Self.names(parts[1].trimmingCharacters(in: .whitespaces)) : String(localized: "Starting")
-        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+        let bar = ProgressView(value: Double(max(n - 1, 0)) + 0.5, total: Double(total))
+        if manager.reportQuiet {
+            // the script counts the frames the display presents: nothing here moves (no ticking seconds, no animation)
             VStack(alignment: .leading, spacing: 6) {
-                ProgressView(value: Double(max(n - 1, 0)) + 0.5, total: Double(total))
-                    .animation(.easeInOut(duration: 0.3), value: n)
-                HStack {
-                    Text(n > 0 ? String(localized: "Step \(n) of \(total): \(name)") : name).font(.callout)
-                    Spacer()
-                    Text(String(localized: "\(Int(ctx.date.timeIntervalSince(manager.runStartedAt))) s")).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                bar
+                Label("Measuring the display's frame rate: this window holds still for a few seconds.", systemImage: "pause.circle")
+                    .font(.callout)
+            }
+        } else {
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                VStack(alignment: .leading, spacing: 6) {
+                    bar.animation(.easeInOut(duration: 0.3), value: n)
+                    HStack {
+                        Text(n > 0 ? String(localized: "Step \(n) of \(total): \(name)") : name).font(.callout)
+                        Spacer()
+                        Text(String(localized: "\(Int(ctx.date.timeIntervalSince(manager.runStartedAt))) s")).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -67,6 +82,10 @@ struct ReportProgress: View {
 }
 
 extension Manager {
+    /// collect-macos.sh (with XE_REPORT_QUIET=1) between "== quiet" and "== quiet end": it counts the frames the display
+    /// presents, and this app's own progress animation would be counted as something redrawing at full rate (issue #1)
+    var reportQuiet: Bool { busy == reportTitle && reportSamplingFrames(log.dropFirst(runLogStart)) }
+
     func createReport(acpi: Bool, probe: Bool, admin: Bool, bootLogs: Bool = false) {
         guard let script = Bundle.main.url(forResource: "collect-macos", withExtension: "sh") else { return }
         let desktop = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop")
@@ -74,7 +93,8 @@ extension Manager {
         if acpi { args.append("--acpi") }
         if probe { args.append("--probe") }
         if bootLogs { args.append("--boot-logs") }
-        var command = "/bin/sh \(shellQuoted(script.path)) " + args.map(shellQuoted).joined(separator: " ")
+        // XE_REPORT_QUIET: the script says when it samples the frame rate, and ReportProgress and BusyBar hold still
+        var command = "XE_REPORT_QUIET=1 /bin/sh \(shellQuoted(script.path)) " + args.map(shellQuoted).joined(separator: " ")
         if admin { command = "XE_REPORT_USER=\(shellQuoted(NSUserName())) " + command }
         // the Probe page's record of its stage runs, earlier boots included (collect-macos.sh copies it into probe/)
         if probe && FileManager.default.fileExists(atPath: probeHistoryFile.path) {

@@ -77,7 +77,7 @@ for anything that differs on your machine.
 - **`UEFI > Output > ReconnectGraphicsOnConnect = false`.** With `true`, OpenCore's RELEASE build panics the boot
   (`watchdogd`); see `efi/README.md`.
 - **CPU:** Dortania's guide stops at Comet Lake; it has no Alder Lake or Raptor Lake page, so these come from this
-  machine, not from the guide. `Kernel > Emulate > Cpuid1Data` `55060A00 00000080 00000000 00000000` with mask
+  machine, not from the guide. `Kernel > Emulate > Cpuid1Data` `55060A00 00008000 00000000 00000000` with mask
   `FFFFFFFF 0000FF00 00000000 00000000` (Comet Lake's CPUID, plus leaf 1 EBX[23:16] = 0x80, used on macOS 26). On
   macOS 15 this machine hung during multi-CPU start-up with that EBX part and used EAX only: `55060A00 00000000 ...`,
   mask `FFFFFFFF 00000000 ...`. Neither was proven necessary beyond that one machine. Also `ProvideCurrentCpuInfo`,

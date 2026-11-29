@@ -33,6 +33,7 @@
 #include "IntelXeEdidHpd.h"
 #include "IntelXeDisplayPlan.h"
 #include "IntelXeFBPacing.h"   // debug.intelxefb_pacing: what paces the display, counted since the last wake
+#include "IntelXeFBScale.h"     // issue #10: plane scaler or GPU scaling for the driver's smaller modes
 #include "../IntelXe/uapi/intelxe_bootargs.h"   // the boot-arg names before the rename, for one release
 #include "../IntelXe/uapi/intelxe_bootguard.h"  // the boot guard's rules (shared with IntelXe.kext and the host test)
 
@@ -233,6 +234,8 @@ uint32_t gVrrPaceLo = 5;   // debug.intelxefb_vrr_pace_lo_pct: frames no shorter
 uint32_t gVrrPaceHi = 30;  // debug.intelxefb_vrr_pace_hi_pct: and no longer than the cadence + this %
 uint32_t gVrrFloorHz = 0;  // debug.intelxefb_vrr_floor_hz: lowest refresh VRR may drop to (0 = the panel's); applied at enable
 int gHidpi = 0;            // HiDPI modes (opt-in): boot-arg intelxefb_hidpi=1 or NVRAM intelxefb-hidpi=1
+int gGpuScale = intelxescale::kPlaneScaler;   // issue #10 (IntelXeFBScale.h): boot-arg intelxefb_gpuscale=1 or NVRAM
+                           // intelxefb-gpuscale=1 (read at start): the smaller driver modes are GPU scaled, the plane stays native
 int gVrrModes = 1;         // macOS Adaptive-Sync modes: IOFBTimingRange + programmable timings (see vrrModesInit); on by
                            // default since 0.1.3, off with intelxefb_vrrmodes=0 or NVRAM intelxefb-vrr-modes=0
 int gHwCursor = 1;         // debug.intelxefb_hwcursor: 0 = decline the hardware cursor (WindowServer draws it)
@@ -927,18 +930,29 @@ private:
 		wr(PLANE_POS(p), 0);
 		wr(PLANE_SIZE(p), (h - 1) << 16 | (w - 1));
 		planeNoarm(p);   // colour key, offset, CUS, PLANE_COLOR_CTL: what icl_plane_update_noarm writes besides the above
-		if (w != fWidth || h != fHeight) {
+		// Linux's order (IntelXeFBScale.h programOrder): a scaler is enabled before the plane is armed
+		// (icl_plane_update_arm) and detached only after it (commit_pipe_post_planes, intel_display.c). WAS (to 0.1.8):
+		// the detach came before the arm as well.
+		intelxescale::Step steps[3];
+		const int nsteps = intelxescale::programOrder(w != fWidth || h != fHeight, steps);
+		for (int i = 0; i < nsteps; i++) switch (steps[i]) {
+		case intelxescale::kScalerOn:
 			wr(PS_CTRL(p), PS_SCALER_EN | PS_BINDING_PLANE1);   // normal mode, medium filter
 			wr(PS_VPHASE(p), scalerPhase((h << 16) / fHeight));
 			wr(PS_HPHASE(p), scalerPhase((w << 16) / fWidth));
 			wr(PS_WIN_POS(p), 0);
 			wr(PS_WIN_SZ(p), fWidth << 16 | fHeight);
-		} else {
+			break;
+		case intelxescale::kArm:
+			wr(PLANE_CTL(p), rd(PLANE_CTL(p)));
+			// home: a stage 3 slot holds a frame of the old size (NMXAccel's next flip to one is refused on the size)
+			wr(PLANE_SURF(p), homeGgtt() | (rd(PLANE_SURF(p)) & 0xFFFu));
+			break;
+		case intelxescale::kScalerOff:
 			wr(PS_CTRL(p), 0); wr(PS_WIN_POS(p), 0); wr(PS_WIN_SZ(p), 0);   // skl_detach_scaler
+			break;
+		default: break;
 		}
-		wr(PLANE_CTL(p), rd(PLANE_CTL(p)));
-		// home: a stage 3 slot holds a frame of the old size (NMXAccel's next flip to one is refused on the size)
-		wr(PLANE_SURF(p), homeGgtt() | (rd(PLANE_SURF(p)) & 0xFFFu));
 		push(6);
 		abortPend();
 		fModeW = w; fModeH = h; fModeRB = rb;
@@ -1214,7 +1228,14 @@ public:
 		if (mode >= 1 && mode <= fNumModes && fModes[mode - 1].stretched) info->flags |= kDisplayModeStretchedFlag;
 		if (const Prog *pm = progFind(mode))
 			if (pm->t.horizontalScaled && pm->t.horizontalScaled != pm->t.horizontalActive) info->flags |= kDisplayModeAcceleratorBackedFlag;
+		if (gpuScaledMode(mode)) info->flags |= kDisplayModeAcceleratorBackedFlag;   // issue #10: WindowServer scales it
 		return kIOReturnSuccess;
+	}
+	// a driver mode WindowServer scales on the GPU (intelxefb_gpuscale=1, IntelXeFBScale.h): the plane runs the panel's size
+	bool gpuScaledMode(IODisplayModeID mode) const {
+		if (mode < 1 || mode > fNumModes) return false;
+		const intelxeedid::DriverMode &d = fModes[mode - 1];
+		return intelxescale::gpuScaled(gGpuScale, d.w, d.h, fWidth, fHeight, d.stretched);
 	}
 	IOReturn validateDetailedTiming(void *description, IOByteCount size) override;
 	IOReturn setDetailedTimings(OSArray *array) override;
@@ -1267,7 +1288,10 @@ public:
 		if (mode == fMode) return kIOReturnSuccess;
 		// the cursor's coordinates come in the reported size (a HiDPI mode's scaled size); the plane runs the panel's
 		const uint32_t spaceW = w, spaceH = h;
-		if (progFind(mode)) { w = fWidth; h = fHeight; }   // accelerator backed: WindowServer scales on the GPU
+		{   // accelerator backed (a CoreDisplay HiDPI timing, or a GPU-scaled driver mode): WindowServer scales on the GPU
+			const intelxescale::PlaneSize ps = intelxescale::planeSize(progFind(mode) != nullptr, gpuScaledMode(mode), w, h, fWidth, fHeight);
+			w = ps.w; h = ps.h;
+		}
 		const uint64_t need = (uint64_t)((w * 4 + 63) & ~63u) * h;
 		if (need > (uint64_t)fRowBytes * fHeight && (need > kHomeMax || !homeBigAlloc())) {
 			FBLOG("mode 0x%x: %ux%u needs the HiDPI home surface, which is not available", (unsigned)mode, w, h);
@@ -1803,6 +1827,9 @@ static int intelxefb_link SYSCTL_HANDLER_ARGS;
 SYSCTL_PROC(_debug, OID_AUTO, intelxefb_link, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, intelxefb_link, "I",
             "write 0 dump, 1 retrain, 2 full modeset (table), 3 full modeset (PHY readback), 4 power down (wake: 2), 5 save state, 6 modeset from the saved state; read: last result");
 static int intelxefb_linklog SYSCTL_HANDLER_ARGS;
+SYSCTL_INT(_debug, OID_AUTO, intelxefb_gpuscale, CTLFLAG_RD | CTLFLAG_LOCKED, &gGpuScale, 0,
+           "issue #10: 1 = driver modes smaller than the panel are GPU scaled by WindowServer (plane native), 0 = plane scaler; "
+           "set at start by boot-arg intelxefb_gpuscale or NVRAM intelxefb-gpuscale");
 // DP Adaptive-Sync (VRR). debug.intelxefb_vrr: 1 = on, 0 = off (fixed refresh exactly as before); EPERM with -intelxefb_novrr,
 // ENOTSUP when the monitor/port is not capable, EIO when enabling failed (state stays off). Recovery from a dark panel:
 // sysctl debug.intelxefb_vrr=0 then debug.intelxefb_link=1 (retrain).
@@ -4110,6 +4137,8 @@ bool IntelXeFramebuffer::start(IOService *provider)
 	{
 		int v = 0;
 		if (intelxeBootArg("IntelXeFB", "intelxefb_hidpi", &v, sizeof v)) gHidpi = v;
+		v = 0;
+		if (intelxeBootArg("IntelXeFB", "intelxefb_gpuscale", &v, sizeof v)) gGpuScale = v == 1 ? intelxescale::kGpuScaler : intelxescale::kPlaneScaler;
 		if (IORegistryEntry *opt = IORegistryEntry::fromPath("/options", gIODTPlane)) {
 			if (OSObject *o = opt->copyProperty("intelxefb-hidpi")) {
 				OSData *d = OSDynamicCast(OSData, o); OSString *str = OSDynamicCast(OSString, o);
@@ -4117,8 +4146,16 @@ bool IntelXeFramebuffer::start(IOService *provider)
 				gHidpi = c == '1';
 				o->release();
 			}
+			if (OSObject *o = opt->copyProperty("intelxefb-gpuscale")) {
+				OSData *d = OSDynamicCast(OSData, o); OSString *str = OSDynamicCast(OSString, o);
+				const char c = d && d->getLength() ? *(const char *)d->getBytesNoCopy() : str && str->getLength() ? str->getCStringNoCopy()[0] : '0';
+				gGpuScale = c == '1' ? intelxescale::kGpuScaler : intelxescale::kPlaneScaler;
+				o->release();
+			}
 			opt->release();
 		}
+		FBLOG("smaller driver modes: %s (intelxefb-gpuscale)", gGpuScale == intelxescale::kGpuScaler
+		      ? "scaled by WindowServer on the GPU (accelerator backed), the plane stays at the panel's size" : "scaled by the plane scaler");
 	}
 	publishScalerInfo();
 	{
@@ -4239,7 +4276,7 @@ bool IntelXeFramebuffer::start(IOService *provider)
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrr); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_vbl);
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrr_tick_us); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_lfc); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_pace_lo_pct); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_pace_hi_pct);
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrrlog_on); sysctl_register_oid(&sysctl__debug_intelxefb_vrrlog);
-	sysctl_register_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_register_oid(&sysctl__debug_intelxefb_pacing); sysctl_register_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_register_oid(&sysctl__debug_intelxefb_dpms); sysctl_register_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_register_oid(&sysctl__debug_intelxefb_irq);
+	sysctl_register_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_register_oid(&sysctl__debug_intelxefb_pacing); sysctl_register_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_register_oid(&sysctl__debug_intelxefb_dpms); sysctl_register_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_register_oid(&sysctl__debug_intelxefb_irq); sysctl_register_oid(&sysctl__debug_intelxefb_gpuscale);
 	sysctl_register_oid(&sysctl__debug_intelxefb_pm); sysctl_register_oid(&sysctl__debug_intelxefb_pminfo); sysctl_register_oid(&sysctl__debug_intelxefb_pm_guard);
 	sysctl_register_oid(&sysctl__debug_intelxefb_hpd); sysctl_register_oid(&sysctl__debug_intelxefb_hpdinfo);
 	sysctl_register_oid(&sysctl__debug_intelxefb_edid_reprobe); sysctl_register_oid(&sysctl__debug_intelxefb_edid_test_drop_displayid);
@@ -4335,7 +4372,7 @@ void IntelXeFramebuffer::stop(IOService *provider)
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_vbl);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_tick_us); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_lfc); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_pace_lo_pct); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_pace_hi_pct);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrlog_on); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrlog);
-		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_pacing); sysctl_unregister_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_unregister_oid(&sysctl__debug_intelxefb_dpms); sysctl_unregister_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_unregister_oid(&sysctl__debug_intelxefb_irq);
+		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_pacing); sysctl_unregister_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_unregister_oid(&sysctl__debug_intelxefb_dpms); sysctl_unregister_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_unregister_oid(&sysctl__debug_intelxefb_irq); sysctl_unregister_oid(&sysctl__debug_intelxefb_gpuscale);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_pm); sysctl_unregister_oid(&sysctl__debug_intelxefb_pminfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_pm_guard);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_hpd); sysctl_unregister_oid(&sysctl__debug_intelxefb_hpdinfo);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_edid_reprobe); sysctl_unregister_oid(&sysctl__debug_intelxefb_edid_test_drop_displayid);

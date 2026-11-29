@@ -32,6 +32,7 @@
 #include "IntelXeEdid.h"
 #include "IntelXeEdidHpd.h"
 #include "IntelXeDisplayPlan.h"
+#include "IntelXeFBPacing.h"   // debug.intelxefb_pacing: what paces the display, counted since the last wake
 #include "../IntelXe/uapi/intelxe_bootargs.h"   // the boot-arg names before the rename, for one release
 #include "../IntelXe/uapi/intelxe_bootguard.h"  // the boot guard's rules (shared with IntelXe.kext and the host test)
 
@@ -428,6 +429,26 @@ class IntelXeFramebuffer : public IOFramebuffer {
 	IOService *fIntelXe = nullptr;
 	volatile uint32_t fIrqVbl = 0, fIrqUnderruns = 0, fIrqHpd = 0, fIrqCalls = 0;   // written on IntelXe's interrupt thread
 	uint32_t fIrqVblLast = 0, fIrqMiss = 0;
+	// debug.intelxefb_pacing (IntelXeFBPacing.h): vblank interrupts per pipe (every pipe whose IIR shows PIPE_VBLANK, not
+	// only this one's), VBL thread runs and the interrupt's kicks of it, calls per VBL client, when the VBL clients and
+	// the flip completions came after the start of vblank, the falls back to polling; a baseline of the counters at
+	// start and at the end of every resume, so a report reads them "since the wake"
+	volatile uint32_t fIrqVblPipe[intelxepace::kPipes] = {}, fIrqKicks = 0;
+	uint32_t fVblRuns = 0, fVblCalls[intelxepace::kSlots] = {};
+	intelxepace::Lat fLatCb = {}, fLatFlip = {};
+	uint32_t fIrqFallbacks = 0;
+	uint64_t fIrqFallbackAt = 0;
+	uint32_t fVblmWrites = 0, fVblm = 0;
+	intelxepace::Counters fPaceBase = {};
+	const char *fPaceBaseWhy = "start";
+	void paceCounters(intelxepace::Counters &c) const;
+	void paceBaseline(const char *why);
+	void vblCallClients() {   // the VBL clients for one frame, counted, and how long after the start of vblank they ran
+		const uint32_t since = fVblLocked ? usSinceVblank() : ~0u;
+		if (since != ~0u) fLatCb.add(since);
+		for (int i = 0; i < kVblSlots; i++)
+			if (fVbl[i].proc && fVblOn[i]) { fVblCalls[i]++; fVbl[i].proc(fVbl[i].target, fVbl[i].ref); }
+	}
 	static void irqThunk(void *ctx, uint32_t master) { ((IntelXeFramebuffer *)ctx)->irqHandle(master); }
 	void irqHandle(uint32_t master);
 	bool irqRegister(bool on);
@@ -519,7 +540,10 @@ class IntelXeFramebuffer : public IOFramebuffer {
 	void irqWatch(bool hw) {   // in the VBL thread: frames that came without a vblank interrupt
 		if (!fIrqOn) return;
 		if (fIrqVbl != fIrqVblLast) { fIrqVblLast = fIrqVbl; fIrqMiss = 0; }
-		else if (hw && ++fIrqMiss > 16) { fIrqOn = false; FBLOG("display irq: 16 frames without a vblank interrupt (%u so far) -- polling again", fIrqVbl); }
+		else if (hw && ++fIrqMiss > 16) {
+			fIrqOn = false; fIrqFallbacks++; fIrqFallbackAt = mach_absolute_time();
+			FBLOG("display irq: 16 frames without a vblank interrupt (%u so far) -- polling again", fIrqVbl);
+		}
 	}
 	uint32_t fHpdPanel = 0;           // the hotplug bits of the ports lit at the first poll
 	uint64_t fVblNext = 0;
@@ -748,6 +772,7 @@ public:
 	int vrrModesState() const { return fRangePublished ? 1 : 0; }
 	void vrrModesSet(bool on) { gVrrModes = on; dispLock(); publishTimingRange(on); dispUnlock(); }
 	int vrrInfo(char *buf, int len);
+	int pacingInfo(char *buf, int len);
 private:
 	void pteW(uint32_t ggtt, uint64_t v) { *(volatile uint64_t *)(fRegs + kGsm + (ggtt >> 12) * 8) = v; }
 	uint32_t surfArmed() const { return rd(PLANE_SURF(fPipe)) & ~0xFFFu; }
@@ -961,13 +986,13 @@ private:
 		if (me->fStopping) return;
 		if (me->fVrrOn) { me->vblFireVrr(); return; }
 		uint32_t frame = me->rd(FRMCOUNT(me->fPipe));
+		me->fVblRuns++;
 		me->irqWatch(frame != me->fLastFrame);
 		if (!me->fVblLocked || frame != me->fLastFrame) {
 			if (gVrrLogOn && me->fVblLocked) me->evLog(kEvFrame, (uint16_t)(frame - me->fLastFrame), frame, 0, me->rd(FRMTMSTMP(me->fPipe)));
 			me->fLastFrame = frame;
 			me->fLastVblUs = me->rd(FRMTMSTMP(me->fPipe));
-			for (int i = 0; i < kVblSlots; i++)
-				if (me->fVbl[i].proc && me->fVblOn[i]) me->fVbl[i].proc(me->fVbl[i].target, me->fVbl[i].ref);
+			me->vblCallClients();
 		}
 		if (me->hpdPolling() && ++me->fHpdFrames >= 256) { me->fHpdFrames = 0; me->pollHpd(); }
 		me->flipCheck();
@@ -995,7 +1020,11 @@ private:
 		IOSimpleLockUnlock(fFlipLock);
 		if (st > 0 || !p.done) return;
 		evLog(kEvFlipDone, (uint16_t)(st + 8), p.ggtt, 0);
-		if (st == 0) fFlips++;
+		if (st == 0) {
+			fFlips++;
+			const uint32_t since = fVblLocked ? usSinceVblank() : ~0u;
+			if (since != ~0u) fLatFlip.add(since);
+		}
 		else if (st == -1 && fFlipLate++ < 8) FBLOG("flip to 0x%x not on the panel after 100 ms (armed 0x%x live 0x%x)", p.ggtt, surfArmed(), surfLive());
 		p.done(p.ctx, p.cookie, st);
 	}
@@ -1532,6 +1561,14 @@ public:
 		case kConnectionControllerColorDepth: case kConnectionControllerDepthsSupported: case kConnectionColorMode:
 		case kConnectionDisplayFlags: case kConnectionFlags:
 			return kIOReturnSuccess;
+		case kConnectionVBLMultiplier:
+			// IOGraphics keeps it (gIOFBVblDeltaMult, 16.16, up to 3.0) and publishes IOFBCurrentPixelCount scaled by it:
+			// whoever reads the refresh from that property sees it divided (3.0 at 180 Hz reads 60 Hz). Counted for
+			// debug.intelxefb_pacing; IOFramebuffer does what it always did.
+			if (fVblmWrites++ < 8 || (uint32_t)value != fVblm)
+				FBLOG("VBL multiplier (vblm) = 0x%x (%u.%02u)", (unsigned)value, (unsigned)(value >> 16), (unsigned)(((value & 0xFFFF) * 100) >> 16));
+			fVblm = (uint32_t)value;
+			return IOFramebuffer::setAttributeForConnection(idx, attribute, value);
 		default: return IOFramebuffer::setAttributeForConnection(idx, attribute, value);
 		}
 	}
@@ -1834,6 +1871,12 @@ SYSCTL_PROC(_debug, OID_AUTO, intelxefb_vrrlog, CTLTYPE_OPAQUE | CTLFLAG_RD | CT
 static int intelxefb_vrrinfo SYSCTL_HANDLER_ARGS;
 SYSCTL_PROC(_debug, OID_AUTO, intelxefb_vrrinfo, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, intelxefb_vrrinfo, "A",
             "VRR state and registers");
+// debug.intelxefb_pacing: what paces the display (vblank interrupt, polling, VRR timer), its period, and since the last
+// wake (or start) the vblank interrupts per pipe, the VBL thread's runs, the calls per VBL client and when they came, the
+// flips, the VBL multiplier IOGraphics was given. Counters and timings only: any user may read it (the report does).
+static int intelxefb_pacing SYSCTL_HANDLER_ARGS;
+SYSCTL_PROC(_debug, OID_AUTO, intelxefb_pacing, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, intelxefb_pacing, "A",
+            "display pacing: source, period, and per-pipe vblank interrupts, VBL client calls and flips since the last wake");
 SYSCTL_PROC(_debug, OID_AUTO, intelxefb_linklog, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, intelxefb_linklog, "A",
             "log of the last debug.intelxefb_link action");
 // The second display pipe (docs/design/DESIGN-second-pipe.md). _mode and _plan are registered always: the plan only
@@ -2195,6 +2238,7 @@ void IntelXeFramebuffer::vblFireVrr()
 	uint32_t now = usNow();
 	const uint32_t frame = rd(FRMCOUNT(p));
 	const bool hw = frame != fLastFrame;
+	fVblRuns++;
 	irqWatch(hw);
 	if (hw) {
 		const uint32_t stamp = rd(FRMTMSTMP(p));
@@ -2211,8 +2255,7 @@ void IntelXeFramebuffer::vblFireVrr()
 		if (gVrrVbl == 1) { fLastCbUs += tick; if ((int32_t)(now - fLastCbUs) > (int32_t)tick) fLastCbUs = now; }
 		else fLastCbUs = now;
 		evLog(kEvVbl, hw ? 1 : 2, 0, 0, now);
-		for (int i = 0; i < kVblSlots; i++)
-			if (fVbl[i].proc && fVblOn[i]) fVbl[i].proc(fVbl[i].target, fVbl[i].ref);
+		vblCallClients();
 	}
 	if (hpdPolling() && ++fHpdFrames >= 256) { fHpdFrames = 0; pollHpd(); }
 	flipCheck();
@@ -2261,6 +2304,7 @@ void IntelXeFramebuffer::irqHandle(uint32_t master)
 		const uint32_t iir = rd(DE_PIPE_IIR(p));
 		if (!iir) continue;
 		wr(DE_PIPE_IIR(p), iir);
+		if (iir & PIPE_VBLANK) fIrqVblPipe[p]++;
 		if (p != fPipe) continue;
 		if (iir & PIPE_VBLANK) { fIrqVbl++; kick = true; }
 		if (iir & PIPE_FIFO_UNDERRUN) fIrqUnderruns++;
@@ -2290,7 +2334,7 @@ void IntelXeFramebuffer::irqHandle(uint32_t master)
 	if (ctl & DE_PORT_IRQ) { const uint32_t v = rd(DE_PORT_IIR); if (v) wr(DE_PORT_IIR, v); }
 	if (ctl & DE_HPD_IRQ)  { const uint32_t v = rd(DE_HPD_IIR);  if (v) wr(DE_HPD_IIR, v); }
 	wr(GEN11_DISPLAY_INT_CTL, DISPLAY_IRQ_ENABLE);
-	if (kick && fIrqOn && fVblTimer && !fStopping) thread_call_enter(fVblTimer);
+	if (kick && fIrqOn && fVblTimer && !fStopping) { fIrqKicks++; thread_call_enter(fVblTimer); }
 }
 
 // ---- hotplug, interrupt driven (v10f) ---------------------------------------------------------------------------------
@@ -2904,6 +2948,56 @@ void IntelXeFramebuffer::vrrStamp(uint32_t stampUs)
 	const uint64_t info[5] = { start, start + lo, start + hi, 0, 0 };
 	void (*fn)(void *, const uint64_t *, unsigned) = fStampFn;
 	if (fn) { fn(fStampCtx, info, 5); fStamps++; }
+}
+
+// debug.intelxefb_pacing (IntelXeFBPacing.h): the counters now, and a baseline of them taken at start and at the end
+// of every resume (resumeDisplay, after the interrupts are registered again). The latency samples start over with it.
+void IntelXeFramebuffer::paceCounters(intelxepace::Counters &c) const
+{
+	c = {};
+	absolutetime_to_nanoseconds(mach_absolute_time(), &c.ns);
+	c.frame = (fRegs && fPipe >= 0) ? rd(FRMCOUNT(fPipe)) : 0;
+	for (int p = 0; p < intelxepace::kPipes; p++) c.irqVbl[p] = fIrqVblPipe[p];
+	c.irqCalls = fIrqCalls;
+	for (int i = 0; i < intelxepace::kSlots && i < kVblSlots; i++) c.vblCalls[i] = fVblCalls[i];
+	c.runs = fVblRuns; c.kicks = fIrqKicks;
+	c.flips = fFlips; c.flipLate = fFlipLate;
+}
+
+void IntelXeFramebuffer::paceBaseline(const char *why)
+{
+	paceCounters(fPaceBase);
+	fPaceBaseWhy = why;
+	fLatCb = {}; fLatFlip = {};
+}
+
+int IntelXeFramebuffer::pacingInfo(char *b, int n)
+{
+	if (fPipe < 0 || !fRegs) return snprintf(b, (size_t)n, "no pipe");
+	intelxepace::Snapshot s = {};
+	s.src = intelxepace::source(fVrrOn, fIrqOn);
+	s.pipe = fPipe;
+	s.frameNs = fFrameNs;
+	s.modeMilliHz = (fPclkCur && fHT && fModeVT) ? (uint32_t)(fPclkCur * 1000 / ((uint64_t)fHT * fModeVT)) : 0;
+	s.flipWaitUs = (uint32_t)(fFrameNs * 5 / 4 / 1000);
+	s.vblLocked = fVblLocked;
+	s.usSinceVbl = usSinceVblank();
+	s.baseWhy = fPaceBaseWhy;
+	s.resumes = fResumes; s.suspends = fSuspends;
+	s.base = fPaceBase;
+	paceCounters(s.now);
+	for (int i = 0; i < intelxepace::kSlots && i < kVblSlots; i++) {
+		s.slot[i].registered = fVbl[i].proc != nullptr;
+		s.slot[i].on = fVblOn[i];
+		s.slot[i].cls = fVbl[i].target ? fVbl[i].target->getMetaClass()->getClassName() : "no target";
+	}
+	s.cbLate = fLatCb; s.flipSeen = fLatFlip;
+	s.irqFallbacks = fIrqFallbacks;
+	if (fIrqFallbackAt) { uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - fIrqFallbackAt, &ns); s.irqFallbackAgoMs = ns / 1000000; }
+	s.vblmWrites = fVblmWrites; s.vblm = fVblm;
+	s.evDidPowerOn = (uint32_t)fEvDidPowerOn; s.evWillPowerOff = (uint32_t)fEvWillPowerOff;
+	s.evDidWake = (uint32_t)(fEvDidWake[0] + fEvDidWake[1]); s.evWillSleep = (uint32_t)(fEvWillSleep[0] + fEvWillSleep[1]);
+	return intelxepace::format(b, (size_t)n, s);
 }
 
 int IntelXeFramebuffer::vrrInfo(char *b, int n)
@@ -3717,6 +3811,7 @@ void IntelXeFramebuffer::resumeDisplay()
 	dispUnlock();
 	cursorPark(false);
 	(void)irqRegister(true);
+	paceBaseline("resume");
 	FBLOG("resume: display %s (core %s, modeset %d)", r ? "NOT restored -- debug.intelxefb_link=6 to retry" : "restored",
 	      coreLost ? (fCoreSavedOk ? "restored" : "LOST, nothing saved") : "kept power", r);
 	// IOGraphics' power work brings pagingState back when this framebuffer leaves power state 0 (powerApply); if a wake
@@ -4114,6 +4209,7 @@ bool IntelXeFramebuffer::start(IOService *provider)
 	fHpdReenableCall = thread_call_allocate(hpdReenableFire, this);
 	if (!intelxeBootArg("IntelXeFB", "-intelxefb_noirq", dummy, sizeof(dummy))) irqRegister(true);
 	else FBLOG("display irq: off by boot-arg");
+	paceBaseline("start");
 	fResumeCall = thread_call_allocate(resumeFire, this);
 	coreSaveRestore(false);   // a baseline in case the first sleep comes without a will-suspend event
 	(void)powerRegister(true);
@@ -4143,7 +4239,7 @@ bool IntelXeFramebuffer::start(IOService *provider)
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrr); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_vbl);
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrr_tick_us); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_lfc); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_pace_lo_pct); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_pace_hi_pct);
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrrlog_on); sysctl_register_oid(&sysctl__debug_intelxefb_vrrlog);
-	sysctl_register_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_register_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_register_oid(&sysctl__debug_intelxefb_dpms); sysctl_register_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_register_oid(&sysctl__debug_intelxefb_irq);
+	sysctl_register_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_register_oid(&sysctl__debug_intelxefb_pacing); sysctl_register_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_register_oid(&sysctl__debug_intelxefb_dpms); sysctl_register_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_register_oid(&sysctl__debug_intelxefb_irq);
 	sysctl_register_oid(&sysctl__debug_intelxefb_pm); sysctl_register_oid(&sysctl__debug_intelxefb_pminfo); sysctl_register_oid(&sysctl__debug_intelxefb_pm_guard);
 	sysctl_register_oid(&sysctl__debug_intelxefb_hpd); sysctl_register_oid(&sysctl__debug_intelxefb_hpdinfo);
 	sysctl_register_oid(&sysctl__debug_intelxefb_edid_reprobe); sysctl_register_oid(&sysctl__debug_intelxefb_edid_test_drop_displayid);
@@ -4239,7 +4335,7 @@ void IntelXeFramebuffer::stop(IOService *provider)
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_vbl);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_tick_us); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_lfc); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_pace_lo_pct); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_pace_hi_pct);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrlog_on); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrlog);
-		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_unregister_oid(&sysctl__debug_intelxefb_dpms); sysctl_unregister_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_unregister_oid(&sysctl__debug_intelxefb_irq);
+		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_pacing); sysctl_unregister_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_unregister_oid(&sysctl__debug_intelxefb_dpms); sysctl_unregister_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_unregister_oid(&sysctl__debug_intelxefb_irq);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_pm); sysctl_unregister_oid(&sysctl__debug_intelxefb_pminfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_pm_guard);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_hpd); sysctl_unregister_oid(&sysctl__debug_intelxefb_hpdinfo);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_edid_reprobe); sysctl_unregister_oid(&sysctl__debug_intelxefb_edid_test_drop_displayid);
@@ -5669,6 +5765,18 @@ static int intelxefb_vrrinfo SYSCTL_HANDLER_ARGS
 	char *b = (char *)IOMalloc(2048);
 	if (!b) return ENOMEM;
 	int n = gThumbFB->vrrInfo(b, 2048);
+	if (n < 0) n = 0; if (n > 2047) n = 2047;
+	int err = SYSCTL_OUT(req, b, (size_t)n + 1);
+	IOFree(b, 2048);
+	return err;
+}
+
+static int intelxefb_pacing SYSCTL_HANDLER_ARGS
+{
+	if (!gThumbFB) return ENODEV;
+	char *b = (char *)IOMalloc(2048);
+	if (!b) return ENOMEM;
+	int n = gThumbFB->pacingInfo(b, 2048);
 	if (n < 0) n = 0; if (n > 2047) n = 2047;
 	int err = SYSCTL_OUT(req, b, (size_t)n + 1);
 	IOFree(b, 2048);

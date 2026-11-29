@@ -139,7 +139,7 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
 - **Done (0.1.5, rb8e):** a job with an exec user fence stays on the direct path: the armed slot
   calls a per-job post-stub holding the fence's store (was: such a job made the queue leave, so with ANV_UFENCE=1 no
   queue would stay armed). `debug.intelxe.stats`: "submits N (with a user fence M)".
-- **Resolved in 0.1.8 (tlblite, 16 Nov):** the GuC `MEMORY_CAT_ERROR` (type 1) on one app's running compute context
+- **Much rarer in 0.1.8, not gone (tlblite, 16 Nov):** the GuC `MEMORY_CAT_ERROR` (type 1) on one app's running compute context
   while another VM unbinds. A HEAVY GuC TLB invalidation stalls every engine on Xe2 (no context-selective
   invalidation), and the GuC then killed the other app's context. Fix: LITE invalidations where the frees already wait
   for the VM's jobs, the GuC CAT error type opt-in, VRAM back to the allocator only after its clear;
@@ -147,8 +147,10 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
   `unbindfence` and a 10 min `bindstress` pass. [`design/DESIGN-cat-fault.md`](design/DESIGN-cat-fault.md), section
   tlblite. The TLB invalidation seqno is 32 bits with wrap handling (`kernel/IntelXe/tests/tlbinring_test.cpp`),
   checked 17 Nov: no issue.
-  **Open (17 Nov):** once, 2 CAT errors and 1 GT reset during Geekbench 7 OpenCL on the tlblite kernel, in another
-  process's render context; not reproduced in 18 later runs; under investigation.
+  **Open (17 Nov):** the release candidate still met type-1 CAT errors during Geekbench 7 OpenCL with Safari open, in
+  another process's context, some with a GT reset: about 4 events in 45 runs (0.1.7: 5 of 6 runs), without the HEAVY
+  pattern (the last PPGTT invalidation 3-82 ms before). Candidate causes under test: direct submission's write
+  ordering (`dswmb`, in 0.1.8), preemption and context state (diagnostic build).
   The history, in order: the GuC `MEMORY_CAT_ERROR` after a long idle (3 of 6 cold runs with the GuC low-latency hint on on 9-10 Nov,
   0 of 4 more on 12 Nov (50 min idle, then Geekbench OpenCL and Metal first; direct off); 0 of 4 without; the replacement queue never starts and a GT reset follows). The hint is opt-in until the root cause is
   known; the engine dump in the G2H log (0.1.4) is there to catch the next one. Two such faults on 9-10 Nov came
@@ -514,8 +516,9 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
 - Open: sizes for monitors other than 2560×1440 are computed but untested.
 
 ### GPU resets
-- **Resolved in 0.1.8:** the root cause of the GuC `MEMORY_CAT_ERROR` (see Submission cost and latency;
-  [`design/DESIGN-cat-fault.md`](design/DESIGN-cat-fault.md), section tlblite). Still open: after a CAT error the render
+- **Much rarer in 0.1.8, not gone:** the GuC `MEMORY_CAT_ERROR` (see Submission cost and latency;
+  [`design/DESIGN-cat-fault.md`](design/DESIGN-cat-fault.md), section tlblite; about 4 events in 45 runs on 17 Nov,
+  candidate causes under test). Still open: after a CAT error the render
   engine kept the dead context and the next queue never started until a GT reset.
   **rb8d (shipped in 0.1.5):** a job that never started resets the GT at Linux's 5 s TDR (was 10 s),
   and within 30 s of a GuC context reset a job of the same reset domain (render + compute) not started 2 s after the

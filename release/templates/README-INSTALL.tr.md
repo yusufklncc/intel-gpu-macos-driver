@@ -859,21 +859,30 @@ bulursunuz.
   `IntelXe-EFI.ps1` onu değiştirir. Elle de kopyalayabilirsiniz.
 - `config.plist` kaydı olduğu gibi kalır. Kullanılıyorsa `HybridPM.kext`'i de aynı adım değiştirir.
 
-**0.1.7'den:** dört adımı yapın. 0.1.8, `IntelXe.kext`'i (2. adım) ve `IntelXeFB.kext`'i (1. adım) değiştiriyor;
-başka bir şey gerekmiyor.
+**0.1.7'den:** dört adımı yapın. 0.1.8, `IntelXe.kext`'i (2. adım), `IntelXeFB.kext`'i, `NMXAccel.kext`'i ve Metal
+sürücüsünü (1. adım) ve Metal sürücüsünün sistem diski kopyasını (3. adım, Safari için) değiştiriyor; başka bir şey
+gerekmiyor.
 
 0.1.8'de neler değişti:
 
-- **Başka bir uygulama GPU belleğini bırakırken hesaplama yapan bir programda GPU hatası yok** (`MEMORY_CAT_ERROR`;
-  0.1.7'nin bilinen sorunu: Safari açıkken Geekbench 7 OpenCL): `IntelXe.kext`.
+- **Başka bir uygulama GPU belleğini bırakırken hesaplama yapan bir programda çok daha az GPU hatası**
+  (`MEMORY_CAT_ERROR`; 0.1.7'nin bilinen sorunu: Safari açıkken Geekbench 7 OpenCL): `IntelXe.kext`. Çok daha seyrek,
+  ama tamamen gitmedi: 17 Kasım'da Safari açıkken yaklaşık 45 denemede 4 hata, 0.1.7'de 6 denemenin 5'inde; geri
+  kalanın olası nedenleri deneniyor.
 - **Yoğun bulanıklık yenileme hızına yetişiyor:** kareler yenileme anını kaçırmayı sürdürdükçe GPU saat takviyesi
   (display boost), GPU saatini kaçırmalar bitene kadar adım adım yükseltiyor (backdrop blur'la dolu bir web sayfası:
   180 Hz'de 90 -> 173-177 fps). Video oynatırken ve masaüstü boştayken çekilen güç eskisiyle aynı: `IntelXe.kext`.
 - **Açılışta kapalı ya da bekleme modunda olan bir monitör, açıldığında bütün modlarını alıyor:** `IntelXeFB.kext`
   EDID'sini yeniden okuyup mod listesini ve VRR'yi yeniden kuruyor. Önceden 165 Hz'de ya da 25 modluk sabit bir
   listede kalabiliyordu.
-- İki IntelXe Manager uygulaması da sürüm numarası dışında aynı; Xe tarama belleği görüntüsü hâlâ
-  `xe-probe-stick-0.1.0.img.zip`.
+- **Değişken yenileme:** çalışırken yenileme penceresi Linux'taki gibi modun kendi penceresi olarak kalıyor; önceden
+  *Değişken* takılabiliyordu (uygulamanın akıcılık testinde 4-49 fps): `IntelXeFB.kext`. B580'de henüz doğrulanmadı;
+  `sudo sysctl debug.intelxefb_vrr_window=2` bir sonraki yeniden başlatmaya kadar eski davranışa döner.
+- **Memoji seçici, kilit ekranı ve Spotlight artık Metal sürücüsünde çökmüyor** (nullmoth 3.0/3.1 ve bir shader
+  önbelleği yolu düzeltmesi): Metal sürücüsü, iki kopyası da.
+- IntelXe Manager (macOS ve Windows), `efi.sh` ve `IntelXe-EFI.ps1`, kart portunun ACPI adı olmayan B550 ve diğer
+  anakartlarda üç seviyeli `SSDT-ARCOFF`'u hazırlıyor; tanılama raporu artık neredeyse her adımı "zaman aşımı" olarak
+  işaretlemiyor. Xe tarama belleği görüntüsü hâlâ `xe-probe-stick-0.1.0.img.zip`.
 
 0.1.8'den beri bir şey sorun mu çıkarıyor? `sudo sysctl debug.intelxe.disp_boost_misses=0`, bir sonraki yeniden
 başlatmaya kadar 0.1.7'nin GPU saat takviyesine döner (yalnızca GPU boştayken bir pencere açıldığında). Bir sorunu

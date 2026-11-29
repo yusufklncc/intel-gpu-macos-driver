@@ -163,7 +163,7 @@ first.
 - **A rarer GPU fault with Safari open is still open:** on 17 November the release candidate's kernel driver still met
   `MEMORY_CAT_ERROR`s during Geekbench 7 OpenCL with Safari open, in another app's work, some with a GPU reset: about 4
   of 45 runs (0.1.7: 5 of 6 runs). It does not follow the pattern of the fault fixed above (no invalidation in the
-  microseconds before it) and is being investigated. Geekbench itself finished and scored normally. If you see a
+  microseconds before it); candidate causes are under test. Geekbench itself finished and scored normally. If you see a
   `MEMORY_CAT_ERROR`, please send a report from IntelXe Manager.
 - **With the HiDPI modes on, the first seconds after a restart** show a half-size copy of the wallpaper in the top-left
   quarter of the screen for about 10 seconds: macOS starts the desktop in its default 1280x720 size and applies your

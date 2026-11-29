@@ -21,7 +21,7 @@ ancak bizim tarafımızda test edilmedi.
 
 | | Arc B580'de (macOS 26.7.1) |
 |---|---|
-| Masaüstü | GPU'da çiziliyor; 180 Hz monitörde pencere sürüklerken 165 fps, VRR (takılıyor: bilinen sorunlar), isteğe bağlı HiDPI modları |
+| Masaüstü | GPU'da çiziliyor; 180 Hz monitörde pencere sürüklerken 165 fps, VRR (0.1.7'ye kadar takılıyordu; 0.1.8'in düzeltmesi henüz doğrulanmadı: bilinen sorunlar), isteğe bağlı HiDPI modları |
 | Geekbench 7 | Metal **96,8k–99,5k** · OpenCL **87,1k–91,6k** (0.1.7, 16 Kasım; aynı kartın Windows'taki Vulkan / OpenCL skorlarının %87–90 / %80–84'ü) |
 | Video | H.264 / HEVC / AV1 / VP9 çözme bit bit doğru ve 4K'ya kadar Windows'tan hızlı; H.264 / HEVC / AV1 kodlama |
 | Vulkan uyumluluk testi | 3,15 milyon vaka, hiç takılmadan: 1,77 milyonu geçti, 84'ü başarısız |
@@ -149,8 +149,13 @@ Her şeyi kendiniz derlemek isterseniz: [Kaynaktan derleme](#kaynaktan-derleme).
   varsayılan olarak kapalı olan GuC düşük gecikme ipucu artık bir kazanç sağlamıyor (17 Kasım: OpenCL kapalıyken
   85,6k / 86,9k, açıkken 86,3k / 86,5k); isteğe bağlı kalıyor (uygulamanın *Güç ve uygulama* sayfasında *Uygulamalar
   için hızlı GPU yanıtı* ya da `/Library/GPUBundles/NVMTLDriver.low-latency` dosyası).
-- Yenileme hızı *Değişken* seçiliyken animasyonlar takılıyor (17 Kasım, IntelXe Manager'ın akıcılık testi: Değişken'de
-  4-49 fps, sabit 180 Hz'te 179,9; 0.1.7'de de var). Düzelene kadar sabit bir yenileme hızı kullanın.
+- Yenileme hızı *Değişken* seçiliyken animasyonlar takılıyordu (17 Kasım, IntelXe Manager'ın akıcılık testi:
+  Değişken'de 4-49 fps, sabit 180 Hz'te 179,9; 0.1.7'de de var). 0.1.8, Değişken yenileme penceresini çalışırken sabit
+  tutuyor; B580'de henüz doğrulanmadı (`sudo sysctl debug.intelxefb_vrr_window=2` eski davranışı geri getirir). Hâlâ
+  takılıyorsa sabit bir yenileme hızı kullanın.
+- Safari açıkken Geekbench 7 OpenCL sırasında bir GPU hatası (`MEMORY_CAT_ERROR`): 0.1.8'in çekirdek sürücüsüyle çok
+  daha seyrek, ama tamamen gitmedi (17 Kasım: yaklaşık 45 koşuda 4 hata, 0.1.7'de 6 koşunun 5'i); olası nedenler
+  deneniyor.
 - İsteğe bağlı HiDPI modları açıkken, yeniden başlattıktan sonraki ilk ~10 saniyede ekranın sol üst çeyreğinde yarım
   boyutlu bir duvar kağıdı görünüyor: macOS, varsayılan 1280x720 2x boyutunda başlıyor ve seçilen boyutu ancak oturum
   açıldıktan sonra uyguluyor.

@@ -3,10 +3,13 @@
 > Design note with its date: it records the analysis and the state of that day, not the current status. Current
 > state: `docs/ROADMAP.md` ("Submission cost and latency", "GPU resets").
 >
-> "What rb8c changes", "rb8d", "rb8e" and "rb8f" shipped in 0.1.5 without fixing the fault. **Status: resolved in 0.1.8**
-> by the LITE TLB invalidations of section "tlblite" (16 Nov: 17 of 17 runs clean). Still open (17 Nov): one Geekbench 7
-> OpenCL run on the tlblite kernel met 2 CAT errors and 1 GT reset in another process's render context; not reproduced
-> in 18 later runs; under investigation.
+> "What rb8c changes", "rb8d", "rb8e" and "rb8f" shipped in 0.1.5 without fixing the fault. **Status: much rarer in
+> 0.1.8, not gone.** The LITE TLB invalidations of section "tlblite" removed the HEAVY-invalidation cause (16 Nov: 17 of
+> 17 runs clean). On 17 Nov the release candidate's kernel still met type-1 CAT errors during Geekbench 7 OpenCL with
+> Safari open, in another process's context, some with a GT reset: about 4 events in 45 runs, against 5 of 6 runs on
+> 0.1.7. Those do not follow the HEAVY pattern (the last PPGTT invalidation 3-82 ms before, not ~27 us). Candidate
+> causes are under test (direct submission's write ordering, branch `dswmb`, in 0.1.8; preemption and context-state
+> knobs on a diagnostic build).
 
 ## The faults
 

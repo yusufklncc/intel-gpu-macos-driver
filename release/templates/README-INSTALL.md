@@ -826,20 +826,27 @@ Then read the entry for your release below: it says what changed and if it needs
   replace it. You can also copy it by hand.
 - Its `config.plist` entry stays as it is. The same step replaces `HybridPM.kext` where it is used.
 
-**From 0.1.7:** take the four steps. 0.1.8 changes `IntelXe.kext` (step 2) and `IntelXeFB.kext` (step 1); nothing
-more is needed.
+**From 0.1.7:** take the four steps. 0.1.8 changes `IntelXe.kext` (step 2), `IntelXeFB.kext`, `NMXAccel.kext` and
+the Metal driver (step 1), and the Metal driver's system-volume copy (step 3, for Safari); nothing more is needed.
 
 What 0.1.8 changes:
 
-- **No GPU fault in a compute program while another app frees GPU memory** (`MEMORY_CAT_ERROR`; 0.1.7's known issue:
-  Geekbench 7 OpenCL with Safari open): `IntelXe.kext`.
+- **Far fewer GPU faults in a compute program while another app frees GPU memory** (`MEMORY_CAT_ERROR`; 0.1.7's
+  known issue: Geekbench 7 OpenCL with Safari open): `IntelXe.kext`. Much rarer, not gone: on 17 Nov about 4 faults in
+  45 runs with Safari open, against 5 of 6 runs on 0.1.7; candidate causes for the rest are under test.
 - **Heavy blur keeps up with the refresh rate:** while frames keep missing their refresh, the display boost raises the
   GPU clock in steps until they stop (a web page full of backdrop blur: 90 -> 173-177 fps at 180 Hz). Video and an
   idle desktop draw the same power as before: `IntelXe.kext`.
 - **A monitor that was off or in standby at boot gets all its modes** when it comes on: `IntelXeFB.kext` reads its
   EDID again and rebuilds the mode list and VRR. Before, it could stay at 165 Hz or on a fixed list of 25 modes.
-- Both IntelXe Manager apps are unchanged apart from their version; the Xe probe stick image is still
-  `xe-probe-stick-0.1.0.img.zip`.
+- **Variable refresh:** while it runs, the refresh window stays the mode's own, as on Linux; before, *Variable* could
+  stutter (4-49 fps in the app's smoothness test): `IntelXeFB.kext`. Not yet confirmed on the B580;
+  `sudo sysctl debug.intelxefb_vrr_window=2` goes back to the old behaviour until the next restart.
+- **The Memoji picker, the lock screen and Spotlight no longer crash** in the Metal driver (nullmoth 3.0/3.1 and a
+  shader-cache path fix): the Metal driver, both copies.
+- IntelXe Manager (macOS and Windows), `efi.sh` and `IntelXe-EFI.ps1` make the three-level `SSDT-ARCOFF` on B550 and
+  other boards whose card port has no ACPI name; the diagnostics report no longer marks nearly every step "timed out".
+  The Xe probe stick image is still `xe-probe-stick-0.1.0.img.zip`.
 
 Something misbehaves since 0.1.8? `sudo sysctl debug.intelxe.disp_boost_misses=0` goes back to 0.1.7's display boost
 (only when a window starts after idle) until the next restart. If it fixes something, please send a report that names

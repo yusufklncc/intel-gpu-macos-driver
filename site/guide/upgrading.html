@@ -146,23 +146,27 @@
 
       <h3 id="from-0.1.7"><span lang="en">From 0.1.7</span><span lang="tr">0.1.7'den</span></h3>
       <div lang="en">
-        <p>Take the four steps; nothing more is needed. 0.1.8 changes <code>IntelXe.kext</code> (step 2) and <code>IntelXeFB.kext</code> (step 1).</p>
+        <p>Take the four steps; nothing more is needed. 0.1.8 changes <code>IntelXe.kext</code> (step 2), <code>IntelXeFB.kext</code>, <code>NMXAccel.kext</code> and the Metal driver (step 1), and the Metal driver's system-volume copy (step 3, for Safari).</p>
       </div>
       <div lang="tr">
-        <p>Dört adımı yapın; başka bir şey gerekmiyor. 0.1.8, <code>IntelXe.kext</code>'i (2. adım) ve <code>IntelXeFB.kext</code>'i (1. adım) değiştiriyor.</p>
+        <p>Dört adımı yapın; başka bir şey gerekmiyor. 0.1.8, <code>IntelXe.kext</code>'i (2. adım), <code>IntelXeFB.kext</code>'i, <code>NMXAccel.kext</code>'i ve Metal sürücüsünü (1. adım) ve Metal sürücüsünün sistem diski kopyasını (3. adım, Safari için) değiştiriyor.</p>
       </div>
       <details class="fold why" lang="en"><summary>What 0.1.8 changes</summary><div><ul>
-        <li><b>No GPU fault in a compute program while another app frees GPU memory</b> (<code>MEMORY_CAT_ERROR</code>; 0.1.7's known issue: Geekbench 7 OpenCL with Safari open): <code>IntelXe.kext</code>.</li>
+        <li><b>Far fewer GPU faults in a compute program while another app frees GPU memory</b> (<code>MEMORY_CAT_ERROR</code>; 0.1.7's known issue: Geekbench 7 OpenCL with Safari open): <code>IntelXe.kext</code>. Much rarer, not gone: on 17 Nov about 4 faults in 45 runs with Safari open, against 5 of 6 runs on 0.1.7; candidate causes for the rest are under test (<a href="hardware.html#not-yet">known issues</a>).</li>
         <li><b>Heavy blur keeps up with the refresh rate:</b> while frames keep missing their refresh, the display boost raises the GPU clock in steps until they stop (a web page full of backdrop blur: 90 → 173-177 fps at 180 Hz). Video and an idle desktop draw the same power as before: <code>IntelXe.kext</code>.</li>
         <li><b>A monitor that was off or in standby at boot gets all its modes</b> when it comes on: <code>IntelXeFB.kext</code> reads its EDID again and rebuilds the mode list and VRR. Before, it could stay at 165 Hz or on a fixed list of 25 modes.</li>
-        <li>Both IntelXe Manager apps are unchanged apart from their version; the Xe probe stick image is still <code>xe-probe-stick-0.1.0.img.zip</code>.</li>
+        <li><b>Variable refresh:</b> while it runs, the refresh window stays the mode's own, as on Linux; before, <i>Variable</i> could stutter (4-49 fps in the app's smoothness test): <code>IntelXeFB.kext</code>. Not yet confirmed on the B580; <code>sudo sysctl debug.intelxefb_vrr_window=2</code> goes back to the old behaviour until the next restart.</li>
+        <li><b>The Memoji picker, the lock screen and Spotlight no longer crash</b> in the Metal driver (nullmoth 3.0/3.1 and a shader-cache path fix): the Metal driver, both copies.</li>
+        <li>IntelXe Manager (macOS and Windows), <code>efi.sh</code> and <code>IntelXe-EFI.ps1</code> make the three-level <code>SSDT-ARCOFF</code> on B550 and other boards whose card port has no ACPI name (<a href="efi.html#ssdt-arcoff">SSDT-ARCOFF</a>); the diagnostics report no longer marks nearly every step "timed out". The Xe probe stick image is still <code>xe-probe-stick-0.1.0.img.zip</code>.</li>
         <li>Something misbehaves since 0.1.8? <code>sudo sysctl debug.intelxe.disp_boost_misses=0</code> goes back to 0.1.7's display boost (only when a window starts after idle) until the next restart. If it fixes something, please <a href="report.html">send a report</a> that names it.</li>
       </ul></div></details>
       <details class="fold why" lang="tr"><summary>0.1.8'de neler değişti</summary><div><ul>
-        <li><b>Başka bir uygulama GPU belleğini bırakırken hesaplama yapan bir programda GPU hatası yok</b> (<code>MEMORY_CAT_ERROR</code>; 0.1.7'nin bilinen sorunu: Safari açıkken Geekbench 7 OpenCL): <code>IntelXe.kext</code>.</li>
+        <li><b>Başka bir uygulama GPU belleğini bırakırken hesaplama yapan bir programda çok daha az GPU hatası</b> (<code>MEMORY_CAT_ERROR</code>; 0.1.7'nin bilinen sorunu: Safari açıkken Geekbench 7 OpenCL): <code>IntelXe.kext</code>. Çok daha seyrek, ama tamamen gitmedi: 17 Kasım'da Safari açıkken yaklaşık 45 denemede 4 hata, 0.1.7'de 6 denemenin 5'inde; geri kalanın olası nedenleri deneniyor (<a href="hardware.html#not-yet">bilinen sorunlar</a>).</li>
         <li><b>Yoğun bulanıklık yenileme hızına yetişiyor:</b> kareler yenileme anını kaçırmayı sürdürdükçe GPU saat takviyesi (display boost), GPU saatini kaçırmalar bitene kadar adım adım yükseltiyor (backdrop blur'la dolu bir web sayfası: 180 Hz'de 90 → 173-177 fps). Video oynatırken ve masaüstü boştayken çekilen güç eskisiyle aynı: <code>IntelXe.kext</code>.</li>
         <li><b>Açılışta kapalı ya da bekleme modunda olan bir monitör, açıldığında bütün modlarını alıyor:</b> <code>IntelXeFB.kext</code> EDID'sini yeniden okuyup mod listesini ve VRR'yi yeniden kuruyor. Önceden 165 Hz'de ya da 25 modluk sabit bir listede kalabiliyordu.</li>
-        <li>İki IntelXe Manager uygulaması da sürüm numarası dışında aynı; Xe tarama belleği görüntüsü hâlâ <code>xe-probe-stick-0.1.0.img.zip</code>.</li>
+        <li><b>Değişken yenileme:</b> çalışırken yenileme penceresi Linux'taki gibi modun kendi penceresi olarak kalıyor; önceden <i>Değişken</i> takılabiliyordu (uygulamanın akıcılık testinde 4-49 fps): <code>IntelXeFB.kext</code>. B580'de henüz doğrulanmadı; <code>sudo sysctl debug.intelxefb_vrr_window=2</code> bir sonraki yeniden başlatmaya kadar eski davranışa döner.</li>
+        <li><b>Memoji seçici, kilit ekranı ve Spotlight artık Metal sürücüsünde çökmüyor</b> (nullmoth 3.0/3.1 ve bir shader önbelleği yolu düzeltmesi): Metal sürücüsü, iki kopyası da.</li>
+        <li>IntelXe Manager (macOS ve Windows), <code>efi.sh</code> ve <code>IntelXe-EFI.ps1</code>, kart portunun ACPI adı olmayan B550 ve diğer anakartlarda üç seviyeli <code>SSDT-ARCOFF</code>'u hazırlıyor (<a href="efi.html#ssdt-arcoff">SSDT-ARCOFF</a>); tanılama raporu artık neredeyse her adımı "zaman aşımı" olarak işaretlemiyor. Xe tarama belleği görüntüsü hâlâ <code>xe-probe-stick-0.1.0.img.zip</code>.</li>
         <li>0.1.8'den beri bir şey sorun mu çıkarıyor? <code>sudo sysctl debug.intelxe.disp_boost_misses=0</code>, bir sonraki yeniden başlatmaya kadar 0.1.7'nin GPU saat takviyesine döner (yalnızca GPU boştayken bir pencere açıldığında). Bir sorunu çözüyorsa lütfen bunu belirterek <a href="report.html">bir rapor gönderin</a>.</li>
       </ul></div></details>
 

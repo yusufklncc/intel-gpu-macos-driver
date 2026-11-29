@@ -173,7 +173,7 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
 - **Safari açıkken daha seyrek bir GPU hatası hâlâ açık:** 17 Kasım'da sürüm adayının çekirdek sürücüsü, Safari
   açıkken Geekbench 7 OpenCL sırasında başka bir uygulamanın işinde yine `MEMORY_CAT_ERROR`'lar aldı, bazıları bir GPU
   sıfırlamasıyla: yaklaşık 45 koşunun 4'ünde (0.1.7: 6 koşunun 5'i). Yukarıda düzeltilen hatanın örüntüsüne uymuyor
-  (hemen önceki mikrosaniyelerde bir geçersizleme yok) ve inceleniyor. Geekbench'in kendisi normal bitip skor verdi.
+  (hemen önceki mikrosaniyelerde bir geçersizleme yok); olası nedenleri deneniyor. Geekbench'in kendisi normal bitip skor verdi.
   Bir `MEMORY_CAT_ERROR` görürseniz lütfen IntelXe Manager'dan rapor gönderin.
 - **HiDPI modları açıkken yeniden başlattıktan sonraki ilk saniyeler:** yaklaşık 10 saniye boyunca ekranın sol üst
   çeyreğinde duvar kağıdının yarım boyutlu bir kopyası görünüyor; macOS masaüstünü varsayılan 1280x720 boyutunda

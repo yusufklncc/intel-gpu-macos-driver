@@ -1,0 +1,4 @@
+# Group splits applied by stage.sh (tab-separated): source group, new group, extended regex of the cases that move,
+# sort of the new list (count: ascending by the element count in the name, else list order). The new group is
+# appended to the end of groups.tsv, so its cases run after every other group.
+g183_spirv-assembly	g196_spirv-assembly-constant-data-large	^dEQP-VK\.spirv_assembly\.constant_data\..*(count|actual)_(65532|131064|262128)_	count

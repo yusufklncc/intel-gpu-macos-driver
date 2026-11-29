@@ -1,0 +1,16 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index efce779..8c4aace 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -253,7 +253,10 @@ else ()
+ 	add_definitions(-DDEQP_SUPPORT_DRM=0)
+ endif ()
+ 
+-if (NOT DE_OS_IS_WIN32 AND NOT DE_OS_IS_UNIX)
++# b580 kit: macOS (DE_OS_IS_OSX) is neither WIN32 nor UNIX here, which silently compiled the video tests out
++# (every dEQP-VK.video case NotSupported "disabled via DEQP_DISABLE_VK_VIDEO_TESTS"). Opt in with -DDEQP_VK_VIDEO_ON_OSX=ON.
++option(DEQP_VK_VIDEO_ON_OSX "Build the Vulkan video tests on macOS" OFF)
++if (NOT DE_OS_IS_WIN32 AND NOT DE_OS_IS_UNIX AND NOT (DE_OS_IS_OSX AND DEQP_VK_VIDEO_ON_OSX))
+ 	message(STATUS "Unsupported OS for Video Tests, supported: Windows, Unix. Disabling Video tests from the build.")
+ 	set (DEQP_DISABLE_VK_VIDEO_TESTS ON)
+ endif ()

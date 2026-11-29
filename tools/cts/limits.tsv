@@ -1,0 +1,13 @@
+# Per-group limits for cts.sh, one line per group (tab-separated; "-" = the default from the environment):
+# group	hang_s	slow_s	slow_max_s	max_timeouts	budget_s	stride	max_crashes
+#   hang_s / slow_s: seconds without qpa progress before a case counts as hung (slow_s for cases matching slow.re)
+#   slow_max_s: past that limit, keep waiting up to slow_max_s while deqp-vk is still on the CPU (a compile, not a GPU wait)
+#   budget_s: deqp-vk seconds the group may use in total (all sessions), then it is stopped (partial)
+#   stride: run only every Nth case of the list (a sample; the others are listed in <group>/skipped.txt)
+#
+# spirv_assembly: the constant_data cases store one constant array of count elements with one OpStore (CTS
+# vktSpvAsmConstantDataTests.cpp, one invocation); the compiler turns it into one store per element, so the cost is
+# compile time on the CPU and grows with count. count 32766 passed within 60 s on 4 Nov, every 65532 / 131064 /
+# 262128 case went past 60 s. Those 104 cases are the separate last group (split.tsv), ascending by count.
+g183_spirv-assembly	-	-	900	-	-	-	-
+g196_spirv-assembly-constant-data-large	300	300	1800	10	14400	-	-

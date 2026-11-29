@@ -409,7 +409,8 @@ option; `--settings-plan` / `--settings-apply` do stage 2.
 **What `efi.sh` changes.** It finds the EFI OpenCore booted from and backs up the whole EFI folder. Then it copies the
 files and enables their `config.plist` entries. It reads your card's ACPI path (step 2) from the I/O Registry. When the
 path is not the shipped table's, it writes your path into a copy of `SSDT-ARCOFF.aml` and adds that; the plan says
-"adapted to this card's port". So there is no table to edit or compile. On a 12th-14th gen hybrid Intel CPU it adds
+"adapted to this card's port". When the card's upstream port has no ACPI name, the copy declares that port too
+("adapted (3 levels)", step 2). So there is no table to edit or compile. On a 12th-14th gen hybrid Intel CPU it adds
 `HybridPM.kext` as well ([below](#hybrid-intel-cpus-12th-14th-gen-hybridpmkext)).
 
 **On Windows**, IntelXe Manager for Windows or `IntelXe-EFI.ps1` in the `-efi.zip` does steps 1 and 3 in the EFI you
@@ -445,8 +446,15 @@ only when you confirm your card's path. For a path other than the shipped table'
      `Scope` line. Then compile it with `iasl SSDT-ARCOFF.dsl`.
    - Rather not compile? On macOS, let `efi.sh` or the app's EFI page adapt it (above). It does this for a path of any
      length.
-   - If no `ACPI(...)` part names the card's upstream port (the last `ACPI(...)` part is followed by three `PCI(...)`
-     parts instead of two), the table needs one more bridge level: open an issue with your Location paths line.
+   - **Only the root port has a name?** AMD boards (the B550, for example) and some others name only the root port: the
+     last `ACPI(...)` part is followed by three `PCI(...)` parts instead of two, as in
+     `ACPI(_SB_)#ACPI(PCI0)#ACPI(GPP8)#PCI(0000)#PCI(0100)#PCI(0000)`. The tools handle this: `efi.sh`, the app's EFI
+     page, IntelXe Manager for Windows and `IntelXe-EFI.ps1` declare the card's upstream port in the table too, one more
+     level (`Device (BRG0)`, its `_ADR` from the first `PCI(...)` part), and the plan says "adapted (3 levels)". On
+     Windows, paste the whole line, or give `\_SB.PCI0.GPP8#PCI(0000)`. By hand: put the root port's path in the two
+     places of `SSDT-ARCOFF.dsl`, and put `Device (BRG1)` inside `Device (BRG0) { Name (_ADR, Zero) ... }` (`PCI(0000)`
+     is `Zero`, `PCI(0102)` is `0x00010002`).
+   - If the root port has no `ACPI(...)` name either, open an issue with your Location paths line.
 3. Copy the `.aml` to `EFI/OC/ACPI/` and add it under `ACPI > Add` (`Path SSDT-ARCOFF.aml`, `Enabled true`).
 4. Reboot and check:
    - The desktop should now be accelerated: transparency and blur, smooth window dragging.
@@ -454,6 +462,9 @@ only when you confirm your card's path. For a path other than the shipped table'
    - In Terminal, `kmutil showloaded | grep -i intelxe` lists `IntelXe` and `IntelXeFB`, and `sysctl debug.nmxaccelfb`
      prints `1`.
    - IntelXe Manager's Overview should say the driver is working.
+   - System Information (PCI) shows the GPU's link as Gen1 x1 (2.5 GT/s). That is normal: it is the link inside the
+     card's own PCIe switch. The slot's link is on the card's upstream port. IntelXe Manager's diagnostics report gives
+     it in its summary (the Report page; turn on *Administrator mode* for the full report).
 
    The first login after an install is a few seconds less smooth: macOS compiles the desktop's shaders once and keeps
    them.
@@ -686,6 +697,13 @@ scales each frame down to the panel. The override goes where other HiDPI tools p
 
 **How far this was tested:** on a 2560x1440 monitor only; sizes for other monitors are untested.
 
+**Known: the first seconds after a restart.** While the modes are on, macOS starts the desktop in the 1280x720 size and
+switches to your chosen size only once you are logged in. For about 10 seconds a half-size copy of the wallpaper can sit
+in the top-left quarter of the screen, over other windows, until the Dock catches up. This is macOS: with automatic
+login it applies the saved display setting only after login, and its default for a monitor with HiDPI sizes is the 2x
+one. Nothing in the override changes that (tested on 26.7.1). If it bothers you and you don't use a HiDPI size, turn
+the modes off.
+
 ## If it does not come up
 
 The way back is always the same: your USB stick with a working EFI, or safe mode.
@@ -808,6 +826,32 @@ Then read the entry for your release below: it says what changed and if it needs
   replace it. You can also copy it by hand.
 - Its `config.plist` entry stays as it is. The same step replaces `HybridPM.kext` where it is used.
 
+**From 0.1.7:** take the four steps. 0.1.8 changes `IntelXe.kext` (step 2), `IntelXeFB.kext`, `NMXAccel.kext` and
+the Metal driver (step 1), and the Metal driver's system-volume copy (step 3, for Safari); nothing more is needed.
+
+What 0.1.8 changes:
+
+- **Far fewer GPU faults in a compute program while another app frees GPU memory** (`MEMORY_CAT_ERROR`; 0.1.7's
+  known issue: Geekbench 7 OpenCL with Safari open): `IntelXe.kext`. Much rarer, not gone: on 17 Nov about 4 faults in
+  45 runs with Safari open, against 5 of 6 runs on 0.1.7; candidate causes for the rest are under test.
+- **Heavy blur keeps up with the refresh rate:** while frames keep missing their refresh, the display boost raises the
+  GPU clock in steps until they stop (a web page full of backdrop blur: 90 -> 173-177 fps at 180 Hz). Video and an
+  idle desktop draw the same power as before: `IntelXe.kext`.
+- **A monitor that was off or in standby at boot gets all its modes** when it comes on: `IntelXeFB.kext` reads its
+  EDID again and rebuilds the mode list and VRR. Before, it could stay at 165 Hz or on a fixed list of 25 modes.
+- **Variable refresh:** while it runs, the refresh window stays the mode's own, as on Linux; before, *Variable* could
+  stutter (4-49 fps in the app's smoothness test): `IntelXeFB.kext`. Not yet confirmed on the B580;
+  `sudo sysctl debug.intelxefb_vrr_window=2` goes back to the old behaviour until the next restart.
+- **The Memoji picker, the lock screen and Spotlight no longer crash** in the Metal driver (nullmoth 3.0/3.1 and a
+  shader-cache path fix): the Metal driver, both copies.
+- IntelXe Manager (macOS and Windows), `efi.sh` and `IntelXe-EFI.ps1` make the three-level `SSDT-ARCOFF` on B550 and
+  other boards whose card port has no ACPI name; the diagnostics report no longer marks nearly every step "timed out".
+  The Xe probe stick image is still `xe-probe-stick-0.1.0.img.zip`.
+
+Something misbehaves since 0.1.8? `sudo sysctl debug.intelxe.disp_boost_misses=0` goes back to 0.1.7's display boost
+(only when a window starts after idle) until the next restart. If it fixes something, please send a report that names
+it ([Reporting a problem](#reporting-a-problem)).
+
 **From 0.1.6:** take the four steps. 0.1.7 changes `IntelXe.kext` (step 2), and the Metal driver and Mesa's Vulkan
 driver in both copies (step 3, for Safari). Then, **after the restart, clear the icon caches once**: app icons that
 0.1.6 drew with a layer missing stay in macOS's icon caches, broken, until the caches are cleared. In Terminal:
@@ -892,9 +936,9 @@ the system-volume copy, install this package's too, so that Safari gets the new 
 `IntelXe.kext` (in the EFI), `IntelXeFB.kext`, `NMXAccel.kext` and the Metal driver are new (lock V2, the translator
 fix, the B570's ID, the GPU clock and temperature readings, direct submission). 0.1.4 kept Mesa and the video codecs of
 0.1.3, which 0.1.5 replaces. The GuC low-latency hint that keeps the GPU clock up for apps is off by default from
-0.1.4. With it, a GPU fault followed a long idle in testing. The app's *Power and app* page (*Fast GPU response for
-apps*) or `sudo touch /Library/GPUBundles/NVMTLDriver.low-latency` turns it on. Direct submission was off as well in
-0.1.4; from 0.1.5 it is on by default, and the boot-arg `-intelxe_nodirect` turns it off.
+0.1.4; measured again on 17 November 2026, it no longer gains anything. The app's *Power and app* page (*Fast GPU
+response for apps*) or `sudo touch /Library/GPUBundles/NVMTLDriver.low-latency` turns it on. Direct submission was off
+as well in 0.1.4; from 0.1.5 it is on by default, and the boot-arg `-intelxe_nodirect` turns it off.
 
 **From 0.1.2:** take the same steps as from 0.1.5. On top of 0.1.3's changes, `NMXAGDC.kext`, the video decoder and
 Mesa's Vulkan driver are new too: refresh rates above the firmware's, Adaptive-Sync modes on by default, the optional

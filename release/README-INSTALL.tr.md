@@ -422,7 +422,8 @@ seçenekleri görmek için yalnızca `./efi.sh` yazın; `--settings-plan` / `--s
 **`efi.sh` neyi değiştirir.** OpenCore'un açıldığı EFI'yi bulur ve EFI klasörünün tamamını yedekler. Sonra dosyaları
 kopyalar ve `config.plist`'teki kayıtlarını etkinleştirir. Kartınızın ACPI yolunu (2. madde) I/O Registry'den okur. Yol
 paketteki tablonunkinden farklıysa `SSDT-ARCOFF.aml`'in bir kopyasına sizin yolunuzu yazıp onu ekler; plan bunu
-"adapted to this card's port" diye belirtir. Böylece sizin düzenleyip derlemeniz gereken bir tablo kalmaz. 12.-14. nesil
+"adapted to this card's port" diye belirtir. Kartın üst portunun ACPI adı yoksa kopya o portu da tanımlar ("adapted (3
+levels)", 2. madde). Böylece sizin düzenleyip derlemeniz gereken bir tablo kalmaz. 12.-14. nesil
 hibrit bir Intel işlemcide `HybridPM.kext`'i de ekler (aşağıda, "Hibrit Intel işlemciler").
 
 **Windows'ta** Windows için IntelXe Manager ya da `-efi.zip`'teki `IntelXe-EFI.ps1` 1. ve 3. maddeleri seçtiğiniz
@@ -460,8 +461,15 @@ yeniden açılmadan önce yapın.
      yazın. Sonra `iasl SSDT-ARCOFF.dsl` ile derleyin.
    - Derlemek istemiyor musunuz? macOS'ta tabloyu `efi.sh` ya da uygulamanın EFI sayfası uyarlasın (yukarıda). İkisi de
      yol ne uzunlukta olursa olsun bunu yapabilir.
-   - Hiçbir `ACPI(...)` parçası kartın üst portunu adlandırmıyorsa (son `ACPI(...)` parçasından sonra iki değil üç
-     `PCI(...)` geliyorsa) tablonun bir köprü seviyesi daha içermesi gerekir: Konum yolları satırınızla bir issue açın.
+   - **Yalnızca kök portun mu adı var?** AMD anakartlar (örneğin B550) ve başka bazı anakartlar yalnızca kök portu
+     adlandırır: son `ACPI(...)` parçasından sonra iki değil üç `PCI(...)` gelir, örneğin
+     `ACPI(_SB_)#ACPI(PCI0)#ACPI(GPP8)#PCI(0000)#PCI(0100)#PCI(0000)`. Araçlar bunu halleder: `efi.sh`, uygulamanın EFI
+     sayfası, Windows için IntelXe Manager ve `IntelXe-EFI.ps1` kartın üst portunu da tabloda tanımlar, bir seviye daha
+     (`Device (BRG0)`; `_ADR`'si ilk `PCI(...)` parçasından gelir). Plan bunu "adapted (3 levels)" diye belirtir.
+     Windows'ta satırın tamamını yapıştırın ya da `\_SB.PCI0.GPP8#PCI(0000)` yazın. Elle: `SSDT-ARCOFF.dsl`'deki iki
+     yere kök portun yolunu yazın ve `Device (BRG1)`'i `Device (BRG0) { Name (_ADR, Zero) ... }` içine alın
+     (`PCI(0000)` `Zero`, `PCI(0102)` `0x00010002` demektir).
+   - Kök portun da `ACPI(...)` adı yoksa Konum yolları satırınızla bir issue açın.
 3. `.aml` dosyasını `EFI/OC/ACPI/` klasörüne kopyalayın ve `ACPI > Add` altına ekleyin (`Path SSDT-ARCOFF.aml`, `Enabled true`).
 4. Yeniden başlatın ve kontrol edin:
    - Masaüstü artık hızlandırmalı çalışmalı: saydamlık ve bulanıklık, akıcı pencere sürükleme.
@@ -469,6 +477,9 @@ yeniden açılmadan önce yapın.
    - Terminal'de `kmutil showloaded | grep -i intelxe` `IntelXe` ve `IntelXeFB`'yi listeler, `sysctl debug.nmxaccelfb`
      de `1` yazar.
    - IntelXe Manager'ın Genel bakış sayfası sürücünün çalıştığını söylemeli.
+   - Sistem Bilgisi (PCI) GPU'nun bağlantısını Gen1 x1 (2,5 GT/s) gösterir. Bu normaldir: kartın kendi PCIe
+     anahtarının içindeki bağlantıdır. Yuvanın bağlantısı kartın üst portundadır. IntelXe Manager'ın tanılama raporu onu
+     özetinde verir (Rapor sayfası; tam rapor için *Administrator mode*'u açın).
 
    Kurulumdan sonraki ilk girişte masaüstü birkaç saniye daha az akıcıdır: macOS masaüstünün shader'larını bir kez
    derleyip saklar.
@@ -707,6 +718,13 @@ da her kareyi panelin çözünürlüğüne küçültür. Ekran ayarı, diğer Hi
 
 **Ne kadar denendi:** yalnızca 2560x1440 bir monitörde; başka monitörlerde boyutlar denenmedi.
 
+**Bilinen durum: yeniden başlattıktan sonraki ilk saniyeler.** Modlar açıkken macOS masaüstünü 1280x720 boyutunda
+başlatır, seçtiğiniz boyuta ancak oturum açıldığında geçer. Yaklaşık 10 saniye boyunca ekranın sol üst çeyreğinde,
+diğer pencerelerin üstünde duvar kağıdının yarım boyutlu bir kopyası kalabilir; Dock yetişince kaybolur. Bu macOS'tan
+gelir: otomatik girişte kayıtlı ekran ayarını oturum açıldıktan sonra uygular, HiDPI boyutları olan bir monitörde
+varsayılanı da 2x boyuttur. Ekran ayarında bunu değiştiren bir şey yok (26.7.1'de denendi). Rahatsız ediyorsa ve HiDPI
+boyutu kullanmıyorsanız modları kapatın.
+
 ## Açılmazsa
 
 Geri dönüş yolu hep aynıdır: çalışan bir EFI'si olan USB belleğiniz ya da güvenli mod.
@@ -841,6 +859,35 @@ bulursunuz.
   `IntelXe-EFI.ps1` onu değiştirir. Elle de kopyalayabilirsiniz.
 - `config.plist` kaydı olduğu gibi kalır. Kullanılıyorsa `HybridPM.kext`'i de aynı adım değiştirir.
 
+**0.1.7'den:** dört adımı yapın. 0.1.8, `IntelXe.kext`'i (2. adım), `IntelXeFB.kext`'i, `NMXAccel.kext`'i ve Metal
+sürücüsünü (1. adım) ve Metal sürücüsünün sistem diski kopyasını (3. adım, Safari için) değiştiriyor; başka bir şey
+gerekmiyor.
+
+0.1.8'de neler değişti:
+
+- **Başka bir uygulama GPU belleğini bırakırken hesaplama yapan bir programda çok daha az GPU hatası**
+  (`MEMORY_CAT_ERROR`; 0.1.7'nin bilinen sorunu: Safari açıkken Geekbench 7 OpenCL): `IntelXe.kext`. Çok daha seyrek,
+  ama tamamen gitmedi: 17 Kasım'da Safari açıkken yaklaşık 45 denemede 4 hata, 0.1.7'de 6 denemenin 5'inde; geri
+  kalanın olası nedenleri deneniyor.
+- **Yoğun bulanıklık yenileme hızına yetişiyor:** kareler yenileme anını kaçırmayı sürdürdükçe GPU saat takviyesi
+  (display boost), GPU saatini kaçırmalar bitene kadar adım adım yükseltiyor (backdrop blur'la dolu bir web sayfası:
+  180 Hz'de 90 -> 173-177 fps). Video oynatırken ve masaüstü boştayken çekilen güç eskisiyle aynı: `IntelXe.kext`.
+- **Açılışta kapalı ya da bekleme modunda olan bir monitör, açıldığında bütün modlarını alıyor:** `IntelXeFB.kext`
+  EDID'sini yeniden okuyup mod listesini ve VRR'yi yeniden kuruyor. Önceden 165 Hz'de ya da 25 modluk sabit bir
+  listede kalabiliyordu.
+- **Değişken yenileme:** çalışırken yenileme penceresi Linux'taki gibi modun kendi penceresi olarak kalıyor; önceden
+  *Değişken* takılabiliyordu (uygulamanın akıcılık testinde 4-49 fps): `IntelXeFB.kext`. B580'de henüz doğrulanmadı;
+  `sudo sysctl debug.intelxefb_vrr_window=2` bir sonraki yeniden başlatmaya kadar eski davranışa döner.
+- **Memoji seçici, kilit ekranı ve Spotlight artık Metal sürücüsünde çökmüyor** (nullmoth 3.0/3.1 ve bir shader
+  önbelleği yolu düzeltmesi): Metal sürücüsü, iki kopyası da.
+- IntelXe Manager (macOS ve Windows), `efi.sh` ve `IntelXe-EFI.ps1`, kart portunun ACPI adı olmayan B550 ve diğer
+  anakartlarda üç seviyeli `SSDT-ARCOFF`'u hazırlıyor; tanılama raporu artık neredeyse her adımı "zaman aşımı" olarak
+  işaretlemiyor. Xe tarama belleği görüntüsü hâlâ `xe-probe-stick-0.1.0.img.zip`.
+
+0.1.8'den beri bir şey sorun mu çıkarıyor? `sudo sysctl debug.intelxe.disp_boost_misses=0`, bir sonraki yeniden
+başlatmaya kadar 0.1.7'nin GPU saat takviyesine döner (yalnızca GPU boştayken bir pencere açıldığında). Bir sorunu
+çözüyorsa lütfen bunu belirterek bir rapor gönderin ([Sorun bildirmek](#sorun-bildirmek)).
+
 **0.1.6'dan:** dört adımı yapın. 0.1.7, `IntelXe.kext`'i (2. adım), iki kopyadaki Metal sürücüsünü ve Mesa'nın
 Vulkan sürücüsünü (3. adım, Safari için) değiştiriyor. Ardından **yeniden başlattıktan sonra simge önbelleklerini bir
 kez temizleyin**: 0.1.6'nın bir katmanı eksik çizdiği uygulama simgeleri macOS'un simge önbelleklerinde kalır ve
@@ -931,8 +978,8 @@ her biri bir satır olarak yazılır. Bu ayarlar, ayardan sonra başlayan süre�
 sürücüsünü ancak böyle kullanır. 0.1.4'ün getirdikleri: `IntelXe.kext` (EFI'de), `IntelXeFB.kext`, `NMXAccel.kext` ve
 Metal sürücüsü yenilendi (lock V2, çevirici düzeltmesi, B570'in kimliği, GPU saati ve sıcaklık okumaları, doğrudan
 gönderim). 0.1.4, 0.1.3'ün Mesa'sını ve video kodeklerini korumuştu; 0.1.5 onları da yeniliyor. Uygulamalar çalışırken
-GPU saatini yüksek tutan GuC düşük gecikme ipucu 0.1.4'ten beri varsayılan olarak kapalı. Açıkken, testlerde GPU uzun
-süre boşta kaldıktan sonra GPU hatası görüldü. Uygulamanın *Güç ve uygulama* sayfasından (*Uygulamalar için hızlı GPU
+GPU saatini yüksek tutan GuC düşük gecikme ipucu 0.1.4'ten beri varsayılan olarak kapalı; 17 Kasım 2026'da yeniden
+ölçüldüğünde artık bir kazanç sağlamıyordu. Uygulamanın *Güç ve uygulama* sayfasından (*Uygulamalar için hızlı GPU
 yanıtı*) ya da `sudo touch /Library/GPUBundles/NVMTLDriver.low-latency` ile açabilirsiniz. 0.1.4'te doğrudan gönderim
 de kapalıydı; 0.1.5'ten itibaren varsayılan olarak açık, `-intelxe_nodirect` boot-arg'ı onu kapatır.
 

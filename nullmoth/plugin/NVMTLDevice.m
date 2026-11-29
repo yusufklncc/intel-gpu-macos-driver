@@ -1392,6 +1392,35 @@ static BOOL nvmtl_desc_fbo(MTLTextureDescriptor *d) {
     SEL s = sel_registerName("framebufferOnly");
     return d && [d respondsToSelector:s] && ((BOOL (*)(id, SEL))objc_msgSend)(d, s);
 }
+// GBGR422 / BGRG422 (yuv422, upstream 29a183c + e09445e; on by default, NVMTL_YUV422=0 turns them off): a full-width RGBA8
+// image holding what Metal's sampler returns, with the packed bytes kept beside it (nvmtl_yuv422.h). Sampling works for any
+// shader; the texture is filled by replaceRegion, by a buffer-to-texture blit (a GPU conversion pass) or from the IOSurface
+// plane it wraps (decoded when the surface's seed moves), and read by getBytes. Texture blits, render targets and shader
+// writes are refused, each with a log line. Not a Vulkan 4:2:2 format: VK_FORMAT_G8B8G8R8_422_UNORM / B8G8R8G8_422_UNORM
+// (ANV: ISL YCRCB_NORMAL / YCRCB_SWAPY) may only be sampled through a sampler Y'CbCr conversion, which Vulkan makes an
+// immutable sampler of the descriptor set layout; Metal pairs any sampler with any texture at run time.
+// surf: the IOSurface whose plane `plane` the texture wraps (NULL: a texture of its own). B580 yuv422: a wrapper decodes the
+// surface's frame at once instead of first uploading a zero image (upstream uploads zeros and decodes at the first use)
+static id<MTLTexture> nvmtl_make_y422_texture(MTLTextureDescriptor *d, NVMTLTexture *t, IOSurfaceRef surf, NSUInteger plane) {
+    // On unless NVMTL_YUV422=0. Apple's drivers create both 4:2:2 formats for every process and CoreVideo hands camera
+    // frames (2vuy, yuvs) to Metal as these textures; refusing them left a camera preview black.
+    if (nvmtl_y422_switched_off(getenv("NVMTL_YUV422"))) { static int said; if (!said++) nvlog("newTextureWithDescriptor: 4:2:2 pixel format %lu is switched off (NVMTL_YUV422=0) -> nil", (unsigned long)d.pixelFormat); return nil; }
+    if (d.textureType != MTLTextureType2D || d.mipmapLevelCount != 1 || d.arrayLength > 1 || d.depth != 1 || d.sampleCount > 1 ||
+        !d.width || !d.height || (d.width & 1u) || d.width > 16384 || d.height > 16384 ||
+        (d.usage & (MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget))) {
+        nvlog("newTextureWithDescriptor: 4:2:2 texture refused (needs a 2D one-level texture of even width, sampled only): %lux%lu type %lu usage 0x%lx",
+              (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.textureType, (unsigned long)d.usage);
+        return nil; }
+    if (nvmtl_vk_image_create_typed((uint32_t)d.width, (uint32_t)d.height, 37u /* VK_FORMAT_R8G8B8A8_UNORM */, 4u, 0, 1, 0, 2u, 1u, &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); return nil; }
+    nvmtl_alloc_ok();
+    t->_q = nvmtl_device_queue(); t->_usage = d.usage; t->_fmt = d.pixelFormat; t->_y422 = (uint32_t)d.pixelFormat;
+    t->_y422Raw = [NSMutableData dataWithLength:nvmtl_y422_row_bytes((uint32_t)d.width) * (size_t)d.height];
+    nvmtl_texture_desc_swizzle(t, d);
+    if (surf) { t->_y422Surf = (IOSurfaceRef)CFRetain(surf); t->_y422Plane = plane; [t nvmtlY422SurfaceIn]; }
+    if (!t->_y422Synced) [t nvmtlY422Upload:0 rows:(uint32_t)d.height];
+    nvlog("newTextureWithDescriptor: %lux%lu 4:2:2 format %lu as full-width RGBA8 -> %p", (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.pixelFormat, (__bridge void *)t);
+    return t;
+}
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {
     if (nvmtl_vk_init()) return nil;
     // a placement sparse texture (Metal 4): tiles mapped later from a placement heap (NVMTLSparse.m); with
@@ -1421,6 +1450,7 @@ static BOOL nvmtl_desc_fbo(MTLTextureDescriptor *d) {
         nvlog("newTextureWithDescriptor: %lux%lu DEPTH32F type %lu layers %u mips %u -> %p", (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.textureType, t->_i.layers, t->_i.mips, (__bridge void *)t);
         return t;
     }
+    if (nvmtl_y422_is_format((uint32_t)d.pixelFormat)) return nvmtl_make_y422_texture(d, t, NULL, 0);
     uint32_t vkf = 0, bpp = 0; int a8 = 0;
     if (nvmtl_pixfmt(d.pixelFormat, &vkf, &bpp, &a8)) return nil;
     int wantStex = (d.usage & MTLTextureUsageShaderWrite) != 0;
@@ -1578,6 +1608,15 @@ static char nvmtl_surface_cache_key;
     t->_ropt = (MTLResourceOptions)d.cpuCacheMode | ((MTLResourceOptions)d.hazardTrackingMode << MTLResourceHazardTrackingModeShift)
              | ((MTLResourceOptions)d.storageMode << MTLResourceStorageModeShift);
     t->_fbo = nvmtl_desc_fbo(d);
+    if (nvmtl_y422_is_format((uint32_t)d.pixelFormat)) {   // a video frame (yuv422): decoded on use, never cached or written back
+        if (!surf || w != IOSurfaceGetWidthOfPlane(surf, (uint32_t)plane) || h != IOSurfaceGetHeightOfPlane(surf, (uint32_t)plane)) { nvlog("4:2:2 texture over an IOSurface plane: size mismatch or no surface - nil"); return nil; }
+        id<MTLTexture> made = nvmtl_make_y422_texture(d, t, surf, plane);
+        if (made) { static _Atomic unsigned said; if (atomic_fetch_add(&said, 1) < 4)
+                nvlog("4:2:2 texture over IOSurface %u plane %lu ('%c%c%c%c' %zux%zu, %zu bytes/row): decoded on the CPU when the surface's seed moves",
+                      (unsigned)IOSurfaceGetID(surf), (unsigned long)plane, (char)(IOSurfaceGetPixelFormat(surf) >> 24), (char)(IOSurfaceGetPixelFormat(surf) >> 16),
+                      (char)(IOSurfaceGetPixelFormat(surf) >> 8), (char)IOSurfaceGetPixelFormat(surf), w, h, IOSurfaceGetBytesPerRowOfPlane(surf, (uint32_t)plane)); }
+        return made;
+    }
     uint32_t vkf = 0, bpp = 0; int a8 = 0;
     if (nvmtl_pixfmt(d.pixelFormat, &vkf, &bpp, &a8)) return nil;
     int wantStex = (d.usage & MTLTextureUsageShaderWrite) != 0;

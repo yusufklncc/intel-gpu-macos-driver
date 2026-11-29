@@ -12,6 +12,7 @@
 #include "nvmtl_counter_heap.h"   /* nm29: Metal 4 counter heaps (NVMTLMetal4.m) */
 #include "nvmtl_caps_query.h"     /* nm29: capability answers from the Vulkan bits */
 #include "nvmtl_cmd_refusal.h"
+#include "nvmtl_yuv422.h"        /* yuv422: Metal's packed 4:2:2 formats GBGR422 / BGRG422 */
 
 static inline NSMutableData *nvmtl_fc_storage(NSUInteger count) {
     const NSUInteger stride = 2 * sizeof(uint32_t) + sizeof(void *) + 16;
@@ -331,6 +332,12 @@ void nvmtl_texture_desc_swizzle(NVMTLTexture *t, MTLTextureDescriptor *d);
 @interface NVMTLCommandBuffer () { @public NSString *_label; uint64_t _rep; } @end
 @interface NVMTLCommandBuffer () { @public NSMutableSet *_stTwins; } @end
 @interface NVMTLTexture () { @public nvk_image _stTwin; BOOL _stTwinTried; BOOL _mipsWritten; } @end
+// yuv422 (upstream 29a183c, 6477073): GBGR422 / BGRG422. _y422 is the Metal format (0: not a 4:2:2 texture), _y422Raw the
+// packed bytes; _y422Surf / _y422Plane the IOSurface plane a video frame is decoded from whenever its seed moves
+@interface NVMTLTexture () { @public uint32_t _y422; NSMutableData *_y422Raw; BOOL _y422GpuWritten; IOSurfaceRef _y422Surf; NSUInteger _y422Plane; uint32_t _y422Seed; BOOL _y422Synced; }
+- (void)nvmtlY422SurfaceIn;
+- (void)nvmtlY422Upload:(uint32_t)y0 rows:(uint32_t)n;
+@end
 @interface NVMTLDepthStencilState () { @public NSString *_label; } @end
 @interface NVMTLSamplerState () { @public NSString *_label; } @end
 @interface NVMTLComputePipelineState () { @public NSString *_label; } @end
@@ -460,6 +467,8 @@ extern unsigned nvmtl_apps1_resolve_miss, nvmtl_apps1_resolve_extra, nvmtl_apps1
 @end
 
 NSDictionary *nvmtl_index_argument_fields(NSArray *fields);
+// a blit that names a 4:2:2 texture is refused (its packed bytes are not the image's bytes); 1 = refused
+int nvmtl_y422_blit_refused(id tex, const char *what);
 /* Binding front end (DESCRIPTOR-MODEL.md, stage 1): per-draw state the encoder used to look up through associated
    objects, dictionaries keyed by NSString and a monotonic clock read per call.
    - NVMTLFunction: its constexpr samplers and embedded argument-buffer plan, built once (NVMTLEmbedded.m) and read

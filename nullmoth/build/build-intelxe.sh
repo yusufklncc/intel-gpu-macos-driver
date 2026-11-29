@@ -19,7 +19,7 @@
 #   mtl_smoke, xlate_check, mtl_cube_read, mtl_props, mtl_f32filter, mtl_timestamps, mtl_gpu_icb, mtl_gpu_icb2, mtl_gpu_icb3, mtl_icb_kept, mtl_icb_cost, mtl_lod_pull, mtl_m4_inherit, mtl_sparse,
 #   mtl_reflection, mtl4_compiler, mtl_sparse_buffer, mtl4_linking, mtl_sparse_tier2, mtl_tile, mtl_mesh_object, mtl_fetch_order, mtl4_e2e   tests (user/tests/metal);
 #   fetchorder_check (host, no GPU); cl_gbmicro (user/tests/gbcl);
-#   refl_host + refl/, link_host + link/, tile_host + tile/ (user/tests/plugin, no GPU)
+#   refl_host + refl/, link_host + link/, tile_host + tile/, m4_host (user/tests/plugin, no GPU)
 #
 # Nothing here installs or loads anything. Inputs (environment):
 #   MACKERNELSDK   MacKernelSDK checkout (default <repo>/external/MacKernelSDK)
@@ -216,6 +216,10 @@ if want tests || [ "$WHAT" = all ]; then
   xcrun --sdk "$SDK" clang -isysroot "$SDK" -arch x86_64 -mmacosx-version-min=15.0 -fobjc-arc -O1 -g -Wall -Werror=unguarded-availability-new \
     -I"$REPO/user/tests/metal" -o "$OUT/tile_host" "$REPO/user/tests/plugin/tile_host.m" -framework Foundation -framework Metal
   rm -rf "$OUT/tile"; cp -R "$REPO/user/tests/plugin/tile" "$OUT/tile"
+  # m4_host: the Metal 4 layer (NVMTLMetal4.m) over stand-in Metal 3 objects, no GPU (m4_host NVMTLDriver.bundle): commit feedback,
+  # allocatedSize, depth/stencil pipeline variants, suspended/resumed passes, MTL4 acceleration structure descriptors
+  xcrun --sdk "$SDK" clang -isysroot "$SDK" -arch x86_64 -mmacosx-version-min=15.0 -fobjc-arc -O1 -g -Wall -Werror=unguarded-availability-new \
+    -I"$REPO/user/tests/metal" -o "$OUT/m4_host" "$REPO/user/tests/plugin/m4_host.m" -framework Foundation -framework Metal
   # the descriptor models (docs/design/DESCRIPTOR-MODEL.md section 13): binding paths and CPU cost per draw on the B580, and
   # the host model of the buffer model's region reuse (run here)
   for t in mtl_desc_paths mtl_desc_cost; do

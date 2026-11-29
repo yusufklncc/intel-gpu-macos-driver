@@ -27,13 +27,19 @@
 //   indirect   dispatchThreadgroupsWithIndirectBuffer and drawPrimitives:indirectBuffer: with GPU addresses
 //   bindless   an argument buffer holding a texture resource ID and a buffer GPU address, read by a kernel
 //   counters   MTL4CounterHeap timestamps: command buffer and encoder level, CPU resolve and resolveCounterHeap
+//   depth      a render pass with a depth attachment (Depth32Float, less): Metal 4 pipelines carry no depth format; the
+//              plugin binds a variant of the pipeline made with the pass's formats (mtl4gaps)
+//   suspend    a render pass suspended in one command buffer and resumed in the next, one commit: both halves kept
+//              (the plugin stores and loads the attachments between the parts, mtl4gaps)
+//   allocsize  MTL4CommandAllocator allocatedSize grows while recording and reset gives the memory back (the plugin's
+//              figure is an estimate of the commands recorded, mtl4gaps)
+//   accel      ray tracing through Metal 4: an MTL4 primitive acceleration structure (indexed triangles, buffer ranges with
+//              offsets) sized by the device, built in a compute encoder, its 64-bit compacted size, copy-and-compact, and a
+//              kernel tracing a 4x4 grid of rays against both structures (SKIP-pass without supportsRaytracing, and on Apple
+//              GPUs before Apple9: the M1 has no Metal 4 ray tracing)
 // Known gaps of NVMTLMetal4.m, kept out of `all` (run them with `gaps`):
-//   depth      a render pass with a depth attachment: Metal 4 pipelines carry no depth format (the plugin's Metal 3
-//              pipeline is made without one)
-//   suspend    a render pass suspended in one command buffer and resumed in the next (the plugin encodes two passes)
-//   dtindirect dispatchThreadsWithIndirectBuffer: (not implemented in the plugin: the dispatch is dropped)
-//   allocsize  MTL4CommandAllocator allocatedSize grows while recording and reset gives the memory back
-//
+//   dtindirect dispatchThreadsWithIndirectBuffer: (not implemented in the plugin: the dispatch is dropped; the threadgroup
+//              size is in GPU memory, and the plugin's pipelines take it at encode time)
 //   mtl4_e2e [all|gaps|list|bench [N]|<case> ...]        default: all
 //   NVMTL_PROCESS_ENV=1 NVMTL_METAL4=1 ./mtl4_e2e all    (B580; plain, Metal 4 is not offered and the run SKIPs)
 // The device is the B580 (NMXAccel's registry ID, or the NVMTLDevice class) when there is one, else the system default
@@ -863,7 +869,7 @@ static void case_counters(void)
           r[0], r[1], r[2], r[3]);
 }
 
-// ---- known gaps -------------------------------------------------------------------------------------------------------
+// ---- the gaps closed on mtl4gaps (depth, suspend, allocsize, accel) and the one left (dtindirect) ----------------------
 static void case_depth(void)
 {
     id<MTLRenderPipelineState> rp = rpipe(@"v_rect", @"f_col", MTLPixelFormatRGBA8Unorm);
@@ -931,6 +937,90 @@ static void case_suspend(void)
     int d = img_diff(out.contents, want, 64);
     check(d < 0, "a render pass suspended in one command buffer and resumed in the next (one commit): both halves kept: %s", d < 0 ? "exact" : "differs");
     if (d >= 0) dump_img(out.contents, 8, 8);
+}
+
+// Ray tracing through Metal 4 (mtl4gaps): two triangles in z = 0, indexed (UInt16) and placed at offsets inside their
+// buffers, so every MTL4BufferRange is an address plus an offset. Triangle 0 covers x + y < -0.1, triangle 1 x + y > 0.1;
+// a 4x4 grid of rays along +z at x, y in {-0.75, -0.25, 0.25, 0.75} hits 0 (o = 1), 1 (o = 2) or nothing (o = 0, x + y = 0).
+static NSString *const kRTSource =
+    @"#include <metal_stdlib>\n"
+     "#include <metal_raytracing>\n"
+     "using namespace metal;\n"
+     "using namespace raytracing;\n"
+     "kernel void k_rt(primitive_acceleration_structure as [[buffer(0)]], device uint *o [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+     "    if (i >= 16) return;\n"
+     "    ray r; r.origin = float3((float(i % 4) + 0.5f) * 0.5f - 1.0f, (float(i / 4) + 0.5f) * 0.5f - 1.0f, -1.0f);\n"
+     "    r.direction = float3(0.0f, 0.0f, 1.0f); r.min_distance = 0.0f; r.max_distance = 10.0f;\n"
+     "    intersector<triangle_data> it; it.assume_geometry_type(geometry_type::triangle);\n"
+     "    intersection_result<triangle_data> h = it.intersect(r, as);\n"
+     "    o[i] = h.type == intersection_type::triangle ? 1u + h.primitive_id : 0u; }\n";
+static void case_accel(void)
+{
+    // Apple's M1 runs Metal 3 ray tracing but not Metal 4's (the API validation layer: "this device does not support Metal 4
+    // ray tracing"; without it the build silently does nothing); Apple GPUs before Apple9 skip this case
+    const BOOL ours = [NSStringFromClass([dev class]) isEqualToString:@"NVMTLDevice"];
+    if (![dev supportsRaytracing] || (!ours && ![dev supportsFamily:MTLGPUFamilyApple9])) {
+        check(1, "SKIP: %s does not support Metal 4 ray tracing", dev.name.UTF8String); return; }
+    NSError *e = nil;
+    MTL4LibraryDescriptor *ld = [MTL4LibraryDescriptor new]; ld.source = kRTSource; ld.name = @"mtl4_e2e_rt";
+    id<MTLLibrary> rl = [COMP newLibraryWithDescriptor:ld error:&e];
+    if (!rl) { check(0, "ray tracing library: %s", say(e)); return; }
+    MTL4LibraryFunctionDescriptor *f = [MTL4LibraryFunctionDescriptor new]; f.library = rl; f.name = @"k_rt";
+    MTL4ComputePipelineDescriptor *pdsc = [MTL4ComputePipelineDescriptor new]; pdsc.computeFunctionDescriptor = f;
+    id<MTLComputePipelineState> ps = [COMP newComputePipelineStateWithDescriptor:pdsc compilerTaskOptions:nil error:&e];
+    if (!ps) { check(0, "ray tracing pipeline: %s", say(e)); return; }
+    const float v[18] = { -1, -1, 0,   0.9f, -1, 0,   -1, 0.9f, 0,     1, 1, 0,   1, -0.9f, 0,   -0.9f, 1, 0 };
+    const uint16_t ix[6] = { 0, 1, 2, 3, 4, 5 };
+    id<MTLBuffer> vb = buf(1024, 0), ibf = buf(256, 0), sizes = buf(64, 0), out = buf(256, 0xee);
+    memcpy((uint8_t *)vb.contents + 256, v, sizeof v); memcpy((uint8_t *)ibf.contents + 16, ix, sizeof ix);
+    MTL4AccelerationStructureTriangleGeometryDescriptor *g = [MTL4AccelerationStructureTriangleGeometryDescriptor new];
+    g.vertexBuffer = MTL4BufferRangeMake(vb.gpuAddress + 256, sizeof v); g.vertexFormat = MTLAttributeFormatFloat3; g.vertexStride = 12;
+    g.indexBuffer = MTL4BufferRangeMake(ibf.gpuAddress + 16, sizeof ix); g.indexType = MTLIndexTypeUInt16; g.triangleCount = 2; g.opaque = YES;
+    MTL4PrimitiveAccelerationStructureDescriptor *pd = [MTL4PrimitiveAccelerationStructureDescriptor new]; pd.geometryDescriptors = @[g];
+    const MTLAccelerationStructureSizes sz = [dev accelerationStructureSizesWithDescriptor:pd];
+    check(sz.accelerationStructureSize > 0 && sz.buildScratchBufferSize > 0, "accelerationStructureSizesWithDescriptor: of an MTL4 descriptor: %lu bytes, scratch %lu",
+          (unsigned long)sz.accelerationStructureSize, (unsigned long)sz.buildScratchBufferSize);
+    if (!sz.accelerationStructureSize) return;
+    id<MTLAccelerationStructure> as = [dev newAccelerationStructureWithSize:sz.accelerationStructureSize];
+    id<MTLBuffer> scratch = [dev newBufferWithLength:MAX(sz.buildScratchBufferSize, (NSUInteger)256) options:MTLResourceStorageModePrivate];
+    if (!as || !scratch) { check(0, "acceleration structure (%lu B) and scratch buffer", (unsigned long)sz.accelerationStructureSize); return; }
+    [RS addAllocation:as]; [RS addAllocation:scratch]; rsDirty = YES;
+    id<MTL4CommandBuffer> cb = begin(nil);
+    id<MTL4ComputeCommandEncoder> ce = [cb computeCommandEncoder];
+    [ce buildAccelerationStructure:as descriptor:pd scratchBuffer:MTL4BufferRangeMake(scratch.gpuAddress, scratch.length)];
+    [ce barrierAfterEncoderStages:MTLStageAccelerationStructure beforeEncoderStages:MTLStageAccelerationStructure visibilityOptions:MTL4VisibilityOptionDevice];
+    [ce writeCompactedAccelerationStructureSize:as toBuffer:MTL4BufferRangeMake(sizes.gpuAddress + 8, 8)];
+    [ce endEncoding];
+    if (!submit(cb)) { check(0, "build: command buffer completes"); return; }
+    const uint64_t csz = ((const uint64_t *)sizes.contents)[1], above = ((const uint64_t *)sizes.contents)[2];
+    check(csz > 0 && csz <= sz.accelerationStructureSize && !above, "writeCompactedAccelerationStructureSize: %llu bytes as a 64-bit value (of %lu; the next word untouched)",
+          (unsigned long long)csz, (unsigned long)sz.accelerationStructureSize);
+    if (!csz || csz > sz.accelerationStructureSize) return;
+    id<MTLAccelerationStructure> small = [dev newAccelerationStructureWithSize:(NSUInteger)csz];
+    if (!small) { check(0, "compacted acceleration structure (%llu B)", (unsigned long long)csz); return; }
+    [RS addAllocation:small]; rsDirty = YES;
+    id<MTL4ArgumentTable> at = table(2, 0, 0);
+    cb = begin(nil);
+    ce = [cb computeCommandEncoder];
+    [ce copyAndCompactAccelerationStructure:as toAccelerationStructure:small];
+    [ce barrierAfterEncoderStages:MTLStageAccelerationStructure beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+    [ce setComputePipelineState:ps]; [ce setArgumentTable:at];
+    [at setResource:as.gpuResourceID atBufferIndex:0]; [at setAddress:out.gpuAddress atIndex:1];
+    [ce dispatchThreads:MTLSizeMake(16, 1, 1) threadsPerThreadgroup:MTLSizeMake(16, 1, 1)];
+    [at setResource:small.gpuResourceID atBufferIndex:0]; [at setAddress:out.gpuAddress + 64 atIndex:1];
+    [ce dispatchThreads:MTLSizeMake(16, 1, 1) threadsPerThreadgroup:MTLSizeMake(16, 1, 1)];
+    [ce endEncoding];
+    if (!submit(cb)) { check(0, "trace: command buffer completes"); return; }
+    const uint32_t *o = out.contents;
+    for (int k = 0; k < 2; k++) {
+        int bad = -1;
+        for (int i = 0; i < 16 && bad < 0; i++) {
+            const int s2 = 2 * (i % 4) + 2 * (i / 4) - 6;   // 4 (x + y), x, y = -0.75 + 0.5 * cell
+            if (o[16 * k + i] != (s2 < 0 ? 1u : s2 > 0 ? 2u : 0u)) bad = i;
+        }
+        check(bad < 0, "rays against the %s structure: 16 rays hit triangle 0, triangle 1 or nothing as their cell says%s", k ? "compacted copy of the" : "built",
+              bad < 0 ? "" : [NSString stringWithFormat:@" - ray %d got %u", bad, o[16 * k + bad]].UTF8String);
+    }
 }
 
 static void case_dtindirect(void)
@@ -1157,7 +1247,7 @@ typedef void (*case_fn)(void);
 static const struct { const char *name; BOOL gap; } kCases[] = {
     { "queue", 0 }, { "compute", 0 }, { "blit", 0 }, { "render", 0 }, { "snapshot", 0 }, { "barriers", 0 }, { "multi", 0 },
     { "events", 0 }, { "feedback", 0 }, { "residency", 0 }, { "frames", 0 }, { "indirect", 0 }, { "bindless", 0 }, { "counters", 0 },
-    { "depth", 1 }, { "suspend", 1 }, { "dtindirect", 1 }, { "allocsize", 1 },
+    { "depth", 0 }, { "suspend", 0 }, { "allocsize", 0 }, { "accel", 0 }, { "dtindirect", 1 },
 };
 enum { NCASES = sizeof kCases / sizeof kCases[0] };
 
@@ -1169,7 +1259,7 @@ static case_fn case_for(const char *n)
         { "barriers", case_barriers }, { "multi", case_multi }, { "events", case_events }, { "feedback", case_feedback },
         { "residency", case_residency }, { "frames", case_frames }, { "indirect", case_indirect }, { "bindless", case_bindless },
         { "counters", case_counters }, { "depth", case_depth }, { "suspend", case_suspend }, { "dtindirect", case_dtindirect },
-        { "allocsize", case_allocsize },
+        { "allocsize", case_allocsize }, { "accel", case_accel },
     };
     for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) if (!strcmp(t[i].n, n)) return t[i].f;
     return NULL;

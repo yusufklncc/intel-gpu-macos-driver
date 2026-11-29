@@ -188,6 +188,9 @@ if want tests || [ "$WHAT" = all ]; then
   # host check of debug.nmxaccel_present_us's stage table (kexts/NVRM/accel/nmx_present_stats.h)
   xcrun --sdk "$SDK" clang++ -isysroot "$SDK" -std=c++17 -Wall -Wextra -Werror -I"$NM/kexts/NVRM/accel" \
     -o "$OUT/nmx_present_stats_test" "$NM/kexts/NVRM/accel/tests/nmx_present_stats_test.cpp" && "$OUT/nmx_present_stats_test"
+  # host check of where a flip's completion finishes its frame (kexts/NVRM/accel/nmx_finish_route.h, presentcost)
+  xcrun --sdk "$SDK" clang++ -isysroot "$SDK" -std=c++17 -Wall -Wextra -Werror -I"$NM/kexts/NVRM/accel" \
+    -o "$OUT/nmx_finish_route_test" "$NM/kexts/NVRM/accel/tests/nmx_finish_route_test.cpp" && "$OUT/nmx_finish_route_test"
   for t in mtl_smoke xlate_check mtl_cube_read mtl_props mtl_f32filter mtl_timestamps mtl_gpu_icb mtl_gpu_icb2 mtl_gpu_icb3 mtl_icb_kept mtl_icb_cost mtl_lod_pull mtl_m4_inherit mtl_sparse \
            mtl_reflection mtl4_compiler mtl_sparse_buffer mtl4_linking mtl_sparse_tier2 mtl_tile mtl_mesh_object mtl_fetch_order; do
     xcrun --sdk "$SDK" clang -isysroot "$SDK" -arch x86_64 -mmacosx-version-min=15.0 -fobjc-arc -O1 -g -Wall \

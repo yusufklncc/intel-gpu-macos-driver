@@ -175,6 +175,7 @@ SYSCTL_INT(_debug, OID_AUTO, nvaccel_igpu, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG
 #include "nmx_heads.h"
 #include "nmx_vbldue.h"
 #include "nmx_present_stats.h"
+#include "nmx_finish_route.h"
 #include <sys/kauth.h>   // debug.nmxaccel_heads is root-only: it calls into every framebuffer
 static int gNmxHeads = 0;
 struct NMXHead {
@@ -4350,6 +4351,15 @@ static void nmxHomeAfterCopy(IOService *fb, unsigned head)
     r.op = 3;
     (void)nmxFbScanout(fb, &r);
 }
+// gNmxAsLock held: the queued frame (if any) becomes the worker's, else the worker is free and a waiting present wakes.
+static IOSurface *nmxFinishTakeLocked(NMXIopAsync *e)
+{
+    IOSurface *q = e->next;
+    e->next = nullptr;
+    if (q) { e->s = q; e->t0 = mach_absolute_time(); }
+    else { __atomic_store_n(&e->busy, 0, __ATOMIC_RELEASE); IOLockWakeup(gNmxAsLock, (event_t)&e->busy, false); }
+    return q;
+}
 // The frame in flight is done: the queued one (if any) becomes the worker's, else the worker is free; then the family
 // asks isTransactionComplete again. Returns true when a queued frame was handed over and inWorker (run it now).
 static bool nmxFinish(NMXIopAsync *e, bool inWorker)
@@ -4358,31 +4368,48 @@ static bool nmxFinish(NMXIopAsync *e, bool inWorker)
     nmxStage(kNmxStTotal, e->t0, now);
     if (e->seenAt) { nmxStage(kNmxStFinish, e->seenAt, now); e->seenAt = 0; }
     IOLockLock(gNmxAsLock);
-    IOSurface *q = e->next;
-    e->next = nullptr;
-    if (q) { e->s = q; e->t0 = mach_absolute_time(); }
-    else { __atomic_store_n(&e->busy, 0, __ATOMIC_RELEASE); IOLockWakeup(gNmxAsLock, (event_t)&e->busy, false); }
+    IOSurface *q = nmxFinishTakeLocked(e);
     IOLockUnlock(gNmxAsLock);
     OSAddAtomic64(1, &gCntNmxFrames);
     _ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv(e->pipe, nullptr);
     if (q && !inWorker) thread_call_enter(e->call);
     return q != nullptr && inWorker;
 }
+// presentcost: debug.nmxaccel_finish_direct (nmx_finish_route.h), 1 = a flip on the panel with nothing queued behind it
+// is finished on IntelXeFB's VBL thread, without the worker's wake-up; 0 (default) = always on the worker
+static int gNmxFinishDirect = 0;
+static SInt64 gCntNmxFinDirect;
 // IntelXeFB, from its VBL callback (or its stop): the flip/home armed with this cookie is on the panel (0), late (-1:
 // 100 ms without PLANE_SURFLIVE showing it), abandoned for a mode change or unmap (-2), or the framebuffer stopped (-3).
 // The frame is finished on the worker: signalTransactionInterrupt may present the next frame from inside the family,
 // and that present may wait up to a refresh for this one, which must not happen on the thread that times vblanks.
+// presentcost (debug.nmxaccel_finish_direct): finished here instead when that cannot happen (nmx_finish_route.h).
 static void nmxFlipDone(void *ctx, unsigned long long cookie, int status)
 {
     NMXIopAsync *e = (NMXIopAsync *)ctx;
+    const uint64_t at = mach_absolute_time();
+    void *pipe = nullptr;
     IOLockLock(gNmxAsLock);
     const bool mine = e->awaitFlip && cookie == e->cookie;
     const int kind = e->flipKind;
-    if (mine) { e->awaitFlip = false; e->finishPending = true; }
+    const NmxFinishRoute route = nmxFinishRoute(mine, status, kind, e->next != nullptr, gNmxFinishDirect);
+    if (route == kNmxFinWorker) { e->awaitFlip = false; e->finishPending = true; }
+    else if (route == kNmxFinDirect) {
+        // finished here, in the same hold of the lock that saw nothing queued (nmx_finish_route.h): the stages first,
+        // since a present may take the worker (and e->t0) as soon as it is free
+        e->awaitFlip = false;
+        nmxStage(kNmxStFlip, e->armAt, at);
+        const uint64_t now = mach_absolute_time();
+        nmxStage(kNmxStFinish, at, now);
+        nmxStage(kNmxStTotal, e->t0, now);
+        e->seenAt = 0;
+        pipe = e->pipe;
+        (void)nmxFinishTakeLocked(e);   // nothing queued: the worker is free
+    }
     IOLockUnlock(gNmxAsLock);
-    if (!mine) return;   // completed by the lost-completion guard already
-    if (status == 0) {   // flip or home on the panel: how long it took after the arm, and the worker's hop after it
-        e->seenAt = mach_absolute_time();
+    if (route == kNmxFinIgnore) return;   // completed by the lost-completion guard already
+    if (route == kNmxFinWorker && status == 0) {   // on the panel: how long it took after the arm, and the worker's hop after it
+        e->seenAt = at;
         nmxStage(kNmxStFlip, e->armAt, e->seenAt);
     }
     if (status == 0 && kind == 2) {
@@ -4392,6 +4419,11 @@ static void nmxFlipDone(void *ctx, unsigned long long cookie, int status)
     } else if (status == 0) OSAddAtomic64(1, &gCntNmxHome);
     else if (status == -1) OSAddAtomic64(1, &gCntNmxFlipLate);
     else OSAddAtomic64(1, &gCntNmxFlipAbort);
+    if (route == kNmxFinDirect) {
+        OSAddAtomic64(1, &gCntNmxFrames); OSAddAtomic64(1, &gCntNmxFinDirect);
+        _ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv(pipe, nullptr);
+        return;
+    }
     thread_call_enter(e->call);
 }
 // Arms a flip (op 2) or home (op 3) with nmxFlipDone as its completion: 1 = armed, the completion finishes the frame;
@@ -4673,6 +4705,18 @@ SYSCTL_PROC(_debug, OID_AUTO, nmxaccel_present_us, CTLTYPE_STRING | CTLFLAG_RW |
             "where a presented frame's time goes, us (n avg max): gap between presents, take (worker start), mark (GPU work), l2 "
             "(write-back), flip (armed -> on the panel), finish (worker hop), total (present -> done); write anything to reset");
 SYSCTL_INT(_debug, OID_AUTO, nmxaccel_depth, CTLFLAG_RW | CTLFLAG_LOCKED, &gNmxDepth, 0, "nmx-tahoe2: 2 = WindowServer may present one frame while another is in flight (queued behind it), 0 = one at a time");
+static int nmxaccel_finish_direct_sysctl SYSCTL_HANDLER_ARGS
+{
+    int v = gNmxFinishDirect;
+    int err = sysctl_handle_int(oidp, &v, 0, req);
+    if (err || !req->newptr) return err;
+    if (v != 0 && v != 1) return EINVAL;
+    gNmxFinishDirect = v;
+    return 0;
+}
+SYSCTL_PROC(_debug, OID_AUTO, nmxaccel_finish_direct, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, NULL, 0, nmxaccel_finish_direct_sysctl, "I",
+            "presentcost: 1 = a flip on the panel with no frame queued behind it completes on IntelXeFB's VBL thread (no worker hop); 0 = on the worker (default)");
+NVACCEL_CNT(nmxaccel_finish_direct_frames, gCntNmxFinDirect, "frames finished on IntelXeFB's VBL thread (nmxaccel_finish_direct)");
 NVACCEL_CNT(nmxaccel_async_queued,   gCntNmxQueued,      "presents that queued behind a frame still in flight past a refresh and a quarter");
 NVACCEL_CNT(nmxaccel_async_drop,     gCntNmxDrop,        "queued frames replaced by a newer one (never shown)");
 NVACCEL_CNT(nmxaccel_async_wait_us,  gCntNmxWaitUs,      "microseconds WindowServer's presents waited for the frame in flight");
@@ -4829,6 +4873,7 @@ static void nmxInstallSysctl()
     sysctl_register_oid(&sysctl__debug_nmxaccel_sv_cpu_waits); sysctl_register_oid(&sysctl__debug_nmxaccel_sv_cpu_wait_timeouts);
     sysctl_register_oid(&sysctl__debug_nmxaccel_async);          sysctl_register_oid(&sysctl__debug_nmxaccel_flip);
     sysctl_register_oid(&sysctl__debug_nmxaccel_async_frames);   sysctl_register_oid(&sysctl__debug_nmxaccel_present_us);   sysctl_register_oid(&sysctl__debug_nmxaccel_async_queued); sysctl_register_oid(&sysctl__debug_nmxaccel_depth);
+    sysctl_register_oid(&sysctl__debug_nmxaccel_finish_direct);   sysctl_register_oid(&sysctl__debug_nmxaccel_finish_direct_frames);
     sysctl_register_oid(&sysctl__debug_nmxaccel_async_drop);     sysctl_register_oid(&sysctl__debug_nmxaccel_async_wait_us);
     sysctl_register_oid(&sysctl__debug_nmxaccel_async_lost);     sysctl_register_oid(&sysctl__debug_nmxaccel_marks);
     sysctl_register_oid(&sysctl__debug_nmxaccel_mark_waits);     sysctl_register_oid(&sysctl__debug_nmxaccel_mark_timeouts);
@@ -4933,6 +4978,8 @@ static void nmxAutoArm(NVAccel *a)
     // and a moving layer both 180 frames/s at depth 0 and 2 (the 4 Nov gain, 122 -> 165 for a window drag, was with
     // slower frames).
     gNmxDepth = gSurfGpuOn && gNmxFlip ? nmxSetting("nmxdepth", "nmx-depth", 0) : 0;
+    // presentcost: boot-arg nmxfindirect=1 or NVRAM nmx-finish-direct=1 (debug.nmxaccel_finish_direct; off in SAFE settings)
+    gNmxFinishDirect = gSurfGpuOn && gNmxFlip && nmxSetting("nmxfindirect", "nmx-finish-direct", 0) == 1 ? 1 : 0;
     if (!gNvAccelArmed || !gNvIop) {
         gNmxAutoState = -3;
         char m[128];

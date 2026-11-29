@@ -403,15 +403,17 @@ run_to 10 kmutil showloaded --list-only > "$TMPBASE/.kexts" 2>/dev/null
 } > "$F"
 INTELXE_SYSCTLS="state stats sensors vram surfvram_stats display_irqs step irq video hugepages range_inval unbind_async rc6 gucrc
 fw_hold slpc_min slpc_max slpc_strategy slpc_profile slpc_ignore_eff media_slpc ctx_policies rc_yield job_timeout_ms
-surfvram surfvram_mb freq freq_manual gt_reset dumpexec"
+surfvram surfvram_mb freq freq_manual gt_reset dumpexec l2flush_fw l2flush_us"
 INTELXEFB_SYSCTLS="intelxefb_dpms intelxefb_hwcursor intelxefb_vbl_precise intelxefb_vrr_lfc intelxefb_vrr_vbl intelxefb_vrr_tick_us
-intelxefb_vrr_floor_hz intelxefb_vrr_pace_lo_pct intelxefb_vrr_pace_hi_pct intelxefb_vrrlog_on intelxefb_pacing"
+intelxefb_vrr_floor_hz intelxefb_vrr_pace_lo_pct intelxefb_vrr_pace_hi_pct intelxefb_vrrlog_on intelxefb_pacing
+intelxefb_flip_first"
 NMX_SYSCTLS="nmxaccel_headless nmxaccelfb nmxaccel_iop nmxaccel_async nmxaccel_flip nmxaccel_gamma nmxaccel_gamma_loads
 nmxaccel_gamma_fail nmxaccel_color_unhandled nmxaccel_scanout_copies nmxaccel_copy_forwards nmxaccel_mark_wait_max_us
 nmxaccel_iop_ok nmxaccel_iop_fail nmxaccel_iop_empty nmxaccel_iop_blank nmxaccel_iop_copy_us nmxaccel_flips
 nmxaccel_flip_late nmxaccel_flip_refused nmxaccel_async_frames nmxaccel_async_drop nmxaccel_async_lost
 nmxaccel_marks nmxaccel_mark_waits nmxaccel_mark_timeouts nmxaccel_vrr_tx nmxaccel_vrr_bad nmxaccel_present_us
-nmxaccel_flip_unbound nmxaccel_vbl_due nmxaccel_vbl_nophase nmxaccel_vbl_miss nmxaccel_vbl_boost_fail nmxaccel_idle_boosts"
+nmxaccel_flip_unbound nmxaccel_vbl_due nmxaccel_vbl_nophase nmxaccel_vbl_miss nmxaccel_vbl_boost_fail nmxaccel_idle_boosts
+nmxaccel_depth nmxaccel_finish_direct nmxaccel_finish_direct_frames nmxaccel_flip_l2fail"
 # root-only, read side has no effect (never: intelxefb_thumb/crop = screen contents, peek/poke/dpcd, execlog)
 ROOT_SYSCTLS="debug.intelxe.g2h debug.intelxefb_mode debug.intelxefb_vrr debug.intelxefb_irq debug.intelxefb_vrr_modes
 debug.intelxefb_link debug.intelxefb_vrrinfo debug.intelxefb_linklog"

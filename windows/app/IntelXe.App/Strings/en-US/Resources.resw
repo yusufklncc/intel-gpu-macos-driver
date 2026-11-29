@@ -135,7 +135,7 @@
   <data name="Efi_Stage4_Item3" xml:space="preserve"><value>1 added to Misc &gt; Security &gt; ExposeSensitiveData, so that macOS tools find the EFI OpenCore booted from</value></data>
   <data name="Efi_Stage4_Item4" xml:space="preserve"><value>On a 12th-14th gen Intel CPU with efficiency cores: HybridPM.kext, right below Lilu.kext</value></data>
   <data name="Efi_Acpi" xml:space="preserve"><value>The card's ACPI path</value></data>
-  <data name="Efi_Acpi_None" xml:space="preserve"><value>The card's bridge has no ACPI name</value></data>
+  <data name="Efi_Acpi_None" xml:space="preserve"><value>Neither the card's bridge nor the root port above it has an ACPI name</value></data>
   <data name="Efi_HybridPM" xml:space="preserve"><value>HybridPM.kext needed</value></data>
   <data name="Efi_HybridPM_Yes" xml:space="preserve"><value>Yes ({0})</value></data>
   <data name="Efi_HybridPM_No" xml:space="preserve"><value>No</value></data>
@@ -293,6 +293,7 @@
   <data name="Eng_Step_AddEntry" xml:space="preserve"><value>Kernel &gt; Add: add {0} ({1})</value></data>
   <data name="Eng_Step_DisableEarlier" xml:space="preserve"><value>Kernel &gt; Add, item {0} ({1}, the earlier name of {2}): Enabled true -&gt; false (only one of the two may load)</value></data>
   <data name="Eng_Step_SsdtAdapted" xml:space="preserve"><value>EFI/OC/{0} (the package's table adapted to this card's port: names {1} instead of {2})</value></data>
+  <data name="Eng_Step_SsdtAdapted3" xml:space="preserve"><value>EFI/OC/{0} (the package's table adapted with 3 levels to this card's port, which has no ACPI name: declares it as {1}, _ADR {2}, in the root port {3} instead of naming {4})</value></data>
   <data name="Eng_Step_SsdtNames" xml:space="preserve"><value>EFI/OC/{0} (names {1}, this card's port)</value></data>
   <data name="Eng_Step_AddSsdt" xml:space="preserve"><value>ACPI &gt; Add: add {0} (Enabled)</value></data>
   <data name="Eng_Step_BootPath" xml:space="preserve"><value>{0}: {1} -&gt; {2} (OpenCore then records which EFI it booted from, for IntelXe Manager and efi.sh on macOS)</value></data>
@@ -316,7 +317,7 @@
   <data name="Eng_Step_Remove" xml:space="preserve"><value>EFI/OC/{0} (it was not there before)</value></data>
   <data name="Eng_Note_NoSums" xml:space="preserve"><value>The package has no SHA256SUMS: its files are not checked.</value></data>
   <data name="Eng_Note_SsdtUnconfirmed" xml:space="preserve"><value>Not added: {0}. Add it only after macOS is installed and install.sh --apply has run (stage 3), and only for your card's ACPI path: the package's table is for {1} (for another path it is adapted to that one). Check the path in Device Manager (the B580 &gt; Properties &gt; Details &gt; Location paths), correct the path box above if needed and tick the box under it (stage 4, step 2 of README-INSTALL.md). {2}</value></data>
-  <data name="Eng_Note_SsdtNoName" xml:space="preserve"><value>Not added: {0}. The B580's upstream port has no ACPI name on this board; the table needs one more bridge level (stage 4, step 2 of README-INSTALL.md; please open an issue).</value></data>
+  <data name="Eng_Note_SsdtNoName" xml:space="preserve"><value>Not added: {0}. The B580's upstream port has no ACPI name on this board, and neither has the PCI bridge above it; the table would need more than one more bridge level (stage 4, step 2 of README-INSTALL.md; please open an issue).</value></data>
   <data name="Eng_Note_SsdtNotAdapted" xml:space="preserve"><value>Not added: {0}. The package's table is for {1}; the card's port here is {2}, and {3}. Put that path into SSDT-ARCOFF.dsl, compile it with iasl and copy it to EFI/OC/{4} (stage 4, step 2 of README-INSTALL.md); the plan then adds its entry.</value></data>
   <data name="Eng_Note_SsdtKept" xml:space="preserve"><value>Kept: EFI/OC/{0} differs from {1} but names this card's port ({2}): yours stays.</value></data>
   <data name="Eng_Note_HpmNotInPackage" xml:space="preserve"><value>Not added: {0}. This CPU ({1}) has efficiency cores and macOS holds it below its clocks, but this package has no {2} (it comes with 0.1.4 and later).</value></data>
@@ -372,7 +373,7 @@
   <data name="Eng_Kind_BootLog" xml:space="preserve"><value>boot logging</value></data>
   <data name="Eng_Kind_Change" xml:space="preserve"><value>change</value></data>
   <data name="Eng_Missing" xml:space="preserve"><value>missing</value></data>
-  <data name="Eng_Seen_NoName" xml:space="preserve"><value>Windows reports a Location path for the B580 here in which the card's port has no ACPI name.</value></data>
+  <data name="Eng_Seen_NoName" xml:space="preserve"><value>Windows reports a Location path for the B580 here in which neither the card's port nor the root port above it has an ACPI name.</value></data>
   <data name="Eng_Seen_Port" xml:space="preserve"><value>Windows reports the card's port here as {0}.</value></data>
   <data name="Eng_Adapt_NotPath" xml:space="preserve"><value>{0} is not an ACPI path that can be written into the table</value></data>
   <data name="Eng_Adapt_Layout" xml:space="preserve"><value>the package's {0} is not laid out as SSDT-ARCOFF.dsl builds it</value></data>

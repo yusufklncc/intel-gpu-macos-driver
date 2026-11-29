@@ -135,7 +135,7 @@
   <data name="Efi_Stage4_Item3" xml:space="preserve"><value>Misc &gt; Security &gt; ExposeSensitiveData'ya 1 eklenir; böylece macOS araçları OpenCore'un açıldığı EFI'yi bulur</value></data>
   <data name="Efi_Stage4_Item4" xml:space="preserve"><value>Verimlilik çekirdekli 12.-14. nesil Intel işlemcide: HybridPM.kext, Lilu.kext'in hemen altına</value></data>
   <data name="Efi_Acpi" xml:space="preserve"><value>Kartın ACPI yolu</value></data>
-  <data name="Efi_Acpi_None" xml:space="preserve"><value>Kartın köprüsünün ACPI adı yok</value></data>
+  <data name="Efi_Acpi_None" xml:space="preserve"><value>Ne kartın köprüsünün ne de üstündeki kök portun ACPI adı var</value></data>
   <data name="Efi_HybridPM" xml:space="preserve"><value>HybridPM.kext gerekli mi</value></data>
   <data name="Efi_HybridPM_Yes" xml:space="preserve"><value>Evet ({0})</value></data>
   <data name="Efi_HybridPM_No" xml:space="preserve"><value>Hayır</value></data>
@@ -293,6 +293,7 @@
   <data name="Eng_Step_AddEntry" xml:space="preserve"><value>Kernel &gt; Add: {0} eklenir ({1})</value></data>
   <data name="Eng_Step_DisableEarlier" xml:space="preserve"><value>Kernel &gt; Add, öğe {0} ({1}, {2} kext'inin eski adı): Enabled true -&gt; false (ikisinden yalnızca biri yüklenebilir)</value></data>
   <data name="Eng_Step_SsdtAdapted" xml:space="preserve"><value>EFI/OC/{0} (paketteki tablo bu kartın portuna uyarlandı: {2} yerine {1} adını taşır)</value></data>
+  <data name="Eng_Step_SsdtAdapted3" xml:space="preserve"><value>EFI/OC/{0} (paketteki tablo bu kartın ACPI adı olmayan portuna 3 düzeyle uyarlandı: {4} yerine {3} kök portunu adlandırır ve portu {1} (_ADR {2}) olarak tanımlar)</value></data>
   <data name="Eng_Step_SsdtNames" xml:space="preserve"><value>EFI/OC/{0} ({1} adını taşır: bu kartın portu)</value></data>
   <data name="Eng_Step_AddSsdt" xml:space="preserve"><value>ACPI &gt; Add: {0} eklenir (Enabled)</value></data>
   <data name="Eng_Step_BootPath" xml:space="preserve"><value>{0}: {1} -&gt; {2} (OpenCore böylece hangi EFI'den açıldığını kaydeder; macOS'ta IntelXe Manager ve efi.sh bunu kullanır)</value></data>
@@ -316,7 +317,7 @@
   <data name="Eng_Step_Remove" xml:space="preserve"><value>EFI/OC/{0} (önceden yoktu)</value></data>
   <data name="Eng_Note_NoSums" xml:space="preserve"><value>Pakette SHA256SUMS yok: dosyaları denetlenmiyor.</value></data>
   <data name="Eng_Note_SsdtUnconfirmed" xml:space="preserve"><value>Eklenmedi: {0}. Bunu yalnızca macOS kurulduktan ve install.sh --apply çalıştıktan sonra (3. aşama) ve yalnızca kartınızın ACPI yolu için ekleyin: paketteki tablo {1} içindir (başka bir yol için ona uyarlanır). Yolu Aygıt Yöneticisi'nde denetleyin (B580 &gt; Özellikler &gt; Ayrıntılar &gt; Konum yolları), gerekirse yukarıdaki yol kutusunu düzeltin ve altındaki kutuyu işaretleyin (README-INSTALL.md, 4. aşama, 2. adım). {2}</value></data>
-  <data name="Eng_Note_SsdtNoName" xml:space="preserve"><value>Eklenmedi: {0}. Bu anakartta B580'in üst portunun ACPI adı yok; tabloya bir köprü düzeyi daha gerekir (README-INSTALL.md, 4. aşama, 2. adım; lütfen bir issue açın).</value></data>
+  <data name="Eng_Note_SsdtNoName" xml:space="preserve"><value>Eklenmedi: {0}. Bu anakartta ne B580'in üst portunun ne de üstündeki PCI köprüsünün ACPI adı var; tabloya birden fazla ek köprü düzeyi gerekirdi (README-INSTALL.md, 4. aşama, 2. adım; lütfen bir issue açın).</value></data>
   <data name="Eng_Note_SsdtNotAdapted" xml:space="preserve"><value>Eklenmedi: {0}. Paketteki tablo {1} içindir; bu kartın portu burada {2} ve {3}. Bu yolu SSDT-ARCOFF.dsl'ye yazın, iasl ile derleyin ve EFI/OC/{4} klasörüne kopyalayın (README-INSTALL.md, 4. aşama, 2. adım); plan ondan sonra kaydını ekler.</value></data>
   <data name="Eng_Note_SsdtKept" xml:space="preserve"><value>Korundu: EFI/OC/{0}, {1} farklı ama bu kartın portunu ({2}) adlandırıyor: sizinki kalır.</value></data>
   <data name="Eng_Note_HpmNotInPackage" xml:space="preserve"><value>Eklenmedi: {0}. Bu işlemcinin ({1}) verimlilik çekirdekleri var ve macOS onu saat hızlarının altında tutar, ama bu pakette {2} yok (0.1.4 ve sonrasıyla gelir).</value></data>
@@ -372,7 +373,7 @@
   <data name="Eng_Kind_BootLog" xml:space="preserve"><value>açılış günlüğü</value></data>
   <data name="Eng_Kind_Change" xml:space="preserve"><value>değişiklik</value></data>
   <data name="Eng_Missing" xml:space="preserve"><value>yok</value></data>
-  <data name="Eng_Seen_NoName" xml:space="preserve"><value>Windows burada B580 için kartın portunun ACPI adı olmadığı bir konum yolu bildiriyor.</value></data>
+  <data name="Eng_Seen_NoName" xml:space="preserve"><value>Windows burada B580 için ne kartın portunun ne de üstündeki kök portun ACPI adı olduğu bir konum yolu bildiriyor.</value></data>
   <data name="Eng_Seen_Port" xml:space="preserve"><value>Windows bu kartın portunu burada {0} olarak bildiriyor.</value></data>
   <data name="Eng_Adapt_NotPath" xml:space="preserve"><value>{0}, tabloya yazılabilecek bir ACPI yolu değil</value></data>
   <data name="Eng_Adapt_Layout" xml:space="preserve"><value>paketteki {0}, SSDT-ARCOFF.dsl'nin derlediği düzende değil</value></data>

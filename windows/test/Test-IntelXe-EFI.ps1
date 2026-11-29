@@ -177,7 +177,9 @@ try {
     Check ($rules.Strings('cards.device_ids').Count -ge 1) "the rules: $($rules.Source), cards $($rules.Strings('cards.device_ids') -join ' ')"
     $levels = $rules.Int('cards.port_levels_above_gpu')
     Check ([IntelXeEfi.EfiFolder]::ConvertLocationPath('ACPI(_SB_)#ACPI(PC00)#ACPI(PEG1)#ACPI(PEGP)#PCI(0100)#PCI(0000)', $levels) -eq '\_SB.PC00.PEG1.PEGP') 'Location path: the shipped table''s port'
-    Check ([IntelXeEfi.EfiFolder]::ConvertLocationPath('ACPI(_SB_)#ACPI(PC00)#ACPI(PEG1)#PCI(0000)#PCI(0100)#PCI(0000)', $levels) -eq 'none') 'Location path with three PCI parts: none'
+    Check ([IntelXeEfi.EfiFolder]::ConvertLocationPath('ACPI(_SB_)#ACPI(PCI0)#ACPI(GPP8)#PCI(0000)#PCI(0100)#PCI(0000)', $levels) -eq '\_SB.PCI0.GPP8#PCI(0000)') 'Location path with three PCI parts (AMD B550): the root port and the unnamed port, three levels'
+    Check ([IntelXeEfi.EfiFolder]::NormalizeCard('\_sb_.pci0.gpp8#pci(0102)', $levels) -eq '\_SB.PCI0.GPP8#PCI(0102)') 'a three-level port typed by hand'
+    Check ([IntelXeEfi.EfiFolder]::ConvertLocationPath('ACPI(_SB_)#ACPI(PC00)#PCI(0100)#PCI(0000)#PCI(0100)#PCI(0000)', $levels) -eq 'none') 'Location path with four PCI parts (the root port unnamed too): none'
     Check ($rules.IsCardInstance('PCI\VEN_8086&DEV_E20B&SUBSYS_00000000&REV_00\4&1&0&0008') -and -not $rules.IsCardInstance('PCI\VEN_8086&DEV_E20D&SUBSYS_00000000&REV_00\4&1&0&0008')) 'the cards by their instance id: 8086:E20B yes, 8086:E20D no'
     if ($OnWindows) {
         Check ((Test-Admin) -is [bool]) 'Test-Admin runs'
@@ -303,7 +305,7 @@ try {
     # ---- SSDT-ARCOFF: the port ----
     $pp = Get-Plan 'driver' @('-CardAcpiPath', '\_SB.PC00.PEG0.PEGP')
     Check (-not (Test-Has $pp 'EFI/OC/ACPI/SSDT-ARCOFF.aml (names') -and (Test-Has $pp 'the card''s port here is \_SB.PC00.PEG0.PEGP')) 'another port: the table is not copied, and the note says why'
-    Check (Test-Has (Get-Plan 'driver' @('-CardAcpiPath', 'ACPI(_SB_)#ACPI(PC00)#ACPI(PEG1)#PCI(0000)#PCI(0100)#PCI(0000)')) 'has no ACPI name') 'a port without an ACPI name: says so'
+    Check (Test-Has (Get-Plan 'driver' @('-CardAcpiPath', 'ACPI(_SB_)#ACPI(PC00)#PCI(0100)#PCI(0000)#PCI(0100)#PCI(0000)')) 'has no ACPI name') 'a port and root port without an ACPI name: says so'
     $out = Get-Plan 'driver' @('-CardAcpiPath', 'PEG1 slot')
     Check ($script:code -ne 0 -and (Test-Has $out 'is not an ACPI path')) 'a wrong path is refused'
     [IO.File]::WriteAllBytes((Oc 'ACPI\SSDT-ARCOFF.aml'), [byte[]]([Text.Encoding]::ASCII.GetBytes('SSDT') + [byte[]](0x2f, 0x04) + [Text.Encoding]::ASCII.GetBytes('_SB_PC00PEG0PEGP my own build')))

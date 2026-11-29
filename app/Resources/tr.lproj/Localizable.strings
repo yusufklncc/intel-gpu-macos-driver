@@ -128,7 +128,12 @@
 "Not there" = "Yok";
 "Not checked: the EFI is not mounted" = "Denetlenmedi: EFI bağlı değil";
 "Missing" = "Yok";
-"The card's port has no ACPI name" = "Kartın bağlı olduğu portun ACPI adı yok";
+"Neither the card's port nor the root port above it has an ACPI name" = "Ne kartın bağlı olduğu portun ne de üstündeki kök portun ACPI adı var";
+"PCI bridge %@ under %@" = "%2$@ altındaki %1$@ PCI köprüsü";
+"%@ (no ACPI name; the table declares it: the package's table adapted with 3 levels)" = "%@ (ACPI adı yok; tablo onu tanımlar: paketteki tablo 3 seviyeyle uyarlanır)";
+"%@ (no ACPI name; the package's table is for \\_SB.PC00.PEG1.PEGP)" = "%@ (ACPI adı yok; paketteki tablo \\_SB.PC00.PEG1.PEGP için)";
+"The package's, adapted with 3 levels to this card's port" = "Paketteki tablo, bu kartın portuna 3 seviyeyle uyarlanmış";
+"Differs from the package's adapted with 3 levels to this card's port" = "Paketteki tablonun bu kartın portuna 3 seviyeyle uyarlanmış halinden farklı";
 "%@ (the package's table is for it)" = "%@ (paketteki tablo bunun için)";
 "%@ (the package's table is for \\_SB.PC00.PEG1.PEGP)" = "%@ (paketteki tablo \\_SB.PC00.PEG1.PEGP için)";
 "%@ (adapted to this card's port: the package's table is for \\_SB.PC00.PEG1.PEGP)" = "%@ (bu kartın portuna uyarlanır: paketteki tablo \\_SB.PC00.PEG1.PEGP için)";

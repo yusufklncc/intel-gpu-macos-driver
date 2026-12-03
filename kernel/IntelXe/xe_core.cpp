@@ -1158,6 +1158,17 @@ template <typename F> static int waitUntil(XeClientState *c, int64_t timeoutAbs,
 // on the primary GT; Wa_14022085890, G21 only, adds the media GT: mediaPcStart), max RP0, IGNORE_EFFICIENT_FREQUENCY = (min < RPe)
 // (pc_set_min_freq), STRATEGIES = SLPC_OPTIMIZED_STRATEGY_COMPUTE, POWER_PROFILE = base. Linux also caps min/max at
 // 2133 MHz (MERT_FREQ_CAP, Wa_22019338487) only until probe ends, and max at 2600 during L2 flushes; not done here.
+// ggttwa (checked in dl/linux-xe): the 2133 MHz cap is a bring-up window only. pc_set_mert_freq_cap (xe_guc_pc.c:1071-1097)
+// stashes min/max and caps them at every xe_guc_pc_start (:1320: probe, GT reset and resume through xe_uc_start), and
+// xe_gt_sanitize_freq (xe_gt.c:1059-1070) puts the stash back right after: do_gt_restart (xe_gt.c:916) and the end of
+// probe (xe_device.c:1081), or after the GSC load (xe_gsc.c:293) on a part with GSC firmware, which BMG is not
+// (XE_GSC_FIRMWARE_DEFS, xe_uc_fw.c:143-147: NVL, PTL, LNL, MTL). xe_guc_pc_raise_unslice (:878, before each GuC
+// upload) and xe_guc_pc_fini_hw (:1367, unload) only set the requested frequency. None of it is in force while work
+// runs, so IntelXe, which sets min/max once SLPC runs and leaves the GuC load at the power-on frequency, has nothing
+// to match. The 2600 MHz flush cap (xe_guc_pc_apply_flush_freq_limit, :999; needs_flush_freq_limit :985-991 = this
+// WA and RP0 > 2600) sits on the branch of xe_device_td_flush (xe_device.c:1274-1282) without Wa_16023588340: G21
+// (graphics 20.01) has that WA and flushes the L2 instead; graphics 20.02 (G31) has neither WA, so it takes the other
+// branch but needs_flush_freq_limit is false there: tdf_request_sync alone. No BMG variant gets the flush cap.
 static constexpr uint32_t slpcG = 0x1580000;
 static IOBufferMemoryDescriptor *gSlpcMem;
 static bool gSlpcUp;
@@ -1895,6 +1906,10 @@ int IntelXe::bringUp() {
 	say("bring-up\n");
 	int err = firstBatchSetupOnly();
 	if (err) return err;
+	{   // ggttwa: whether the GGTT writes so far (GuC, ADS, CT) were counted for Wa_22019338487, and on which GT
+		char b[256];
+		if (xeGgttWaString(b, sizeof b) > 0) say("%s", b);
+	}
 	if (!bar2) bar2 = pci->mapDeviceMemoryWithRegister(0x18, kIOMapWriteCombineCache);
 	if (!bar2) return ENXIO;
 	if (!forcewake(true)) return ETIMEDOUT;
@@ -11805,7 +11820,11 @@ int xeStatsString(char *out, size_t len) {
 	if (boost < 0 || (size_t)boost >= len) return head + video + uf + lr + cost + boost;
 	out += boost;
 	len -= (size_t)boost;
-	return head + video + uf + lr + cost + boost + snprintf(out, len,
+	const int gwa = xeGgttWaString(out, len);   // ggttwa
+	if (gwa < 0 || (size_t)gwa >= len) return head + video + uf + lr + cost + boost + gwa;
+	out += gwa;
+	len -= (size_t)gwa;
+	return head + video + uf + lr + cost + boost + gwa + snprintf(out, len,
 		"irqs %u (GT %u, display %u); G2H %u + media %u, FAST_REQUEST failures %u\n"
 		"waits: fallback wakeups %u, completed by the fallback (missed interrupt) %u; raced the wakeup %u, G2H read by the "
 		"fallback %u; interrupt identities not valid %u\n"

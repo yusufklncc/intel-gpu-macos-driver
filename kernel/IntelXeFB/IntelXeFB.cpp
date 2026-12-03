@@ -493,6 +493,16 @@ class IntelXeFramebuffer : public IOFramebuffer {
 		FBLOG("ggtt: no range allocator in IntelXe.kext (0x%x), %s used as before", (unsigned)rr, what);
 		return 0;
 	}
+	void (*fPteWriter)(volatile uint8_t *regs, uint32_t ggtt, uint64_t pte) = nullptr;
+	void pteWriterGet() {
+		IOService *b = intelxe();
+		struct { uint32_t version; void (*write)(volatile uint8_t *, uint32_t, uint64_t); } r = { 1, nullptr };
+		const OSSymbol *sym = OSSymbol::withCString("intelxeGgttPteWriter");
+		const IOReturn rr = (b && sym) ? b->callPlatformFunction(sym, false, &r, nullptr, nullptr, nullptr) : kIOReturnUnsupported;
+		if (sym) sym->release();
+		fPteWriter = rr == kIOReturnSuccess ? r.write : nullptr;
+		FBLOG("ggtt: entries written %s", fPteWriter ? "through IntelXe.kext (Wa_22019338487 counter)" : "here (IntelXe.kext has no writer)");
+	}
 	void ggttRelease() {
 		const OSSymbol *sym = OSSymbol::withCString("intelxeGgttFree");
 		for (int i = 0; i < fNumGgttHeld; i++) if (fIntelXe && sym) (void)fIntelXe->callPlatformFunction(sym, false, (void *)(uintptr_t)fGgttHeld[i], nullptr, nullptr, nullptr);
@@ -791,7 +801,13 @@ public:
 	int vrrInfo(char *buf, int len);
 	int pacingInfo(char *buf, int len);
 private:
-	void pteW(uint32_t ggtt, uint64_t v) { *(volatile uint64_t *)(fRegs + kGsm + (ggtt >> 12) * 8) = v; }
+	// ggttwa: each GGTT entry goes through IntelXe.kext's writer ("intelxeGgttPteWriter"), which counts it with IntelXe's
+	// own for Wa_22019338487 (a dummy GMD_ID write after every 1100 on BMG-G21, one counter for the GGTT as in Linux);
+	// an IntelXe.kext without it: written here, as before.
+	void pteW(uint32_t ggtt, uint64_t v) {
+		if (fPteWriter) fPteWriter(fRegs, ggtt, v);
+		else *(volatile uint64_t *)(fRegs + kGsm + (ggtt >> 12) * 8) = v;
+	}
 	uint32_t surfArmed() const { return rd(PLANE_SURF(fPipe)) & ~0xFFFu; }
 	uint32_t surfLive() const { return rd(PLANE_SURFLIVE(fPipe)) & ~0xFFFu; }
 	// Abandon the flip in flight (its frame will not be the one on the panel); vblFire reports it.
@@ -4145,6 +4161,7 @@ bool IntelXeFramebuffer::start(IOService *provider)
 	IODeviceMemory *ap = fPCI->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress2);
 	if (!fMMIO || !ap || fMMIO->getLength() < kGsm + 0x800000) { FBLOG("BAR0 or BAR2 is not available"); OSSafeReleaseNULL(fMMIO); return false; }
 	fRegs = (volatile uint8_t *)fMMIO->getVirtualAddress();
+	pteWriterGet();   // ggttwa: before the first GGTT entry this kext writes
 	if (!adoptFirmwareMode(ap->getPhysicalAddress(), ap->getLength())) { OSSafeReleaseNULL(fMMIO); fRegs = nullptr; return false; }
 	guardBegin();   // before anything that could take the machine down; published before the framebuffer is
 	probeEdid();

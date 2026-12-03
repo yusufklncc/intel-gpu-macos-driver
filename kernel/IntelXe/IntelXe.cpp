@@ -82,6 +82,7 @@ uint32_t xeGucSubmitVersion() {
 #include "xe_tlbinval.h"   // xeBindTlbFenceWrite (debug.intelxe.bind_tlb_fence)
 #include "xe_l2flush.h"   // presentcost: forcewake domains of the L2 flush
 #include "xe_waitlat.h"    // dispatchlat: the interrupt source choice (xeIrqFilterWanted)
+#include "xe_ggttwa.h"     // ggttwa: Wa_22019338487, the GGTT write counter
 #include "uapi/intelxe_bootguard.h"  // the boot guard's rules (shared with IntelXeFB.kext and tests/bootguard_test.cpp)
 
 OSDefineMetaClassAndStructors(IntelXe, IOService)
@@ -855,6 +856,12 @@ static int irqWakeHandler SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, irq_wake, CTLTYPE_INT | CTLFLAG_RW, &gIrqWake, 0, irqWakeHandler, "I",
 	"1 = wake waiters from the interrupt filter (dispatchlat; needs the filter source: -intelxe_irqfilter / NVRAM intelxe-irqfilter=1); 0 = from the work loop only (default)");
 SYSCTL_INT(_debug_intelxe, OID_AUTO, sync_spin_us, CTLFLAG_RW, &gSyncSpinUs, 0, "syncobj waits poll their seqnos this long before sleeping (us, 0 = off, max 1000; dispatchlat)");
+// debug.intelxe.ggtt_wa (ggttwa, xe_ggttwa.h): Wa_22019338487 as Linux applies it on BMG-G21's primary GT, a dummy write
+// to GMD_ID after every 1100 CPU writes of GGTT entries (IntelXe's and IntelXeFB's together). 1 (default, Linux), 0 off
+// for A/B tests; the boot-arg -intelxe_noggttwa starts it at 0. Read at every entry write, so it acts at once.
+int gGgttWa = 1;
+SYSCTL_INT(_debug_intelxe, OID_AUTO, ggtt_wa, CTLFLAG_RW, &gGgttWa, 0,
+	"Wa_22019338487: 1 = dummy GMD_ID write after every 1100 GGTT entry writes on graphics 20.01 (Linux, default; -intelxe_noggttwa: 0); 0 = off");
 static int waitLatStatsHandler SYSCTL_HANDLER_ARGS {
 	char buf[320];
 	const int n = xeWaitLatString(buf, sizeof buf);
@@ -889,7 +896,7 @@ static int dumpHandler SYSCTL_HANDLER_ARGS {
 		&sysctl__debug_intelxe_irq, &sysctl__debug_intelxe_unbind_async, &sysctl__debug_intelxe_bind_async, &sysctl__debug_intelxe_hugepages,
 		&sysctl__debug_intelxe_range_inval, &sysctl__debug_intelxe_tlb_op, &sysctl__debug_intelxe_ctx_policies, &sysctl__debug_intelxe_rc_yield, &sysctl__debug_intelxe_lrc_vram, &sysctl__debug_intelxe_usm,
 		&sysctl__debug_intelxe_job_timeout_ms, &sysctl__debug_intelxe_video, &sysctl__debug_intelxe_media_slpc, &sysctl__debug_intelxe_vcs_single,
-		&sysctl__debug_intelxe_nonpriv, &sysctl__debug_intelxe_direct_idle_us, &sysctl__debug_intelxe_irq_wake, &sysctl__debug_intelxe_sync_spin_us,
+		&sysctl__debug_intelxe_nonpriv, &sysctl__debug_intelxe_direct_idle_us, &sysctl__debug_intelxe_irq_wake, &sysctl__debug_intelxe_sync_spin_us, &sysctl__debug_intelxe_ggtt_wa,
 		&sysctl__debug_intelxe_surfvram, &sysctl__debug_intelxe_surfvram_mb, &sysctl__debug_intelxe_surfvram_wsfull, &sysctl__debug_intelxe_display_irqs,
 		&sysctl__debug_intelxe_freq, &sysctl__debug_intelxe_freq_manual, &sysctl__debug_intelxe_slpc_min,
 		&sysctl__debug_intelxe_slpc_max, &sysctl__debug_intelxe_slpc_ignore_eff, &sysctl__debug_intelxe_slpc_strategy,
@@ -989,6 +996,7 @@ bool IntelXe::start(IOService *provider) {
 	if (intelxeBootArg("IntelXe", "-intelxe_vcssingle", dummy, sizeof(dummy))) gVcsSingle = 1;   // rb7o: video queues on one engine
 	if (intelxeBootArg("IntelXe", "-intelxe_nowhitelist", dummy, sizeof(dummy))) gNonpriv = 0;   // rb7p: no NONPRIV slots (as rb7o)
 	if (intelxeBootArg("IntelXe", "-intelxe_unsafe_bindfence", dummy, sizeof(dummy))) gBindTlbFenceUnlock = true;   // rb8cost
+	if (intelxeBootArg("IntelXe", "-intelxe_noggttwa", dummy, sizeof(dummy))) gGgttWa = 0;   // ggttwa: Wa_22019338487 off
 	if (!IOService::start(provider) || gDev) return false;
 	// debug.intelxe.surfvram at boot: the personality's IntelXeSurfVramDefault (Info.plist: build.py --surfvram N), then the
 	// boot-arg intelxe_surfvram=N, which wins. Neither: 0 (off), as before. 0-3 as the sysctl takes them.
@@ -1125,6 +1133,7 @@ bool IntelXe::start(IOService *provider) {
 	sysctl_register_oid(&sysctl__debug_intelxe_direct_idle_us);
 	sysctl_register_oid(&sysctl__debug_intelxe_irq_wake);
 	sysctl_register_oid(&sysctl__debug_intelxe_sync_spin_us);
+	sysctl_register_oid(&sysctl__debug_intelxe_ggtt_wa);
 	sysctl_register_oid(&sysctl__debug_intelxe_waitlat_stats);
 	sysctl_register_oid(&sysctl__debug_intelxe_surfvram);
 	sysctl_register_oid(&sysctl__debug_intelxe_surfvram_mb);
@@ -1268,6 +1277,7 @@ void IntelXe::stop(IOService *provider) {
 	sysctl_unregister_oid(&sysctl__debug_intelxe_sensors_raw);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_jobtime_stats);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_waitlat_stats);
+	sysctl_unregister_oid(&sysctl__debug_intelxe_ggtt_wa);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_sync_spin_us);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_irq_wake);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_direct_idle_us);
@@ -1797,6 +1807,85 @@ uint32_t ggttRecCount() {   // GGTT mappings of system memory IntelXe keeps (rew
 	return n;
 }
 
+// ggttwa: every CPU write of a GGTT entry, IntelXe's and IntelXeFB's ("intelxeGgttPteWriter"), goes through
+// ggttPteWrite, which counts it for Wa_22019338487 (xe_ggttwa.h; Linux xe_ggtt_set_pte_and_flush, xe_ggtt.c:247-251) and
+// after every 1100th writes 0 to the primary GT's GMD_ID (graphics 20.01; xe_ggtt.c:184-215), so the gunit completes the
+// entry writes before it lets more through. One counter for the one GGTT, under gGgttWaLock, a spinlock taken around
+// each entry write and its count (IntelXe maps under gGgttLock, ggttClear and IntelXeFB under their own locks: this is
+// the one place they all pass, as Linux's ggtt->lock). The rule comes from GMD_ID, read through the same BAR0 mapping at
+// the first write that finds the card answering (all ones: not yet); before that, writes are counted without a dummy
+// write. regs: the caller's BAR0 mapping (IntelXe's bar0 or IntelXeFB's own; both uncached, so the dummy write stays
+// after the entry write).
+static IOSimpleLock *gGgttWaLock;
+static XeGgttWaRule gGgttWaRule;
+static bool gGgttWaRuleRead;
+static uint32_t gGgttWaGmd[2];          // the GMD_ID values the rule came from (graphics, media)
+static XeGgttWaCount gGgttWaCnt;
+static uint64_t gGgttWaFbWrites;        // of gGgttWaCnt.writes, IntelXeFB's
+static void ggttPteWriteLocked(volatile uint8_t *regs, uint32_t ggtt, uint64_t pte) {
+	if (!gGgttWaRuleRead) {
+		const uint32_t g = *reinterpret_cast<volatile uint32_t *>(regs + kXeGgttWaGmdId);
+		const uint32_t m = *reinterpret_cast<volatile uint32_t *>(regs + kXeGgttWaMediaGt + kXeGgttWaGmdId);
+		if (g && g != ~0u) {
+			auto ver = [](uint32_t v) { return (v >> 22) * 100 + ((v >> 14) & 0xff); };
+			const bool mediaGt = m && m != ~0u && ver(m) >= 1300;
+			gGgttWaRule = xeGgttWaRule(ver(g), mediaGt ? ver(m) : 0, m & 0x3f, mediaGt, false);
+			gGgttWaGmd[0] = g;
+			gGgttWaGmd[1] = m;
+			gGgttWaRuleRead = true;
+		}
+	}
+	*reinterpret_cast<volatile uint64_t *>(regs + 0x800000 + (uint64_t)(ggtt >> 12) * 8) = pte;
+	if (xeGgttWaTick(&gGgttWaCnt, gGgttWa ? gGgttWaRule.every : 0))
+		*reinterpret_cast<volatile uint32_t *>(regs + gGgttWaRule.gtBase + kXeGgttWaGmdId) = 0;
+}
+static void ggttPteWrite(volatile uint8_t *regs, uint32_t ggtt, uint64_t pte) {
+	if (!gGgttWaLock) {   // never: allocated at kext start
+		*reinterpret_cast<volatile uint64_t *>(regs + 0x800000 + (uint64_t)(ggtt >> 12) * 8) = pte;
+		return;
+	}
+	const IOInterruptState is = IOSimpleLockLockDisableInterrupt(gGgttWaLock);
+	ggttPteWriteLocked(regs, ggtt, pte);
+	IOSimpleLockUnlockEnableInterrupt(gGgttWaLock, is);
+}
+// IntelXeFB's entry writes ("intelxeGgttPteWriter", IntelXeClient.cpp): the same counter, counted apart as well
+void xeGgttPteWriteFb(volatile uint8_t *regs, uint32_t ggtt, uint64_t pte) {
+	if (!gGgttWaLock) return ggttPteWrite(regs, ggtt, pte);
+	const IOInterruptState is = IOSimpleLockLockDisableInterrupt(gGgttWaLock);
+	ggttPteWriteLocked(regs, ggtt, pte);
+	gGgttWaFbWrites++;
+	IOSimpleLockUnlockEnableInterrupt(gGgttWaLock, is);
+}
+bool xeGgttWaInit() {
+	if (!gGgttWaLock) gGgttWaLock = IOSimpleLockAlloc();
+	return gGgttWaLock != nullptr;
+}
+void xeGgttWaFini() {
+	if (gGgttWaLock) IOSimpleLockFree(gGgttWaLock);
+	gGgttWaLock = nullptr;
+}
+// The debug.intelxe.stats line
+int xeGgttWaString(char *out, size_t len) {
+	XeGgttWaRule r = {};
+	XeGgttWaCount c = {};
+	uint64_t fb = 0;
+	bool read = false;
+	uint32_t g = 0;
+	if (gGgttWaLock) {
+		const IOInterruptState is = IOSimpleLockLockDisableInterrupt(gGgttWaLock);
+		r = gGgttWaRule;
+		c = gGgttWaCnt;
+		fb = gGgttWaFbWrites;
+		read = gGgttWaRuleRead;
+		g = gGgttWaGmd[0];
+		IOSimpleLockUnlockEnableInterrupt(gGgttWaLock, is);
+	}
+	return snprintf(out, len, "GGTT Wa_22019338487 (debug.intelxe.ggtt_wa %d): %s (GMD_ID 0x%08x); entry writes %llu "
+		"(IntelXeFB %llu), dummy GMD_ID writes %llu, count %u\n", gGgttWa, !read ? "GMD_ID not read yet" : !r.every
+		? "not this IP" : r.gtBase ? "media GT, every 63" : "primary GT, every 1100", g, (unsigned long long)c.writes,
+		(unsigned long long)fb, (unsigned long long)c.dummies, c.count);
+}
+
 // GGTT PTEs live at BAR0 + 8 MB (xe_ggtt_init_early), 8 bytes per 4 KB page: device address | PRESENT, PAT index 2 (Xe2
 // WB, 2-way coherent: XE_CACHE_WB) in bits 52/53 (xelpg_ggtt_pte_flags). Then the MMIO GGTT TLB invalidation that
 // send_tlb_inval_ggtt uses on graphics 20 while GuC is not running (on the given GT's registers).
@@ -1830,7 +1919,8 @@ int IntelXe::ggttMap(IOBufferMemoryDescriptor *mem, uint32_t ggtt, uint32_t gt, 
 	rec.dpa = 0;
 	rec.len = 0;
 	int err = rec.dma.n || rec.dma.map(mem) ? 0 : EFAULT;
-	volatile uint64_t *gsm = reinterpret_cast<volatile uint64_t *>(bar0->getVirtualAddress() + 0x800000);
+	volatile uint8_t *regs = reinterpret_cast<volatile uint8_t *>(bar0->getVirtualAddress());
+	volatile uint64_t *gsm = reinterpret_cast<volatile uint64_t *>(regs + 0x800000);
 	for (IOByteCount off = 0; off < mem->getLength() && !err; off += 4096) {
 		uint64_t pa = 0, run = 0;
 		if (!rec.dma.lookup(off, &pa, &run) || (pa & 0xfff) || pa >= xePlatformDmaLimit(gXePlat)) {
@@ -1838,7 +1928,7 @@ int IntelXe::ggttMap(IOBufferMemoryDescriptor *mem, uint32_t ggtt, uint32_t gt, 
 			err = EFAULT;
 			break;
 		}
-		gsm[(ggtt + off) >> 12] = pa | 1 | (1ull << 53);
+		ggttPteWrite(regs, (uint32_t)(ggtt + off), pa | 1 | (1ull << 53));
 	}
 	if (err) {
 		rec.dma.unmap();
@@ -1889,8 +1979,9 @@ int IntelXe::ggttMapVram(uint64_t dpa, uint32_t len, uint32_t ggtt, uint32_t gt,
 	rec.uc = uc;
 	// PAT index 2 (WB), or 3 (XE_CACHE_NONE on Xe2, for XE_BO_FLAG_NEEDS_UC: the GuC's UM queues): bits 52 / 53
 	const uint64_t pat = uc ? 3ull << 52 : 1ull << 53;
-	volatile uint64_t *gsm = reinterpret_cast<volatile uint64_t *>(bar0->getVirtualAddress() + 0x800000);
-	for (uint32_t off = 0; off < len; off += 4096) gsm[(ggtt + off) >> 12] = (dpa + off) | 1 | 2 | pat;
+	volatile uint8_t *regs = reinterpret_cast<volatile uint8_t *>(bar0->getVirtualAddress());
+	volatile uint64_t *gsm = reinterpret_cast<volatile uint64_t *>(regs + 0x800000);
+	for (uint32_t off = 0; off < len; off += 4096) ggttPteWrite(regs, ggtt + off, (dpa + off) | 1 | 2 | pat);
 	IOLockUnlock(gGgttLock);
 	(void)gsm[(ggtt >> 12)];
 	// rb8d: xe_ggtt.c xe_ggtt_insert_bo of an XE_BO_FLAG_GGTT_INVALIDATE BO (an LRC, the CT) invalidates and waits
@@ -1917,8 +2008,9 @@ void IntelXe::ggttInvalidate(uint32_t gt) {
 // out again, as ggtt_node_remove -> xe_ggtt_invalidate does for an XE_BO_FLAG_GGTT_INVALIDATE BO (an LRC); not with
 // gResLock held (the callers drop it first).
 void IntelXe::ggttClear(uint32_t ggtt, uint32_t len, uint32_t gt) {
-	volatile uint64_t *gsm = reinterpret_cast<volatile uint64_t *>(bar0->getVirtualAddress() + 0x800000);
-	for (uint32_t off = 0; off < len; off += 4096) gsm[(ggtt + off) >> 12] = 0;
+	volatile uint8_t *regs = reinterpret_cast<volatile uint8_t *>(bar0->getVirtualAddress());
+	volatile uint64_t *gsm = reinterpret_cast<volatile uint64_t *>(regs + 0x800000);
+	for (uint32_t off = 0; off < len; off += 4096) ggttPteWrite(regs, ggtt + off, 0);
 	(void)gsm[ggtt >> 12];
 	xeGgttInvalWait(xeGgttInvalidate(gt));
 	if (!gGgttLock) return;
@@ -3386,7 +3478,7 @@ int IntelXe::vramTest() {
 	volatile uint32_t *cpu = v + dpa / 4;
 	cpu[0] = 0;
 	asm volatile("sfence" : : : "memory");
-	reinterpret_cast<volatile uint64_t *>(bar0->getVirtualAddress() + 0x800000)[vramG >> 12] = dpa | 1 | 1ull << 1 | 1ull << 53;
+	ggttPteWrite(reinterpret_cast<volatile uint8_t *>(bar0->getVirtualAddress()), vramG, dpa | 1 | 1ull << 1 | 1ull << 53);
 	wr(PVC_GUC_TLB_INV_DESC1, 1u << 6);
 	wr(PVC_GUC_TLB_INV_DESC0, 1u << 0);
 	auto *target = reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(miscMem->getBytesNoCopy()) + targetOff);
@@ -4077,6 +4169,7 @@ kern_return_t IntelXe_stop(kmod_info_t *, void *);
 kern_return_t IntelXe_start(kmod_info_t *, void *) {
 	bool ok = true;
 	for (IOLock **l : kLocks) ok = (*l = IOLockAlloc()) && ok;
+	ok = xeGgttWaInit() && ok;
 	if (ok && xeCoreInit()) return KERN_SUCCESS;
 	IntelXe_stop(nullptr, nullptr);
 	return KERN_FAILURE;
@@ -4085,6 +4178,7 @@ kern_return_t IntelXe_stop(kmod_info_t *, void *) {
 	if (gDev) return KERN_FAILURE;
 	if (!xeFdFini()) return KERN_FAILURE;   // rb7t: an object fd is still open (its d_close is ours to answer)
 	xeCoreFini();
+	xeGgttWaFini();
 	for (IOLock **l : kLocks)
 		if (*l) {
 			IOLockFree(*l);

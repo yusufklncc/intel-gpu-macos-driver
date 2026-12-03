@@ -1176,8 +1176,9 @@ static int nvmtl_managed_sysmem(void)
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("NVMTL_MANAGED_SYSMEM");
-        on = e && e[0] == '1';
-        if (e || on) nvlog("buffers: Managed buffers %s (NVMTL_MANAGED_SYSMEM=%s)", on ? "go to mapped system memory" : "keep VRAM + shadow", e ? e : "unset");
+        on = e ? (e[0] == '1') : nvmtl_vk_is_integrated();
+        if (e || on) nvlog("buffers: Managed buffers %s (%s)", on ? "go to mapped system memory" : "keep VRAM + shadow",
+                           e ? e : "integrated GPU default");
     }
     return on;
 }
@@ -2744,8 +2745,8 @@ static void nvmtl_log_compute_descriptor(MTLComputePipelineDescriptor *d) {
     nvlog("recommendedMaxWorkingSetSize -> %llu MB", (unsigned long long)(ws >> 20));
     return ws;
 }
-- (BOOL)hasUnifiedMemory { return NO; }
-- (uint64_t)dedicatedMemorySize { return nvmtl_vk_vram_bytes(); }
+- (BOOL)hasUnifiedMemory { (void)nvmtl_vk_init(); return nvmtl_vk_is_integrated() ? YES : NO; }
+- (uint64_t)dedicatedMemorySize { (void)nvmtl_vk_init(); return nvmtl_vk_is_integrated() ? 0 : nvmtl_vk_vram_bytes(); }
 
 // Metal's own answer when it has one (an "AAPL,slot-name" above the accelerator, or a GPU the kext calls removable);
 // otherwise the PCIe topology (nvmtl_pcie_place_of): a tunnelled GPU is external, one below a port with a slot is in a

@@ -15,6 +15,9 @@
 #include <stdint.h>
 #include <stdatomic.h>
 #include <math.h>
+#include <os/lock.h>
+#include <sys/sysctl.h>
+#include <time.h>
 #define VK_NO_PROTOTYPES 1
 #include <vulkan/vulkan.h>
 #include "nvmtl_vk.h"
@@ -174,6 +177,36 @@ static void nvmtl_vk_budget_charge(uint64_t bytes)
     g_budget_delta += (bytes + 65535ull) & ~65535ull;
 }
 static uint64_t g_vram_bytes, g_sys_bytes, g_spilled;
+static int g_integrated;   /* VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU (M7: unified memory switch) */
+int nvmtl_vk_is_integrated(void) { return g_integrated; }
+static int nvmtl_igpu_ccs_on(void)
+{
+    static int env = -2;
+    if (env == -2) {
+        const char *e = getenv("NVMTL_IGPU_CCS");
+        env = (e && e[0]) ? (e[0] == '1' ? 1 : 0) : -1;
+    }
+    if (env >= 0) return env;
+    /* No explicit env override: poll kernel debug.intelxe.sys_flat_ccs once per second (0 off, 1 kernel ready for
+       NVMTL_IGPU_CCS=1 opt-in tests, 2 live opt-in for WindowServer and apps). */
+    static uint64_t next;
+    static int cached, said = -1;
+    static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT;
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    os_unfair_lock_lock(&lk);
+    if (now >= next) {
+        next = now + 1000000000ull;
+        int v = 0; size_t sz = sizeof v;
+        cached = (sysctlbyname("debug.intelxe.sys_flat_ccs", &v, &sz, NULL, 0) == 0 && v >= 2);
+        if (cached != said) {
+            said = cached;
+            nvlog("vk: iGPU flat CCS (debug.intelxe.sys_flat_ccs=%d) -> %s", v, cached ? "ON" : "off");
+        }
+    }
+    const int r = cached;
+    os_unfair_lock_unlock(&lk);
+    return r;
+}
 static int g_budget_ext;
 static int g_rt;
 static int g_bary;  /* VK_KHR_fragment_shader_barycentric with fragmentShaderBarycentric: backs the barycentric claim */
@@ -919,6 +952,10 @@ static int nvmtl_vk_initialize(void)
     VkPhysicalDevice pds[8]; if (n > 8) n = 8; pvkEnumeratePhysicalDevices(g_inst, &n, pds); g_pdev = pds[0];
     VkPhysicalDeviceProperties pp; pvkGetPhysicalDeviceProperties(g_pdev, &pp);
     snprintf(g_name, sizeof g_name, "%s", pp.deviceName);
+    g_integrated = (pp.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+    if (g_integrated)
+        nvlog("vk: integrated GPU detected (%s, deviceType=%u) — unified memory mode ON (iGPU CCS %s)",
+              g_name, pp.deviceType, nvmtl_igpu_ccs_on() ? "ON" : "off");
     g_lim = pp.limits;
     { VkPhysicalDeviceShaderSMBuiltinsPropertiesNV sm = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SM_BUILTINS_PROPERTIES_NV };
       VkPhysicalDeviceProperties2 p2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &sm };
@@ -1441,6 +1478,23 @@ void nvmtl_vk_pubcaps(uint32_t *color_samples, uint32_t *depth_samples, uint64_t
 
 static int memtype(uint32_t bits, VkMemoryPropertyFlags want)
 {
+    if (g_integrated) {
+        if (want & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
+            /* Unified memory (LNL): prefer WB 2-way coherent (HOST_CACHED) over uncached WC for CPU-visible buffers */
+            const VkMemoryPropertyFlags cached = want | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+            for (uint32_t i = 0; i < g_memp.memoryTypeCount; i++)
+                if ((bits & (1u << i)) && (g_memp.memoryTypes[i].propertyFlags & cached) == cached) return (int)i;
+        } else if ((want & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) && !nvmtl_igpu_ccs_on()) {
+            /* Avoid flat-CCS compressed DEVICE_LOCAL-only type on integrated Xe2 until M4 kernel CCS clear is enabled;
+               pick uncompressed DEVICE_LOCAL|HOST_VISIBLE (WC, type 1 on LNL) for private GPU resources */
+            const VkMemoryPropertyFlags uncomp = want | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+            for (uint32_t i = 0; i < g_memp.memoryTypeCount; i++)
+                if ((bits & (1u << i)) && (g_memp.memoryTypes[i].propertyFlags & uncomp) == uncomp) return (int)i;
+        }
+        for (uint32_t i = 0; i < g_memp.memoryTypeCount; i++)
+            if ((bits & (1u << i)) && (g_memp.memoryTypes[i].propertyFlags & want) == want) return (int)i;
+        return -1;
+    }
     if (want & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
         for (uint32_t i = 0; i < g_memp.memoryTypeCount; i++)
             if ((bits & (1u << i)) && (g_memp.memoryTypes[i].propertyFlags & want) == want
@@ -1492,6 +1546,7 @@ static int bar1_on(void)
    whatever the Shared policy (bar1_on) says, within the same BAR budget */
 static int bar1_memtype_for(uint32_t bits, VkDeviceSize size, int force)
 {
+    if (g_integrated) return -1;   /* unified memory: no discrete BAR1 aperture; memtype() picks HOST_CACHED */
     if (!force) {
         if (g_bar1_off) return -1;
         if (!bar1_on()) { g_bar1_off = 1; return -1; }
@@ -1700,6 +1755,10 @@ static int nvmtl_vk_sparse_bind(VkBuffer b, int unbind_first, VkDeviceMemory mem
 }
 static int nvmtl_vk_sysmem_type(uint32_t bits)
 {
+    if (g_integrated) {
+        int mt = memtype(bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        return mt >= 0 ? mt : memtype(bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    }
     for (uint32_t k = 0; k < g_memp.memoryTypeCount; k++)
         if ((bits & (1u << k)) && !(g_memp.memoryTypes[k].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) return (int)k;
     return -1;
@@ -1768,7 +1827,7 @@ static int nvmtl_vk_buffer_create_body(size_t size, int host_visible, nvk_buffer
     memset(out, 0, sizeof *out); out->size = size;
     if (host_visible != 3 && bpark_take(size, host_visible, out) == 0) return 0;
     memset(out, 0, sizeof *out); out->size = size;
-    if (!host_visible && size >= (1u << 20) && nvmtl_vk_sparse_on() && nvmtl_vk_buffer_create_sparse(size, out) == 0) return 0;
+    if (!g_integrated && !host_visible && size >= (1u << 20) && nvmtl_vk_sparse_on() && nvmtl_vk_buffer_create_sparse(size, out) == 0) return 0;
     memset(out, 0, sizeof *out); out->size = size;
     VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, size,
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
@@ -2316,6 +2375,14 @@ static __thread int t_in_reclaim;
 static uint64_t g_res1_calls, g_res1_credit, g_res1_seen_free, g_res1_admit;
 static int nvmtl_vk_vram_wall(uint64_t want, uint64_t *freev_out, uint64_t *bud_out, uint64_t *used_out, int *measured_out)
 {
+    if (g_integrated) {
+        const uint64_t card = nvmtl_vk_vram_bytes();
+        if (freev_out) *freev_out = card;
+        if (bud_out) *bud_out = card;
+        if (used_out) *used_out = g_vram_bytes;
+        if (measured_out) *measured_out = 0;
+        return 0;
+    }
     uint64_t fv = 0, bd = 0, us = 0; int ms = 0;
     int gate = nvmtl_vk_vram_wall0(want, &fv, &bd, &us, &ms);
     if (fv > g_res1_seen_free) { uint64_t up = fv - g_res1_seen_free; g_res1_credit = g_res1_credit > up ? g_res1_credit - up : 0; }
@@ -2360,6 +2427,14 @@ static int nvmtl_vk_vram_wall(uint64_t want, uint64_t *freev_out, uint64_t *bud_
 }
 static int nvmtl_vk_vram_wall0(uint64_t want, uint64_t *freev_out, uint64_t *bud_out, uint64_t *used_out, int *measured_out)
 {
+    if (g_integrated) {
+        const uint64_t card = nvmtl_vk_vram_bytes();
+        if (freev_out) *freev_out = card;
+        if (bud_out) *bud_out = card;
+        if (used_out) *used_out = g_vram_bytes;
+        if (measured_out) *measured_out = 0;
+        return 0;
+    }
     uint64_t bud = 0, used = 0;
     int measured = nvmtl_vk_vram_budget(&bud, &used);
     uint64_t card = nvmtl_vk_vram_bytes();
@@ -2412,6 +2487,14 @@ static uint64_t nvmtl_vk_ws_reserve(void)
 }
 uint64_t nvmtl_vk_recommended_working_set(void)
 {
+    if (nvmtl_vk_init()) return 2ull << 30;
+    if (g_integrated) {
+        const uint64_t card = nvmtl_vk_vram_bytes();
+        const uint64_t w = card > (2ull << 30) ? card - (2ull << 30) : (card ? card : (2ull << 30));
+        static int said; if (!said++) nvlog("working set (integrated): unified heap %llu MB -> recommending %llu MB",
+            (unsigned long long)(card >> 20), (unsigned long long)(w >> 20));
+        return w;
+    }
     uint64_t limit = nvmtl_vk_working_set();
     const uint64_t card = nvmtl_vk_vram_bytes();
     /* Intel (ANV): the formula above keeps back NVMTL_VRAM_NONIMAGE, 2.6 GB that NVK spent outside images on the cards
@@ -2849,7 +2932,7 @@ int nvmtl_vk_scanout_buffer(size_t size, nvk_buffer *out, uint64_t *va, int visi
     int mt = -1;
     for (uint32_t i = 0; i < g_memp.memoryTypeCount && mt < 0; i++)
         if ((allowed & (1u << i)) && (g_memp.memoryTypes[i].propertyFlags & want) == want
-            && (visible || !(g_memp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))) mt = (int)i;
+            && (visible || g_integrated || !(g_memp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))) mt = (int)i;
     if (mt < 0) { nvlog("scan-out: no %s memory type for the buffer", visible ? "DEVICE_LOCAL|HOST_VISIBLE" : "plain DEVICE_LOCAL"); pvkDestroyBuffer(g_dev, (VkBuffer)out->buf, NULL); out->buf = NULL; return -1; }
     struct nvmtl_wsi_memory_allocate_info wsi = { (VkStructureType)1000001003 /* VK_STRUCTURE_TYPE_WSI_MEMORY_ALLOCATE_INFO_MESA */, NULL, false, false };
     VkMemoryDedicatedAllocateInfo ded = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, visible ? NULL : &wsi, VK_NULL_HANDLE, (VkBuffer)out->buf };
@@ -9402,6 +9485,7 @@ void nvmtl_vk_res1_stats(uint64_t out[6]) { out[0] = g_res1_off; out[1] = g_res1
     out[3] = g_res1_off_b >> 20; out[4] = g_res1_on_b >> 20; out[5] = g_res1_calls; }
 int nvmtl_vk_image_reback(nvk_image *i, int to_sysmem, int a8)
 {
+    if (g_integrated) return 1;   /* unified memory: single pool, no VRAM<->sysmem migration */
     if (g_state != 1 || !i || !i->img || i->placed || !i->usage || i->vfl || i->samples > 1 || i->mtl_type == 4 || i->mtl_type > 7
         || (i->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) return -1;
     nvmtl_vk_image_upload_barrier(i);   // migrating the image recreates its memory: drain a pending upload first
@@ -9447,7 +9531,7 @@ int nvmtl_vk_image_reback(nvk_image *i, int to_sysmem, int a8)
 
 static uint64_t g_res2_off, g_res2_on, g_res2_off_b, g_res2_on_b, g_res2_fail;
 void nvmtl_vk_res2_stats(uint64_t out[5]) { out[0] = g_res2_off; out[1] = g_res2_on; out[2] = g_res2_off_b >> 20; out[3] = g_res2_on_b >> 20; out[4] = g_res2_fail; }
-int nvmtl_vk_vram_room(uint64_t want) { g_budget_stale = 1; return !nvmtl_vk_vram_wall0(want, NULL, NULL, NULL, NULL); }
+int nvmtl_vk_vram_room(uint64_t want) { if (g_integrated) return 1; g_budget_stale = 1; return !nvmtl_vk_vram_wall0(want, NULL, NULL, NULL, NULL); }
 uint64_t nvmtl_vk_vram_free_now(void) { uint64_t f = 0; g_budget_stale = 1; (void)nvmtl_vk_vram_wall0(0, &f, NULL, NULL, NULL); return f; }
 uint64_t nvmtl_vk_vram_headroom(void) { return NVMTL_VRAM_HEADROOM; }
 void nvmtl_vk_bindless_rewrite(uint32_t slot, void *view)
@@ -9482,6 +9566,7 @@ int nvmtl_vk_mig_batch_end(void)
 }
 int nvmtl_vk_image_migrate(nvk_image *i, int to_sysmem, int a8, nvk_image *old_out)
 {
+    if (g_integrated) return 1;   /* unified memory: single pool, no VRAM<->sysmem migration */
     if (g_state != 1 || !i || !i->img || i->placed || !i->usage || i->vfl || i->samples > 1 || i->mtl_type == 4 || i->mtl_type > 7
         || (i->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) return -1;
     if (!to_sysmem == !i->sysmem) return 1;
@@ -9553,6 +9638,7 @@ fail:
 
 int nvmtl_vk_buffer_migrate(nvk_buffer *b, int to_sysmem)
 {
+    if (g_integrated) return 1;   /* unified memory: single pool, no VRAM<->sysmem migration */
     if (g_state != 1 || !b || !b->sparse || !b->buf || !b->mem) return -1;
     if (!to_sysmem == !b->sysmem) return 1;
     VkMemoryRequirements mr; pvkGetBufferMemoryRequirements(g_dev, (VkBuffer)b->buf, &mr);

@@ -11,6 +11,7 @@
 #include <kern/thread_call.h>
 #include <IOKit/pci/IOPCIDevice.h>
 #include "xe_platform.h"
+#include "xe_memregion.h"
 #include "xe_pmt.h"
 #include "xe_pcode.h"   // PCODE_MAILBOX, PCODE_DATA0/1, PCODE_READY, DGFX_*, the power-limit words
 #include "xe_sensors.h"   // debug.intelxe.sensors / sensors_raw: the sample and its text
@@ -80,6 +81,9 @@ struct DmaMap {
 	bool lookup(uint64_t off, uint64_t *addr, uint64_t *run) const;
 };
 
+extern const XePlatformDesc *gXePlat;
+const uint8_t *xeProbeGucImage(const char *stem, uint32_t *size);
+
 class IntelXe : public IOService {
 	OSDeclareDefaultStructors(IntelXe)
 public:
@@ -93,7 +97,9 @@ private:
 	IOPCIDevice *pci {nullptr};
 	IOMemoryMap *bar0 {nullptr}, *bar2 {nullptr};
 	IOBufferMemoryDescriptor *fwMem {nullptr}, *adsMem {nullptr}, *ctMem {nullptr}, *miscMem {nullptr}, *lrcMem {nullptr};
-	IOBufferMemoryDescriptor *lrc1Mem {nullptr}, *sysPage {nullptr};
+	IOBufferMemoryDescriptor *lrc1Mem {nullptr}, *sysPage {nullptr}, *umMem {nullptr};
+	DmaMap umDma;
+	uint32_t ggttWrites {0};
 	uint32_t h2gTail {0}, g2hHead {0}, fence {0};
 	uint32_t fwCount[2] {}, mediaEngCount {0};   // forcewake references (gFwLock): primary/media GT, media engines
 	uint32_t ringTail {0};        // bytes; nonzero once step 6 has registered and enabled context 0
@@ -107,6 +113,7 @@ public:
 	int sensorsString(char *buf, size_t len);   // debug.intelxe.sensors: GT clock, temperatures, energy and power
 	void sensorsSample(XeSensorsSample *x);    // what sensors and sensors_raw report (xe_sensors.h); takes gDevLock
 	void sensorsSampleLocked(XeSensorsSample *x);
+	bool throttleRead(uint32_t *out);          // GT0_PERF_LIMIT_REASONS (0x1381a8), non-forcewake, takes gDevLock
 	XeEnergyMeter energy;   // card and package energy sums and average power (xe_pmt.h), under gPmtLock
 	// xe_pcode.c xe_pcode_read: one mailbox read under gPcodeLock, PCODE_DEFAULT_TIMEOUT_MS; ENODATA while asleep
 	int pcodeRead(uint32_t mbox, uint32_t *val0, uint32_t *val1);
@@ -114,7 +121,11 @@ public:
 private:
 	IOBufferMemoryDescriptor *mHucMem {nullptr}, *mSlpcMem {nullptr};
 	bool mHucOn {false}, mSlpcOn {false};
-	uint32_t rd(uint32_t off) { return *reinterpret_cast<volatile uint32_t *>(bar0->getVirtualAddress() + off); }
+	uint32_t rd(uint32_t off) {
+		if (gXePlat && gXePlat->wa15015404425)
+			for (int i = 0; i < 4; i++) *reinterpret_cast<volatile uint32_t *>(bar0->getVirtualAddress() + 0x130030) = 0;
+		return *reinterpret_cast<volatile uint32_t *>(bar0->getVirtualAddress() + off);
+	}
 	void wr(uint32_t off, uint32_t v) { *reinterpret_cast<volatile uint32_t *>(bar0->getVirtualAddress() + off) = v; }
 	bool waitFor(uint32_t off, uint32_t mask, uint32_t val, uint32_t us, uint32_t *last = nullptr);
 	bool mapBar0();
@@ -235,7 +246,7 @@ public:
 	// xe_device_wmb on dGFX: the CPU's write-combined stores to VRAM through BAR2 are pushed out (sfence) and ordered
 	// before what follows by a posted MMIO write (VF_CAP_REG 0x1901f8, which needs no forcewake), as xe does after
 	// writing a ring or a CT buffer in VRAM (xe_lrc_write_ring, h2g_write).
-	void deviceWmb() { asm volatile("sfence" : : : "memory"); wr(0x1901f8, 0); }
+	void deviceWmb() { asm volatile("sfence" : : : "memory"); if (!gXePlat || xePlatformWmbMmio(gXePlat)) wr(0x1901f8, 0); }
 	// xe_device_l2_flush (Wa_16023588340): XE2_GLOBAL_INVAL under GT forcewake, waited up to 1 ms; false on timeout
 	bool l2Flush();
 	void ggttClear(uint32_t ggtt, uint32_t len, uint32_t gt = 0);

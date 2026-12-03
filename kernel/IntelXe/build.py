@@ -36,6 +36,8 @@ HUC_SHA='747452aa8c4ed7760c68a80f3d913eafde9304d6f4db481e3f2aebb0a818bf15'  # Hu
 # -intelxe_allow_g31 is set (the entry's testerBootArg), and IntelXeFB attaches only after IntelXe brought the card up
 # (IntelXeReady). tools/parity/devices.py checks these ids against the kernel's G31 entry.
 G31_TESTER_MATCH='0xe2208086 0xe2218086 0xe2228086 0xe2238086'
+# Lunar Lake (Core Ultra 200V, Arc 130V/140V; xe_platform.cpp kIdsLNL): tester personality behind -intelxe_allow_lnl.
+LNL_TESTER_MATCH='0x64208086 0x64a08086 0x64b08086'
 def run(cmd): subprocess.run([str(x) for x in cmd],check=True,cwd=HERE)
 def main():
  p=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -115,6 +117,7 @@ def main():
    CFBundleShortVersionString=VER,OSBundleCompatibleVersion='0.1.0',OSBundleLibraries=libs,
    IOKitPersonalities={name:dict(CFBundleIdentifier=ident,IOClass=ioclass or name,IOProviderClass='IOPCIDevice',IOPCIMatch='0xe20b8086 0xe20c8086 0xe2118086 0xe2128086',**personality),
     f'{name}-G31':dict(CFBundleIdentifier=ident,IOClass=ioclass or name,IOProviderClass='IOPCIDevice',IOPCIMatch=G31_TESTER_MATCH,**personality),
+    f'{name}-LNL':dict(CFBundleIdentifier=ident,IOClass=ioclass or name,IOProviderClass='IOPCIDevice',IOPCIMatch=LNL_TESTER_MATCH,**personality),
     **{k:dict(CFBundleIdentifier=ident,**v) for k,v in more.items()}},**extra)
   (bundle/'Info.plist').write_bytes(plistlib.dumps(info))
   syms=subprocess.check_output(['xcrun','nm','-u',str(exe)],text=True)

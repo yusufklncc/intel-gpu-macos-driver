@@ -44,6 +44,30 @@
 			<key>MetalPluginName</key>
 			<string>../../../Library/GPUBundles/NVMTLDriver</string>
 		</dict>
+		<key>NMXAccel-IntelXe-LNL</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>com.nullmoth.NMXAccel</string>
+			<key>IOClass</key>
+			<string>NMXAccel</string>
+			<key>IOMatchCategory</key>
+			<string>IOAccelerator</string>
+			<key>IOPCIPrimaryMatch</key>
+			<string>0x64208086 0x64a08086 0x64b08086</string>
+			<key>IOProbeScore</key>
+			<integer>100</integer>
+			<key>IOPropertyMatch</key>
+			<dict>
+				<key>IntelXeReady</key>
+				<true/>
+			</dict>
+			<key>IOProviderClass</key>
+			<string>IOPCIDevice</string>
+			<key>MetalPluginClassName</key>
+			<string>NVMTLDevice</string>
+			<key>MetalPluginName</key>
+			<string>../../../Library/GPUBundles/NVMTLDriver</string>
+		</dict>
 	</dict>
 	<key>OSBundleLibraries</key>
 	<dict>

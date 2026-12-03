@@ -401,12 +401,23 @@ bool XeProbe::windowInit(char *why, size_t len) {
 		}
 	const uint32_t n = winSize >> 12;
 	uint64_t first = gsm[winBase >> 12], other = 0;
-	uint32_t diff = 0;
+	uint32_t diff = 0, highGarbage = 0, presentValid = 0, validRun = 0, maxValidRun = 0;
 	for (uint32_t i = 0; i < n; i++) {
 		const uint64_t p = gsm[(winBase >> 12) + i];
 		if (p != first) { diff++; other = p; }
+		// On Gen12/Xe/Xe2/Xe3 GGTT, bits 63:55 (above Xe2 PAT 54:52) and bits 11:6 are always zero in valid PTEs.
+		// Some integrated GPUs (observed on Lunar Lake UEFI GOP) only populate the lit plane's PTEs and leave the
+		// rest of the 8 MB GSM as uninitialized cold-boot DRAM noise.
+		if (p & 0xff80000000000000ull) highGarbage++;
+		if ((p & 1ull) && !(p & 0xff80000000000000ull) && !(p & 0xfc0ull)) {
+			presentValid++;
+			if (++validRun > maxValidRun) maxValidRun = validRun;
+		} else {
+			validRun = 0;
+		}
 	}
-	if (diff) {
+	const bool uninitGsm = !dgfx && diff > 0 && highGarbage > (n / 2) && maxValidRun < 4;
+	if (diff && !uninitGsm) {
 		snprintf(why, len, "GGTT window 0x%x in use: %u of %u entries differ (0x%llx vs 0x%llx)", winBase, diff, n, first, other);
 		return false;
 	}
@@ -417,7 +428,11 @@ bool XeProbe::windowInit(char *why, size_t len) {
 	}
 	for (uint32_t i = 0; i < n; i++) winSaved[i] = gsm[(winBase >> 12) + i];
 	winNext = winBase;
-	say("GGTT window 0x%x-0x%x (entries were 0x%llx)\n", winBase, winBase + winSize, first);
+	if (uninitGsm)
+		say("GGTT window 0x%x-0x%x: uninitialized GSM (%u/%u differ, %u/%u high-bit garbage, %u valid-looking, max run %u; e.g. 0x%llx)\n",
+			winBase, winBase + winSize, diff, n, highGarbage, n, presentValid, maxValidRun, first);
+	else
+		say("GGTT window 0x%x-0x%x (entries were 0x%llx)\n", winBase, winBase + winSize, first);
 	return true;
 }
 
@@ -709,6 +724,8 @@ static const uint8_t *xpGucByStem(const char *stem, uint32_t *size) {
 	if (!strcmp(stem, "bmg")) return intelxeGucImage(size);
 	return nullptr;
 }
+
+const uint8_t *xeProbeGucImage(const char *stem, uint32_t *size) { return xpGucByStem(stem, size); }
 
 const uint8_t *XeProbe::gucImage(uint32_t *size, const char **name) {
 	*name = fam ? fam->gucStem : "?";

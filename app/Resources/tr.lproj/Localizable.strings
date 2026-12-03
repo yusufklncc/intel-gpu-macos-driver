@@ -131,6 +131,12 @@
 "Neither the card's port nor the root port above it has an ACPI name" = "Ne kartın bağlı olduğu portun ne de üstündeki kök portun ACPI adı var";
 "PCI bridge %@ under %@" = "%2$@ altındaki %1$@ PCI köprüsü";
 "%@ (no ACPI name; the table declares it: the package's table adapted with 3 levels)" = "%@ (ACPI adı yok; tablo onu tanımlar: paketteki tablo 3 seviyeyle uyarlanır)";
+"GPU %@ under %@" = "%2$@ altındaki %1$@ GPU'su";
+"%@ in a virtual machine (no ACPI name; the table declares it: the package's table adapted with 1 level)" = "sanal makinede %@ (ACPI adı yok; tablo onu tanımlar: paketteki tablo 1 seviyeyle uyarlanır)";
+"%@ in a virtual machine (the package's table is for \\_SB.PC00.PEG1.PEGP)" = "sanal makinede %@ (paketteki tablo \\_SB.PC00.PEG1.PEGP için)";
+"GPU %@ in a virtual machine with ACPI PCI hotplug on: QEMU gives the GPU a _DSM of its own, so the table cannot add one; turn hotplug off for the VM" = "ACPI PCI hotplug'ı açık bir sanal makinede %@ GPU'su: QEMU GPU'ya kendi _DSM'sini verir, tablo ikincisini ekleyemez; sanal makinede hotplug'ı kapatın";
+"GPU %@ in a virtual machine (the table adds its _DSM there: the package's table adapted with 0 levels)" = "sanal makinede %@ GPU'su (tablo _DSM'sini oraya ekler: paketteki tablo 0 seviyeyle uyarlanır)";
+"GPU %@ in a virtual machine (the package's table is for \\_SB.PC00.PEG1.PEGP)" = "sanal makinede %@ GPU'su (paketteki tablo \\_SB.PC00.PEG1.PEGP için)";
 "%@ (no ACPI name; the package's table is for \\_SB.PC00.PEG1.PEGP)" = "%@ (ACPI adı yok; paketteki tablo \\_SB.PC00.PEG1.PEGP için)";
 "The package's, adapted with 3 levels to this card's port" = "Paketteki tablo, bu kartın portuna 3 seviyeyle uyarlanmış";
 "Differs from the package's adapted with 3 levels to this card's port" = "Paketteki tablonun bu kartın portuna 3 seviyeyle uyarlanmış halinden farklı";

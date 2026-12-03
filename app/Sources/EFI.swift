@@ -91,6 +91,17 @@ struct EFIStatus {
         guard hex.count == 4, let device = Int(hex.prefix(2), radix: 16), let function = Int(hex.suffix(2), radix: 16) else { return nil }
         return (String(path[..<at.lowerBound]), String(format: "%02x.%x", device, function))
     }
+    /// A GPU in a virtual machine (issue #15), passed through without the card's switch: efi.sh writes GPU#GPU when the
+    /// VM's ACPI names the GPU (ssdt_levels=0: the table adds its _DSM there) and ROOT#GPU(DDFF) when only its root port
+    /// has a name (ssdt_levels=1: the table declares the GPU); nil for a card on a real PC
+    var vmGPU: (path: String, address: String?)? {
+        let path = self["card_acpi_path"]
+        if path.hasSuffix("#GPU") { return (String(path.dropLast(4)), nil) }
+        guard let at = path.range(of: "#GPU("), path.hasSuffix(")") else { return nil }
+        let hex = path[at.upperBound..<path.index(before: path.endIndex)]
+        guard hex.count == 4, let device = Int(hex.prefix(2), radix: 16), let function = Int(hex.suffix(2), radix: 16) else { return nil }
+        return (String(path[..<at.lowerBound]), String(format: "%02x.%x", device, function))
+    }
     /// The card's ACPI path as the EFI page shows it
     var cardText: String {
         let path = self["card_acpi_path"]
@@ -98,6 +109,19 @@ struct EFIStatus {
         case "": return String(localized: "No Arc B580 or B570 found")
         case "none": return String(localized: "Neither the card's port nor the root port above it has an ACPI name")
         default: break
+        }
+        if let vm = vmGPU {
+            let adaptable = self["ssdt_package_names_card"] == "adaptable"
+            if let address = vm.address {
+                let gpu = String(localized: "GPU \(address) under \(vm.path)")
+                return adaptable ? String(localized: "\(gpu) in a virtual machine (no ACPI name; the table declares it: the package's table adapted with 1 level)")
+                    : String(localized: "\(gpu) in a virtual machine (the package's table is for \\_SB.PC00.PEG1.PEGP)")
+            }
+            if self["vm_acpi_pcihp"] == "yes" && !adaptable {
+                return String(localized: "GPU \(vm.path) in a virtual machine with ACPI PCI hotplug on: QEMU gives the GPU a _DSM of its own, so the table cannot add one; turn hotplug off for the VM")
+            }
+            return adaptable ? String(localized: "GPU \(vm.path) in a virtual machine (the table adds its _DSM there: the package's table adapted with 0 levels)")
+                : String(localized: "GPU \(vm.path) in a virtual machine (the package's table is for \\_SB.PC00.PEG1.PEGP)")
         }
         if threeLevels {
             let port = unnamedPort.map { String(localized: "PCI bridge \($0.bridge) under \($0.root)") } ?? path

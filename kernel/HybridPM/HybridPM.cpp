@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//  HybridPM: XCPM fixes and diagnostics for hybrid Alder Lake / Raptor Lake / Arrow Lake desktop CPUs (Lilu plugin).
+//  HybridPM: XCPM fixes and diagnostics for hybrid Alder Lake / Raptor Lake / Arrow Lake desktop and Lunar Lake CPUs (Lilu plugin).
 //
 //  XCPM predates hybrid CPUs. It writes IA32_HWP_REQUEST (0x774) max/desired in 100 MHz ratio units, but hybrid
 //  P-cores count HWP performance in units of 78.741 MHz (Linux intel_pstate HYBRID_SCALING_FACTOR_ADL), so the
@@ -9,6 +9,8 @@
 //  Same idea as NootedGreen XE-PM (JulioNectar/Hackintosh-XPS13Plus-IrisXe-Tahoe), which found the unit mismatch.
 //  Arrow Lake (model 0xC6) counts in units below 100 MHz on both core types (P ~62.5 MHz, E ~70.8 MHz), so there the
 //  conversion covers the E-cores too; on ADL/RPL the E-cores already count in 100 MHz units and are left alone.
+//  Lunar Lake (model 0xBD, PR #13) counts its Lion Cove P-cores in 86.957 MHz units (Linux HYBRID_SCALING_FACTOR_LNL)
+//  and its Skymont LP-E cores in 100 MHz units.
 //
 //  XCPM also writes its own per-CPU pick from the frequency vector into the request's desired field, which pins the
 //  core to that ratio. With CpuTopologyRebuild's SMT grouping it leaves fully busy cores at 800 MHz while others run
@@ -27,7 +29,7 @@
 //  0x59A0, the lower one applies), perf-limit reasons and turbo ratio limits. hpmstat diffs two samples.
 //
 //  CPU guard: it acts only on Intel family 6 hybrid CPUs (CPUID.07H:EDX[15]) with HWP whose model has a known scale
-//  (ADL/RPL, Arrow Lake desktop); everything else is left to XCPM untouched (no route, no MSR access) and
+//  (ADL/RPL, Arrow Lake desktop, Lunar Lake); everything else is left to XCPM untouched (no route, no MSR access) and
 //  debug.hybridpm.why says why.
 #include <Headers/plugin_start.hpp>
 #include <Headers/kern_api.hpp>
@@ -78,8 +80,9 @@ static char why[96] = "not checked";   // debug.hybridpm.why
 // hybrid_scaling_factor table applies to these family 6 models (names from arch/x86/include/asm/intel-family.h):
 // ALDERLAKE 0x97, ALDERLAKE_L 0x9A, RAPTORLAKE 0xB7, RAPTORLAKE_P 0xBA, RAPTORLAKE_S 0xBF. ALDERLAKE_N 0xBE has E-cores
 // only, so the hybrid bit already rules it out; it is listed as Alder Lake. ARROWLAKE 0xC6 uses the scales measured
-// from Linux CPPC on a 265KF (see the case below). Other Core Ultra models use other scales (METEORLAKE_L 0xAA /
-// METEORLAKE 0xAC: HYBRID_SCALING_FACTOR_MTL 80000; LUNARLAKE_M 0xBD: _LNL 86957) or scales not measured here
+// from Linux CPPC on a 265KF (see the case below); LUNARLAKE_M 0xBD uses HYBRID_SCALING_FACTOR_LNL 86957 on its P-cores
+// (PR #13, tested on a Core Ultra 5 228V). Other Core Ultra models use other scales (METEORLAKE_L 0xAA /
+// METEORLAKE 0xAC: HYBRID_SCALING_FACTOR_MTL 80000) or scales not measured here
 // (ARROWLAKE_H 0xC5, ARROWLAKE_U 0xB5, PANTHERLAKE_L 0xCC), and anything else is unknown: all of those are left alone.
 // The raw CPUID instruction gives the real signature; OpenCore's Cpuid1Data only changes what the kernel records.
 static bool cpuSupported() {
@@ -279,6 +282,7 @@ static void processKernel(KernelPatcher &patcher) {
 	rendezvous = reinterpret_cast<RendezvousFn>(patcher.solveSymbol(KernelPatcher::KernelID, "_mp_rendezvous_no_intrs"));
 	cpuNumber = reinterpret_cast<CpuNumberFn>(patcher.solveSymbol(KernelPatcher::KernelID, "_cpu_number"));
 	rdmsrCarefully = reinterpret_cast<RdmsrCarefullyFn>(patcher.solveSymbol(KernelPatcher::KernelID, "_rdmsr_carefully"));
+	SYSLOG("hpm", "MSR reads: %s", rdmsrCarefully ? "guarded (_rdmsr_carefully)" : "raw rdmsr (_rdmsr_carefully not found)");
 	const mach_vm_address_t base = patcher.solveSymbol(KernelPatcher::KernelID, "_xcpm_enable_pstate_ctrs");
 	patcher.clearError();
 	if (!rendezvous || !cpuNumber || !base) { route = 2; return off("a kernel symbol is missing"); }

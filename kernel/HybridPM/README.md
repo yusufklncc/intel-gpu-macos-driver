@@ -1,7 +1,8 @@
 # HybridPM: CPU clocks for hybrid Intel CPUs (`io.github.yusufklncc.HybridPM`, HybridPM.kext)
 
 A small [Lilu](https://github.com/acidanthera/Lilu) plugin for 12th to 14th generation Intel Core desktop and laptop
-CPUs (Alder Lake and Raptor Lake, with performance and efficiency cores) and Core Ultra 200S desktop CPUs (Arrow Lake). It is not part of the GPU driver, but without
+CPUs (Alder Lake and Raptor Lake, with performance and efficiency cores), Core Ultra 200S desktop CPUs (Arrow Lake) and
+Core Ultra 200V laptop CPUs (Lunar Lake). It is not part of the GPU driver, but without
 it macOS runs these CPUs well below their clocks, and the GPU driver spends a lot of CPU time per command buffer, so the
 GPU looks slow too.
 
@@ -56,10 +57,11 @@ P-cores and E-cores both count in smaller units:
 | 0xBA | `RAPTORLAKE_P` | 13th gen laptop (H, P, U) |
 | 0xBF | `RAPTORLAKE_S` | some 13th/14th gen desktop i3/i5 models |
 | 0xC6 | `ARROWLAKE` | Core Ultra 200S desktop (e.g. Core Ultra 7 265K/KF): P-cores 62.5 MHz, E-cores ~70.8 MHz per unit, measured from Linux CPPC on a 265KF; both core types are converted |
+| 0xBD | `LUNARLAKE_M` | Core Ultra 200V laptop (e.g. Core Ultra 5 228V): P-cores 86.957 MHz per unit (Linux `HYBRID_SCALING_FACTOR_LNL`), LP-E cores 100 MHz; tested by a contributor (PR #13) |
 
 `0xBE` (`ALDERLAKE_N`, N100 and the like) is listed as well but has efficiency cores only, so the hybrid check already
-leaves it alone. Other Core Ultra models (Meteor Lake 0xAA/0xAC, Arrow Lake H/U 0xC5/0xB5, Lunar Lake 0xBD, Panther Lake 0xCC)
-use other or unmeasured units (Linux: 80 MHz for Meteor Lake, 86.957 MHz for Lunar Lake) and is left alone, as is any model not
+leaves it alone. Other Core Ultra models (Meteor Lake 0xAA/0xAC, Arrow Lake H/U 0xC5/0xB5, Panther Lake 0xCC)
+use other or unmeasured units (Linux: 80 MHz for Meteor Lake) and are left alone, as is any model not
 listed, any CPU that is not hybrid (an i5-12400 with P-cores only, every CPU before 12th gen) and any non-Intel CPU.
 On those the plugin does nothing: it routes nothing, reads and writes no MSR, logs one line (`HybridPM hpm: off: ...`)
 and shows the reason:

@@ -50,8 +50,22 @@ static uint32_t pScale = 78741, eScale = 0;
 
 using RendezvousFn = void (*)(void (*)(void *), void *);
 using CpuNumberFn = int (*)();
+using RdmsrCarefullyFn = int (*)(uint32_t, uint32_t *, uint32_t *);
 static RendezvousFn rendezvous;
 static CpuNumberFn cpuNumber;
+static RdmsrCarefullyFn rdmsrCarefully;
+
+static inline bool rdmsrSafe(uint32_t m, uint64_t &out) {
+	if (rdmsrCarefully) {
+		uint32_t lo = 0, hi = 0;
+		if (rdmsrCarefully(m, &lo, &hi) != 0) { out = 0; return false; }
+		out = ((uint64_t)hi << 32) | lo;
+		return true;
+	}
+	out = rdmsr64(m);
+	return true;
+}
+static inline uint64_t rdmsrOrZero(uint32_t m) { uint64_t v = 0; rdmsrSafe(m, v); return v; }
 
 static int enabled, hwpOn = 1, autonomous = 1, eppOverride = 0, eetOff = 1, route, applied;
 static uint8_t coreType[MaxCpus];   // CPUID 0x1A EAX[31:24]: 0x40 Core, 0x20 Atom; 0 = not seen yet
@@ -108,7 +122,14 @@ static bool cpuSupported() {
 		eScale = 70800;
 		snprintf(why, sizeof(why), "Arrow Lake hybrid (model 0x%02X): waiting for XCPM", cpuModel);
 		return true;
-	case 0xAA: case 0xAC: case 0xB5: case 0xBD: case 0xC5: case 0xCC:
+	case 0xBD:
+		// LUNARLAKE_M (Core Ultra 200V mobile). Lion Cove P-cores count in 86.957 MHz units (Linux intel_pstate
+		// HYBRID_SCALING_FACTOR_LNL = 86957); Skymont LP-E cores count in 100 MHz units (eScale = 0).
+		pScale = 86957;
+		eScale = 0;
+		snprintf(why, sizeof(why), "Lunar Lake hybrid (model 0x%02X): waiting for XCPM", cpuModel);
+		return true;
+	case 0xAA: case 0xAC: case 0xB5: case 0xC5: case 0xCC:
 		snprintf(why, sizeof(why), "unsupported model 0x%02X (Core Ultra: another HWP scale)", cpuModel);
 		return false;
 	default:
@@ -143,7 +164,9 @@ static uint64_t setRatio(uint64_t ratio, uint64_t a1, uint64_t a2, uint64_t a3) 
 
 // ─── energy-efficient turbo ──────────────────────────────────────────────────────────────────────────────────────
 static void eetOne(void *on) {
-	const uint64_t v = rdmsr64(0x1FC), want = on ? (v | (1ULL << 19)) : (v & ~(1ULL << 19));
+	uint64_t v = 0;
+	if (!rdmsrSafe(0x1FC, v)) return;
+	const uint64_t want = on ? (v | (1ULL << 19)) : (v & ~(1ULL << 19));
 	if (want != v) wrmsr64(0x1FC, want);
 }
 
@@ -152,7 +175,7 @@ static void apply(thread_call_param_t, thread_call_param_t) {
 	enabled = orgSetRatio != 0;   // the request is converted at XCPM's next write on each CPU
 	applied = 1;
 	snprintf(why, sizeof(why), "on (model 0x%02X)", cpuModel);
-	SYSLOG("hpm", "on: route %d, hwp %d, autonomous %d, epp %d, eet_off %d", route, hwpOn, autonomous, eppOverride, (int)((rdmsr64(0x1FC) >> 19) & 1));
+	SYSLOG("hpm", "on: route %d, hwp %d, autonomous %d, epp %d, eet_off %d", route, hwpOn, autonomous, eppOverride, (int)((rdmsrOrZero(0x1FC) >> 19) & 1));
 }
 
 // ─── state for hpmstat ───────────────────────────────────────────────────────────────────────────────────────────
@@ -172,9 +195,9 @@ static void sampleOne(void *) {
 	auto &s = state.cpu[c];
 	s.aperf = rdmsr64(0xE8);
 	s.mperf = rdmsr64(0xE7);
-	if (rdmsr64(0x770) & 1) { s.hwpReq = rdmsr64(0x774); s.hwpCap = rdmsr64(0x771); }
+	if (rdmsrOrZero(0x770) & 1) { s.hwpReq = rdmsrOrZero(0x774); s.hwpCap = rdmsrOrZero(0x771); }
 	s.type = (uint8_t)(cpuidEax(0x1A) >> 24);
-	const uint32_t tj = (uint32_t)(rdmsr64(0x1A2) >> 16) & 0xff, dro = (uint32_t)(rdmsr64(0x19C) >> 16) & 0x7f;
+	const uint32_t tj = (uint32_t)(rdmsrOrZero(0x1A2) >> 16) & 0xff, dro = (uint32_t)(rdmsrOrZero(0x19C) >> 16) & 0x7f;
 	s.temp = (uint8_t)(tj > dro ? tj - dro : 0);
 	__sync_fetch_and_add(&state.ncpu, 1);
 }
@@ -205,19 +228,19 @@ static int stateHandler SYSCTL_HANDLER_ARGS {
 	state.version = 1;
 	rendezvous(sampleOne, nullptr);
 	state.tsc = __builtin_ia32_rdtsc();
-	state.tjmax = (uint32_t)(rdmsr64(0x1A2) >> 16) & 0xff;
-	const uint32_t pd = (uint32_t)(rdmsr64(0x1B1) >> 16) & 0x7f;
+	state.tjmax = (uint32_t)(rdmsrOrZero(0x1A2) >> 16) & 0xff;
+	const uint32_t pd = (uint32_t)(rdmsrOrZero(0x1B1) >> 16) & 0x7f;
 	state.pkgTemp = state.tjmax > pd ? state.tjmax - pd : 0;
-	state.raplUnit = rdmsr64(0x606);
-	state.pkgEnergy = rdmsr64(0x611) & 0xffffffff;
-	state.iaEnergy = rdmsr64(0x639) & 0xffffffff;
-	state.gtEnergy = rdmsr64(0x641) & 0xffffffff;
-	state.pkgPowerLimit = rdmsr64(0x610);
-	state.perfLimitReasons = rdmsr64(0x64F);
-	state.powerCtl = rdmsr64(0x1FC);
-	state.turboRatio = rdmsr64(0x1AD);
-	state.turboRatioCores = rdmsr64(0x1AE);
-	state.platformInfo = rdmsr64(0xCE);
+	state.raplUnit = rdmsrOrZero(0x606);
+	state.pkgEnergy = rdmsrOrZero(0x611) & 0xffffffff;
+	state.iaEnergy = rdmsrOrZero(0x639) & 0xffffffff;
+	state.gtEnergy = rdmsrOrZero(0x641) & 0xffffffff;
+	state.pkgPowerLimit = rdmsrOrZero(0x610);
+	state.perfLimitReasons = rdmsrOrZero(0x64F);
+	state.powerCtl = rdmsrOrZero(0x1FC);
+	state.turboRatio = rdmsrOrZero(0x1AD);
+	state.turboRatioCores = rdmsrOrZero(0x1AE);
+	state.platformInfo = rdmsrOrZero(0xCE);
 	if (mchMap) {
 		auto *p = reinterpret_cast<volatile uint32_t *>(mchMap->getVirtualAddress() + 0x9A0);
 		state.mchPowerLimit = ((uint64_t)p[1] << 32) | p[0];
@@ -255,9 +278,11 @@ static void off(const char *reason) {
 static void processKernel(KernelPatcher &patcher) {
 	rendezvous = reinterpret_cast<RendezvousFn>(patcher.solveSymbol(KernelPatcher::KernelID, "_mp_rendezvous_no_intrs"));
 	cpuNumber = reinterpret_cast<CpuNumberFn>(patcher.solveSymbol(KernelPatcher::KernelID, "_cpu_number"));
+	rdmsrCarefully = reinterpret_cast<RdmsrCarefullyFn>(patcher.solveSymbol(KernelPatcher::KernelID, "_rdmsr_carefully"));
 	const mach_vm_address_t base = patcher.solveSymbol(KernelPatcher::KernelID, "_xcpm_enable_pstate_ctrs");
 	patcher.clearError();
 	if (!rendezvous || !cpuNumber || !base) { route = 2; return off("a kernel symbol is missing"); }
+	mapMchbar();
 	static const uint8_t pro[] = {0x55, 0x48, 0x89, 0xE5, 0x53, 0x50, 0x89, 0xFB};
 	static const uint8_t wr[] = {0x89, 0xF8, 0xC1, 0xEA, 0x18, 0xB9, 0x74, 0x07, 0x00, 0x00, 0x0F, 0x30};
 	mach_vm_address_t fn = 0;
@@ -273,7 +298,6 @@ static void processKernel(KernelPatcher &patcher) {
 	route = 1;
 	snprintf(why, sizeof(why), "model 0x%02X, routed: on 20 s after boot", cpuModel);
 	DBGLOG("hpm", "routed _xcpm_enable_pstate_ctrs+0x%llx", fn - base);
-	mapMchbar();
 	sysctl_register_oid(&sysctl__debug_hybridpm_hwp);
 	sysctl_register_oid(&sysctl__debug_hybridpm_autonomous);
 	sysctl_register_oid(&sysctl__debug_hybridpm_epp);

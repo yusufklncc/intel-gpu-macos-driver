@@ -43,16 +43,17 @@ public sealed class SetupProgress
 }
 
 /// What the wizard reads besides the progress: whether this PC's facts were read, the problems that stop the whole
-/// install (no supported card, a CPU the builder refuses), whether the builder is there, whether the built EFI is still
-/// on disk.
-public sealed record SetupInputs(bool FactsRead, IReadOnlyList<Text> Blocking, bool BuilderAvailable, Text BuilderMissing, bool BuiltEfiExists);
+/// install (no supported card, a virtual machine), whether the builder is there, whether the built EFI is still on disk,
+/// and why the builder cannot make this PC's EFI (a CPU it makes none for; empty when it can).
+public sealed record SetupInputs(bool FactsRead, IReadOnlyList<Text> Blocking, bool BuilderAvailable, Text BuilderMissing, bool BuiltEfiExists,
+    Text? BuildBlocked = null);
 
 public static class SetupWizard
 {
     public const string Manual = "manual";
 
     /// Every string key the wizard can give the page, for the tests that hold the string tables to them.
-    public static IReadOnlyList<string> Keys { get; } = ["Setup_Blocked_Waiting", "Setup_Blocked_NoBuilder", "Setup_Block_Card", "Setup_Block_Cpu"];
+    public static IReadOnlyList<string> Keys { get; } = ["Setup_Blocked_Waiting", "Setup_Blocked_NoBuilder", "Setup_Block_Card", "Setup_Block_Vm", "Setup_Block_BuildCpu"];
 
     public static readonly SetupStep[] Steps = [SetupStep.ThisPc, SetupStep.Bios, SetupStep.BuildEfi, SetupStep.Stick, SetupStep.AfterInstall];
 
@@ -61,7 +62,7 @@ public static class SetupWizard
     {
         SetupStep.ThisPc => i.FactsRead && i.Blocking.Count == 0,
         SetupStep.Bios => p.BiosConfirmed.Length > 0,
-        SetupStep.BuildEfi => p.EfiBuilt.Length > 0 && i.BuiltEfiExists,
+        SetupStep.BuildEfi => p.EfiBuilt == Manual || (p.EfiBuilt.Length > 0 && i.BuiltEfiExists),
         SetupStep.Stick => p.StickWith.Length > 0 && (p.StickWith == Manual || p.StickWith == p.EfiBuilt),
         _ => p.AfterInstallDone.Length > 0,
     };
@@ -70,6 +71,7 @@ public static class SetupWizard
     static Text OwnBlock(SetupStep step, SetupInputs i) => step switch
     {
         SetupStep.ThisPc when i.Blocking.Count > 0 => i.Blocking[0],
+        SetupStep.BuildEfi when i.BuildBlocked is { IsEmpty: false } b => b,
         SetupStep.BuildEfi when !i.BuilderAvailable => i.BuilderMissing.IsEmpty ? Text.Of("Setup_Blocked_NoBuilder") : i.BuilderMissing,
         _ => Text.Empty,
     };
@@ -102,7 +104,12 @@ public static class SetupWizard
 
     /// Whether the user may mark a step done (or record it) now: every step before it is done.
     public static bool CanAct(IReadOnlyList<StepStatus> states, SetupStep step) =>
-        states.TakeWhile(s => s.Step != step).All(s => s.IsDone) && states.First(s => s.Step == step).State != StepState.Blocked;
+        EarlierDone(states, step) && states.First(s => s.Step == step).State != StepState.Blocked;
+
+    /// Every step before this one is done (a step blocked by its own reason can still be done another way: "I made the
+    /// EFI another way", "I made the stick another way").
+    public static bool EarlierDone(IReadOnlyList<StepStatus> states, SetupStep step) =>
+        states.TakeWhile(s => s.Step != step).All(s => s.IsDone);
 
     // ---- what the user does ----
 
@@ -125,10 +132,22 @@ public static class SetupWizard
         return n;
     }
 
+    /// "I made the EFI another way" (OpenCore Simplify, the Dortania guide; then the driver's part on the EFI page): the
+    /// step counts as done whatever EFI it is. A stick recorded for an earlier built EFI no longer counts.
+    public static SetupProgress MarkEfiManual(SetupProgress p)
+    {
+        var n = p.Clone();
+        n.EfiOutDir = "";
+        n.EfiMacOS = "";
+        n.EfiBuilt = Manual;
+        if (n.StickWith != Manual) n.StickWith = "";
+        return n;
+    }
+
     /// The stick page wrote a stick with an EFI folder: it counts when that folder is the built EFI.
     public static SetupProgress RecordStick(SetupProgress p, string? efiWritten, string builtEfiDir)
     {
-        if (string.IsNullOrEmpty(efiWritten) || p.EfiBuilt.Length == 0 || builtEfiDir.Length == 0) return p;
+        if (string.IsNullOrEmpty(efiWritten) || p.EfiBuilt.Length == 0 || p.EfiBuilt == Manual || builtEfiDir.Length == 0) return p;
         if (!string.Equals(Normal(efiWritten), Normal(builtEfiDir), StringComparison.OrdinalIgnoreCase)) return p;
         var n = p.Clone();
         n.StickWith = p.EfiBuilt;
@@ -165,15 +184,27 @@ public static class SetupWizard
 
     static string Normal(string path) => Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
-    /// The facts that stop the install before anything else: no supported card (the "card" check is a problem), or a CPU
-    /// that is not Intel (the builder makes EFIs for Intel CPUs only, as the driver is tested on Intel only).
+    /// The facts that stop the install before anything else: no supported card (the "card" check is a problem), or
+    /// Windows running in a virtual machine (this PC's facts are then the VM's: the builder makes EFIs for real PCs, and
+    /// the BIOS and USB steps are the host's; the guide's notes on virtual machines say what applies there). The CPU
+    /// does not stop the install: an AMD CPU stops only the build step (BuildBlocking).
     public static IReadOnlyList<Text> Blocking(PcFacts? facts, IReadOnlyList<Check> checks)
     {
         var list = new List<Text>();
+        if (facts?.Hypervisor is { Length: > 0 } hv) list.Add(Text.Of("Setup_Block_Vm", hv));
         if (checks.FirstOrDefault(c => c.Id == "card") is { State: CheckState.Bad }) list.Add(Text.Of("Setup_Block_Card"));
-        if (facts is not null && CpuInfo.CleanName(facts.CpuName) != "" && CpuInfo.Family(facts.CpuName).Vendor != CpuVendor.Intel)
-            list.Add(Text.Of("Setup_Block_Cpu"));
         return list;
+    }
+
+    /// Why the builder cannot make this PC's EFI: a CPU that is not Intel. OpenCore Simplify, which the builder runs,
+    /// can make AMD EFIs (it adds the AMD Vanilla kernel patches), but the builder's pinned downloads
+    /// (windows/efibuild/downloads.lock.json) hold none of the AMD-only files and the engine stops for a CPU that is not
+    /// Intel, so that EFI is made another way. Empty when the builder can (or the CPU was not named: the builder then
+    /// decides from its own report).
+    public static Text BuildBlocking(PcFacts? facts)
+    {
+        if (facts is null || facts.Hypervisor is { Length: > 0 } || CpuInfo.CleanName(facts.CpuName) == "") return Text.Empty;
+        return CpuInfo.Family(facts.CpuName).Vendor == CpuVendor.Intel ? Text.Empty : Text.Of("Setup_Block_BuildCpu");
     }
 
     /// The Overview's checks for step 1: problems first, then warnings, then the rest, each in the Overview's order.

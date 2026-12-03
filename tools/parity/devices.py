@@ -8,7 +8,8 @@ script reads each copy and fails when one differs from that list. No copy is gen
 data/platforms.json, then to each copy this script names (docs/design/DESIGN-platforms.md section 4).
 
   copies     each must list exactly the supported ids: IntelXe.kext and NMXAccel IOPCIMatch, install.sh (template and
-             the filled copy) with its "untested" mark = not "tested", release/templates/efi-rules.json (the EFI rules
+             the filled copy) with its mark: "reported" for a card with "reported" and not "tested", "untested" for one
+             with neither, none for a tested one; release/templates/efi-rules.json (the EFI rules
              of efi.sh and the Windows tool), the app, the kernel's platform test, clbench's preferred OpenCL devices;
   kernel     the descriptor id array named by "kernel_ids" (xe_platform.cpp) holds every supported id;
   tester     the BMG-G31 personality of build.py (G31_TESTER_MATCH, started only with -intelxe_allow_g31) lists exactly
@@ -63,20 +64,27 @@ def c_ids(text):
     return [x.lower() for x in re.findall(r'0x([0-9a-fA-F]{4})', text)]
 
 
+def card_status(d):
+    """A supported device's status: "tested" (run by the project), "reported" (works by a user's report) or "untested"."""
+    return 'tested' if d.get('tested') else 'reported' if d.get('reported') else 'untested'
+
+
 def install_cards(rel):
-    """install.sh CARDS=("e20b B580" "e20c B570 untested" "e212 Pro_B50 untested") -> [(id, name, untested)]; the
+    """install.sh CARDS=("e20b B580" "e20c B570 reported" "e212 Pro_B50 untested") -> [(id, name, status)]; the
     script reads each entry with `read`, so a name's spaces are written as '_' there (and shown as spaces)"""
     body = one(rel, r'^CARDS=\(([^)]*)\)$', re.M)
     out = []
     for e in re.findall(r'"([^"]*)"', body):
         f = e.split()
-        out.append((f[0].lower(), f[1].replace('_', ' '), f[2:] == ['untested']))
+        if f[2:] not in ([], ['untested'], ['reported']):
+            raise ValueError('%s: CARDS entry %r: the mark after the name is "untested", "reported" or none' % (rel, e))
+        out.append((f[0].lower(), f[1].replace('_', ' '), f[2] if f[2:] else 'tested'))
     return out
 
 
 def copies(sup):
     """(where, ids found, extra problems) for each copy of the list."""
-    want = [(d['id'], d['name'], not d['tested']) for d in sup['devices']]
+    want = [(d['id'], d['name'], card_status(d)) for d in sup['devices']]
     res = []
 
     def add(where, fn):
@@ -96,7 +104,7 @@ def copies(sup):
     for rel in ('release/templates/install.sh', 'release/install.sh'):
         def f(rel=rel):
             cards = install_cards(rel)
-            extra = [] if cards == want else ['CARDS %r, expected %r (id, name, untested)' % (cards, want)]
+            extra = [] if cards == want else ['CARDS %r, expected %r (id, name, status)' % (cards, want)]
             return [c[0] for c in cards], extra
         add(rel + ' CARDS', f)
     def efi_rules():
@@ -218,7 +226,7 @@ def main():
     ids = [d['id'] for d in sup['devices']]
     if '--list' in sys.argv[1:]:
         for d in sup['devices']:
-            print('8086:%s  %s  %-26s %s' % (d['id'], d['name'], d['model'], 'tested' if d['tested'] else 'untested'))
+            print('8086:%s  %s  %-26s %s' % (d['id'], d['name'], d['model'], card_status(d)))
         return 0
     if '--write-swift' in sys.argv[1:]:
         with open(os.path.join(ROOT, SWIFT), 'w', encoding='utf-8') as f:

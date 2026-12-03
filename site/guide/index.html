@@ -151,7 +151,7 @@
     <section id="what-you-need">
       <h2><span lang="en">What you need</span><span lang="tr">Gerekenler</span></h2>
       <ul lang="en">
-        <li>A PC that OpenCore can boot macOS on (Intel CPU, x86_64).</li>
+        <li>A PC that OpenCore can boot macOS on (x86_64; tested with an Intel CPU, an AMD Ryzen works by a user's report).</li>
         <li>In it, an Arc B580, B570, Pro B60 or Pro B50. An integrated GPU is not needed. Details: <a href="hardware.html">Hardware and limits</a>.</li>
         <li><b>One monitor on the card's DisplayPort</b>.</li>
         <li>Any computer with Windows, Linux or macOS, to prepare the USB stick and edit the EFI. You do not need a Mac.</li>
@@ -160,7 +160,7 @@
         <li>Files from the <a href="https://github.com/yusufklncc/intel-gpu-macos-driver/releases/tag/v0.1.8" rel="noopener">release page</a>:</li>
       </ul>
       <ul lang="tr">
-        <li>OpenCore ile macOS açabilen bir bilgisayar (Intel işlemci, x86_64).</li>
+        <li>OpenCore ile macOS açabilen bir bilgisayar (x86_64; Intel işlemciyle test edildi, AMD Ryzen bir kullanıcının bildirdiğine göre çalışıyor).</li>
         <li>İçinde bir Arc B580, B570, Pro B60 ya da Pro B50. Dahili GPU gerekmez. Ayrıntılar: <a href="hardware.html">Donanım ve sınırlar</a>.</li>
         <li><b>Kartın DisplayPort çıkışına bağlı tek monitör</b>.</li>
         <li>USB belleği hazırlamak ve EFI'yi düzenlemek için Windows, Linux ya da macOS çalışan herhangi bir bilgisayar. Mac şart değil.</li>
@@ -185,7 +185,7 @@
           <p>The <code>.sha256</code> file on the release page lists their checksums. <code>.sha256.sig</code> is its signature with the project's key. IntelXe Manager checks it. By hand:</p>
           <pre><code>swift release/signing.swift verify &lt;the key in app/Sources/Signing.swift&gt; &lt;.sha256&gt; &lt;.sha256.sig&gt;</code></pre>
         </div></details>
-        <div class="callout note" role="note"><p><b>How far this was tested:</b> On the test machine, macOS was installed on the B580 alone. The B570, Pro B60 (8086:e211) and Pro B50 (8086:e212) are supported but untested by us: please report how it goes. Each stage's end state is one the test machine ran in. The four stages were not repeated end to end on a fresh install. If you get stuck somewhere, tell us where, and the guide gets fixed.</p></div>
+        <div class="callout note" role="note"><p><b>How far this was tested:</b> On the test machine, macOS was installed on the B580 alone. The B570 (8086:e20c) is not tested by us but works by a user's report, on an AMD Ryzen 5 5600 with a B550 board (<a href="https://github.com/yusufklncc/intel-gpu-macos-driver/issues/1">issue #1</a>). The Pro B60 (8086:e211) and Pro B50 (8086:e212) are supported but untested: please report how it goes. Each stage's end state is one the test machine ran in. The four stages were not repeated end to end on a fresh install. If you get stuck somewhere, tell us where, and the guide gets fixed.</p></div>
       </div>
       <div lang="tr">
         <div class="callout warning" role="note"><p>macOS dosyalarını yalnızca macOS'ta açın. Windows ve çoğu Linux arşiv aracı, çalıştırma izinlerini ve kurulum betiğinin denetlediği kod imzalarını korumaz.</p></div>
@@ -193,7 +193,7 @@
           <p>Sürüm sayfasındaki <code>.sha256</code> dosyası bu dosyaların sağlama toplamlarını içerir. <code>.sha256.sig</code> de bu listenin projenin anahtarıyla atılmış imzasıdır. IntelXe Manager imzayı kendisi doğrular. Elle doğrulamak için:</p>
           <pre><code>swift release/signing.swift verify &lt;app/Sources/Signing.swift'teki anahtar&gt; &lt;.sha256&gt; &lt;.sha256.sig&gt;</code></pre>
         </div></details>
-        <div class="callout note" role="note"><p><b>Ne kadar denendi:</b> Test makinesinde macOS yalnızca B580 takılıyken kuruldu. B570, Pro B60 (8086:e211) ve Pro B50 (8086:e212) destekleniyor ama bizim tarafımızdan denenmedi; nasıl çalıştığını lütfen bildirin. Test makinesi her aşamanın sonundaki durumda çalıştı. Ama dört aşama temiz bir kurulumda baştan sona hiç uygulanmadı. Takıldığınız yeri bildirirseniz rehberi düzeltiriz.</p></div>
+        <div class="callout note" role="note"><p><b>Ne kadar denendi:</b> Test makinesinde macOS yalnızca B580 takılıyken kuruldu. B570'i (8086:e20c) biz denemedik, ama bir kullanıcının bildirdiğine göre AMD Ryzen 5 5600 ve B550 anakartta çalışıyor (<a href="https://github.com/yusufklncc/intel-gpu-macos-driver/issues/1">#1</a>). Pro B60 (8086:e211) ve Pro B50 (8086:e212) destekleniyor ama denenmedi; nasıl çalıştığını lütfen bildirin. Test makinesi her aşamanın sonundaki durumda çalıştı. Ama dört aşama temiz bir kurulumda baştan sona hiç uygulanmadı. Takıldığınız yeri bildirirseniz rehberi düzeltiriz.</p></div>
       </div>
     </section>
 

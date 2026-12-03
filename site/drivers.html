@@ -122,11 +122,12 @@
         </ul>
       </div>
       <div class="card">
-        <span class="badge b-warn"><span lang="en">Supported, untested</span><span lang="tr">Destekleniyor, denenmedi</span></span>
+        <span class="badge b-ok"><span lang="en">Works, reported by a user</span><span lang="tr">Çalışıyor, bir kullanıcı bildirdi</span></span>
         <h3>Intel Arc B570 <small style="color:var(--faint);font:500 13px var(--mono)">8086:E20C</small></h3>
         <ul>
           <li><span lang="en">The B580's chip with fewer Xe-cores, accepted since 0.1.4</span><span lang="tr">B580 ile aynı çip, daha az Xe çekirdeğiyle; 0.1.4'ten beri tanınıyor</span></li>
-          <li><span lang="en">Nobody has run it yet: <a href="guide/report.html">your report</a> decides</span><span lang="tr">Henüz kimse çalıştırmadı: <a href="guide/report.html">raporunuz</a> sonucu belirleyecek</span></li>
+          <li><span lang="en">Not run by us. A user reports Metal 3 and the desktop on 0.1.6 and 0.1.7, on a Ryzen 5 5600 with a B550 board (<a href="https://github.com/yusufklncc/intel-gpu-macos-driver/issues/1">issue #1</a>)</span><span lang="tr">Biz çalıştırmadık. Bir kullanıcı 0.1.6 ve 0.1.7 ile, Ryzen 5 5600 ve B550 anakartta Metal 3'ün ve masaüstünün çalıştığını bildirdi (<a href="https://github.com/yusufklncc/intel-gpu-macos-driver/issues/1">#1</a>)</span></li>
+          <li><span lang="en">More reports are welcome: <a href="guide/report.html">send yours</a></span><span lang="tr">Başka raporlar da işe yarar: <a href="guide/report.html">sizinkini gönderin</a></span></li>
         </ul>
       </div>
       <div class="card">
@@ -166,11 +167,11 @@
       <span class="eyebrow"><span lang="en">How mature it is</span><span lang="tr">Ne kadar olgun</span></span>
       <h2><span lang="en">Experimental, <em>honestly.</em></span><span lang="tr">Deneysel, <em>açıkça söyleyelim.</em></span></h2>
       <div lang="en" style="margin-top:24px;color:var(--muted)">
-        <p>Version 0.x: the desktop, Metal, Safari and video run day to day on the test machine, and every release is checked there before it is published. But it is one machine and one card; the kexts are unsigned and need relaxed SIP and AMFI; a bad build can stop the PC at boot, which the boot guard and a USB stick with a working EFI are there for. The B570, macOS 15 and the Windows EFI tool on a real boot are untested, and some faster options stay opt-in until they have run longer. The known issues are on <a href="guide/hardware.html#not-yet">Hardware and limits</a>.</p>
+        <p>Version 0.x: the desktop, Metal, Safari and video run day to day on the test machine, and every release is checked there before it is published. But it is one machine and one card; the kexts are unsigned and need relaxed SIP and AMFI; a bad build can stop the PC at boot, which the boot guard and a USB stick with a working EFI are there for. The B570 works by a user's report only; the Pro cards, macOS 15 and the Windows EFI tool on a real boot are untested, and some faster options stay opt-in until they have run longer. The known issues are on <a href="guide/hardware.html#not-yet">Hardware and limits</a>.</p>
         <p>Releases follow Semantic Versioning in its 0.x form until the driver is ready for daily use (1.0.0).</p>
       </div>
       <div lang="tr" style="margin-top:24px;color:var(--muted)">
-        <p>Sürüm 0.x: masaüstü, Metal, Safari ve video test makinesinde her gün kullanılıyor ve her sürüm yayımlanmadan önce orada denetleniyor. Ama bu tek bir makine ve tek bir kart; kext'ler imzasız, SIP'in ve AMFI'nin gevşetilmesi gerekiyor; kötü bir derleme bilgisayarın açılmasını engelleyebilir; açılış koruması ve çalışan bir EFI'si olan USB bellek bunun için var. B570, macOS 15 ve Windows EFI aracının hazırladığı EFI ile gerçek bir açılış denenmedi; daha hızlı bazı seçenekler, daha uzun süre denenene kadar isteğe bağlı kalıyor. Bilinen sorunlar <a href="guide/hardware.html#not-yet">Donanım ve sınırlar</a> sayfasında.</p>
+        <p>Sürüm 0.x: masaüstü, Metal, Safari ve video test makinesinde her gün kullanılıyor ve her sürüm yayımlanmadan önce orada denetleniyor. Ama bu tek bir makine ve tek bir kart; kext'ler imzasız, SIP'in ve AMFI'nin gevşetilmesi gerekiyor; kötü bir derleme bilgisayarın açılmasını engelleyebilir; açılış koruması ve çalışan bir EFI'si olan USB bellek bunun için var. B570 yalnızca bir kullanıcının bildirdiğine göre çalışıyor; Pro kartlar, macOS 15 ve Windows EFI aracının hazırladığı EFI ile gerçek bir açılış denenmedi; daha hızlı bazı seçenekler, daha uzun süre denenene kadar isteğe bağlı kalıyor. Bilinen sorunlar <a href="guide/hardware.html#not-yet">Donanım ve sınırlar</a> sayfasında.</p>
         <p>Sürücü günlük kullanıma hazır olana (1.0.0) kadar sürüm numaraları Anlamsal Sürümlemenin (Semantic Versioning) 0.x biçimini izliyor.</p>
       </div>
       <p style="margin-top:22px"><a class="btn btn-primary btn-small" href="guide/index.html"><span lang="en">The install guide</span><span lang="tr">Kurulum rehberi</span></a> <a class="btn btn-ghost btn-small" href="releases.html"><span lang="en">Release history</span><span lang="tr">Sürüm geçmişi</span></a> <a class="btn btn-ghost btn-small" href="index.html#download"><span lang="en">Download</span><span lang="tr">İndir</span></a></p>

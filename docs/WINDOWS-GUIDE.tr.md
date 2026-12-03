@@ -42,12 +42,19 @@ bilgisayarı, üreticisinin hiç öngörmediği bir işletim sistemini açmaya h
 
 ## Neler gerekiyor?
 
-- **Ekran kartı:** Intel Arc **B580** (sürücünün denendiği kart) ya da **B570** (aynı çip; destekleniyor ama henüz
-  kimse denemedi: lütfen nasıl gittiğini bildirin). Pro B60 ve Pro B50 de tanınıyor, denenmedi. **Tek bir monitör,
+- **Ekran kartı:** Intel Arc **B580** (sürücünün denendiği kart) ya da **B570** (aynı çip; bir kullanıcının raporuna
+  göre çalışıyor, Ryzen 5 5600 + B550 anakartta, #1 numaralı konu; proje kendisi denemedi). Pro B60 ve Pro B50 de
+  tanınıyor, denenmedi: lütfen nasıl gittiğini bildirin. **Tek bir monitör,
   kartın DisplayPort çıkışında.** Dahili GPU gerekmiyor; macOS yalnızca Arc kartla kuruluyor.
-- **İşlemci:** macOS 26 Tahoe'nun ya da 15 Sequoia'nın çalıştığı bir Intel x86_64 işlemci. Sürücü 14. nesil bir Core'da
-  (i7-14700K) denendi; 12.-14. nesil hibrit işlemciler 6. adımda `HybridPM.kext` alıyor. AMD işlemci kabul edilmiyor:
-  EFI oluşturucu yalnızca Intel işlemciler için EFI yapıyor, sürücü de AMD'de hiç denenmedi.
+- **İşlemci:** macOS 26 Tahoe'nun ya da 15 Sequoia'nın çalıştığı bir x86_64 işlemci. Sürücü 14. nesil bir Core'da
+  (i7-14700K) denendi; 12.-14. nesil hibrit işlemciler 6. adımda `HybridPM.kext` alıyor. **AMD:** bir kullanıcı
+  sürücüyü Ryzen 5 5600 ve B550 anakartta çalıştırıyor (#1), ama EFI oluşturucu şimdilik yalnızca Intel işlemciler için
+  EFI yapıyor (AMD EFI'si, sabitlenmiş indirmelerinde henüz bulunmayan AMD Vanilla çekirdek yamalarını ister). AMD'de
+  EFI'yi OpCore Simplify ya da Dortania rehberiyle hazırlayın, *Kurulum*'un 3. adımını başka yolla hazırlandı olarak
+  işaretleyin ve sürücünün kısmını EFI sayfasında ekleyin.
+- **Sanal makinede değil:** uygulamayı bilgisayarın kendisinde çalıştırın. Bir Windows sanal makinesinde gördüğü
+  bilgiler sanal makineye aittir ve oluşturucu yalnızca gerçek bilgisayarlar için EFI yapar; kartın aktarıldığı bir
+  sanal makinede macOS için kurulum rehberindeki sanal makine notlarına bakın (README-INSTALL.tr.md).
 - **Anakart:** OpenCore'un macOS açabildiği bir masaüstü anakart. Denenen bir ASUS Z790; EFI oluşturucunun
   denetimleri B660 ve Z490 anakartların raporlarıyla da geçti (oluşturuldu, açılmadı). macOS, Intel VMD, RST ya da RAID
   arkasındaki diskleri görmüyor: AHCI gerekli (2. adım); VMD açık kalırsa oluşturma durur.
@@ -131,7 +138,8 @@ Başlangıç yeri **Kurulum** sayfası. *1. Bu bilgisayar*, *2. BIOS ayarları*,
 bellek* ve *5. macOS kurulduktan sonra* adımlarını listeliyor, her birini **Tamam**, **Sıradaki** ya da **Bekliyor**
 olarak işaretliyor ve işi yapan sayfayı açıyor. Yalnızca kendi ilerlemesini uygulamanın ayar dosyasına yazıyor; *Bu
 adımı yeniden yap* ve *Baştan başla* hiçbir diskte bir şey değiştirmiyor. Bilgisayarda desteklenen bir kart yoksa ya
-da işlemci Intel değilse 1. adım bunu söylüyor ve kalan adımlar bekliyor.
+da Windows bir sanal makinede çalışıyorsa 1. adım bunu söylüyor ve kalan adımlar bekliyor. AMD işlemcide yalnızca 3.
+adım bekliyor; *EFI'yi başka bir yolla hazırladım* onu tamamlandı sayar.
 
 ## 1. adım: Bu bilgisayarı denetleyin (Genel bakış)
 

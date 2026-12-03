@@ -47,6 +47,7 @@
   <data name="Check_Card" xml:space="preserve"><value>Ekran kartı</value></data>
   <data name="Check_Cpu" xml:space="preserve"><value>İşlemci</value></data>
   <data name="Check_HybridPM" xml:space="preserve"><value>HybridPM.kext</value></data>
+  <data name="Check_Vm" xml:space="preserve"><value>Sanal makine</value></data>
   <data name="Check_Board" xml:space="preserve"><value>Anakart</value></data>
   <data name="Check_Firmware" xml:space="preserve"><value>Firmware modu</value></data>
   <data name="Check_SecureBoot" xml:space="preserve"><value>Secure Boot</value></data>
@@ -61,11 +62,14 @@
   <data name="State_Off" xml:space="preserve"><value>Kapalı</value></data>
   <data name="Card_None" xml:space="preserve"><value>Arc B580 veya B570 bulunamadı</value></data>
   <data name="Card_Help_None" xml:space="preserve"><value>PCI veri yolunda Arc B580 veya B570 bulunamadı. Kartın yerine oturduğunu, güç kablolarının takılı olduğunu ve BIOS'ta Above 4G decoding ile Resizable BAR'ın açık olduğunu denetleyin.</value></data>
-  <data name="Card_Help_Untested" xml:space="preserve"><value>Destekleniyor, denenmedi: sürücüyü henüz kimse bir B570'te çalıştırmadı. Lütfen deneyin ve çalışsa da çalışmasa da bir rapor gönderin.</value></data>
+  <data name="Card_Help_Reported" xml:space="preserve"><value>Bir kullanıcının bildirdiğine göre çalışıyor; proje bu kartı ({0}) kendisi denemedi. Sizin kartınızdan da rapor gelirse seviniriz.</value></data>
+  <data name="Card_Help_Untested" xml:space="preserve"><value>Destekleniyor, denenmedi: sürücüyü bu kartta ({0}) çalıştırdığını bildiren olmadı. Lütfen deneyin ve çalışsa da çalışmasa da bir rapor gönderin.</value></data>
   <data name="Card_Help_Other" xml:space="preserve"><value>{0} bulundu: henüz desteklenmiyor. Sahiplerinin raporları onu ayağa kaldırmaya yardım eder (Rapor sayfası).</value></data>
   <data name="Cpu_Help_Unknown" xml:space="preserve"><value>Windows işlemcinin adını bildirmedi.</value></data>
-  <data name="Cpu_Help_Amd" xml:space="preserve"><value>Sürücü yalnızca Intel işlemcide çalıştırıldı; AMD işlemcide macOS kendi çekirdek yamalarını istiyor ve sürücü orada denenmedi.</value></data>
+  <data name="Cpu_Help_Amd" xml:space="preserve"><value>AMD: bir kullanıcı sürücüyü bir Ryzen 5 5600 ve B550 anakartta çalıştırıyor. AMD'de macOS, AMD Vanilla çekirdek yamalarını ister; bu uygulamanın EFI oluşturucusu onları henüz eklemiyor: EFI'yi OpCore Simplify ya da Dortania rehberiyle hazırlayın, sonra sürücünün kısmını EFI sayfasında ekleyin.</value></data>
+  <data name="Cpu_Help_Vm" xml:space="preserve"><value>Sanal makinenin işlemcisi, ana makineninki olmayabilir. Bir macOS sanal makinesi hakkında bir şey söylemez: o, kendi sanal makine ayarlarının verdiği işlemci modelini görür.</value></data>
   <data name="Cpu_Help_Other" xml:space="preserve"><value>Sürücü, OpenCore'un macOS açabildiği bir Intel işlemci (x86_64) ister.</value></data>
+  <data name="Vm_Help" xml:space="preserve"><value>Windows bir sanal makinede çalışıyor: bu bilgiler sanal makineye ait. EFI oluşturucu yalnızca gerçek bilgisayarlar için EFI yapar. Kartın aktarıldığı bir sanal makinedeki macOS için kurulum rehberindeki sanal makine notlarına bakın.</value></data>
   <data name="Cpu_Cores" xml:space="preserve"><value>{0} P çekirdeği + {1} E çekirdeği</value></data>
   <data name="Cpu_FamilyCores" xml:space="preserve"><value>{0}, {1} P çekirdeği + {2} E çekirdeği</value></data>
   <data name="Cpu_Gen" xml:space="preserve"><value>{0}. nesil Core</value></data>
@@ -627,7 +631,8 @@
   <data name="Setup_Blocked_Waiting" xml:space="preserve"><value>{0}. adımı bekliyor.</value></data>
   <data name="Setup_Blocked_NoBuilder" xml:space="preserve"><value>EFI oluşturucu uygulamanın yanında değil (EFI'yi oluştur sayfasına bakın).</value></data>
   <data name="Setup_Block_Card" xml:space="preserve"><value>Desteklenen ekran kartı yok: sürücü bir Intel Arc B580 ya da B570 gerektirir.</value></data>
-  <data name="Setup_Block_Cpu" xml:space="preserve"><value>İşlemci Intel değil: sürücü yalnızca Intel işlemcilerde test edilir ve oluşturucu yalnızca onlar için EFI yapar.</value></data>
+  <data name="Setup_Block_Vm" xml:space="preserve"><value>Bu bilgisayar bir sanal makine ({0}): EFI oluşturucu yalnızca gerçek bilgisayarlar için EFI yapar; BIOS ve USB adımları ana makineye aittir. Sanal makinede macOS için kurulum rehberindeki sanal makine notlarına bakın.</value></data>
+  <data name="Setup_Block_BuildCpu" xml:space="preserve"><value>Oluşturucu şimdilik yalnızca Intel işlemciler için EFI yapar: AMD EFI'si, henüz indirmediği çekirdek yamalarını ister. EFI'yi OpCore Simplify ya da Dortania rehberiyle hazırlayıp bu adımı tamamlandı olarak işaretleyin; sonra sürücünün kısmını EFI sayfasında ekleyin (5. adım).</value></data>
   <data name="Setup_Pc_Caption" xml:space="preserve"><value>Kurulumu durduracak şeyler önce gelir; geri kalanı Genel Bakış'taki gibidir.</value></data>
   <data name="Setup_Open_Overview" xml:space="preserve"><value>Genel Bakış'ı aç</value></data>
   <data name="Setup_Bios_Caption" xml:space="preserve"><value>Donanım yazılımını (BIOS) BIOS ayarları sayfasının listelediği gibi, kart üreticinizin menü adlarıyla ayarlayın.</value></data>
@@ -639,7 +644,9 @@
   <data name="Setup_Efi_Detail" xml:space="preserve"><value>EFI'yi oluştur sayfası Windows'tan yalnızca tarama için bir kez yönetici hakları ister. Oluşturmanın kendisi sizin haklarınızla çalışır ve yalnızca uygulamanın kendi klasörüne yazar.</value></data>
   <data name="Setup_Open_Build" xml:space="preserve"><value>EFI'yi oluştur sayfasını aç</value></data>
   <data name="Setup_Efi_Building" xml:space="preserve"><value>EFI'yi oluştur sayfasında bir oluşturma sürüyor.</value></data>
+  <data name="Setup_Efi_Manual" xml:space="preserve"><value>EFI'yi başka bir yolla hazırladım</value></data>
   <data name="Setup_Efi_Done" xml:space="preserve"><value>{1} tarihinde macOS {0} için oluşturuldu.</value></data>
+  <data name="Setup_Efi_DoneManual" xml:space="preserve"><value>EFI'yi başka bir yolla hazırladınız. Sürücünün kısmını EFI sayfasında ona ekleyin (5. adım).</value></data>
   <data name="Setup_Stick_Caption" xml:space="preserve"><value>macOS kurtarmayı Apple'dan indirin ve belleği burada oluşturulan EFI ile yazın.</value></data>
   <data name="Setup_Stick_Detail" xml:space="preserve"><value>USB yükleyici sayfasında "Bu bilgisayarda oluşturulan EFI'yi kullan"ı seçin. Belleği silmek için adını ve boyutunu yazmanız ve yönetici hakları gerekir.</value></data>
   <data name="Setup_Open_Stick" xml:space="preserve"><value>USB yükleyiciyi aç</value></data>

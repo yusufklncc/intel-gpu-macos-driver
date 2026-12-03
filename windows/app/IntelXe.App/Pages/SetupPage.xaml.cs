@@ -168,7 +168,12 @@ public sealed partial class SetupPage : Page
         var s = Of(states, SetupStep.BuildEfi);
         var items = new List<UIElement> { Ui.Caption(L.Get("Setup_Efi_Caption"), L.Get("Setup_Efi_Detail")) };
         var open = Ui.Button(L.Get("Setup_Open_Build"), (_, _) => App.Window?.Open("build"), accent: s.State == StepState.Next, glyph: Glyphs.Settings);
-        if (s.IsDone)
+        if (s.IsDone && P.EfiBuilt == SetupWizard.Manual)
+        {
+            items.Add(Note(L.Get("Setup_Efi_DoneManual"), CheckState.Good));
+            items.Add(Ui.Horizontal(10, open, Again(SetupStep.BuildEfi)));
+        }
+        else if (s.IsDone)
         {
             items.Add(Note(L.Format("Setup_Efi_Done", P.EfiMacOS, When(P.EfiBuilt)), CheckState.Good));
             items.Add(Ui.Text(BuildSession.BuiltEfiDir() ?? "", "CaptionTextBlockStyle", secondary: true));
@@ -177,7 +182,10 @@ public sealed partial class SetupPage : Page
         else
         {
             if (B.Building) items.Add(Note(L.Get("Setup_Efi_Building"), CheckState.Neutral));
-            items.Add(open);
+            // an EFI made another way (an AMD CPU, which the builder makes none for; or the user's own): the step counts
+            var manual = Ui.Button(L.Get("Setup_Efi_Manual"), (_, _) => { Save(SetupWizard.MarkEfiManual(P)); Build(); });
+            manual.IsEnabled = SetupWizard.EarlierDone(states, SetupStep.BuildEfi);
+            items.Add(Ui.Horizontal(10, open, manual));
         }
         return StepSection(s, Glyphs.Settings, items);
     }

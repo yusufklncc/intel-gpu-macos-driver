@@ -11,8 +11,8 @@
 **Intel Arc ekran kartlarını macOS'ta çalıştıran bir Metal sürücüsü.** Kartı Linux'taki `xe` sürücüsünün yaptığı gibi
 ayağa kaldırıyor, üzerinde Mesa'nın Vulkan sürücüsünü (ANV) çalıştırıyor ve Metal'i Vulkan'ın üzerine kuruyor. Böylece
 masaüstü (WindowServer), Metal uygulamaları ve oyunlar, VideoToolbox video işleri Intel kartta çalışıyor. Bugün
-**Arc B580** ile **macOS 26 Tahoe**'da çalışıyor (x86_64, OpenCore); aynı yongayı taşıyan **Arc B570** de destekleniyor,
-ancak bizim tarafımızda test edilmedi.
+**Arc B580** ile **macOS 26 Tahoe**'da çalışıyor (x86_64, OpenCore); aynı yongayı taşıyan **Arc B570**'i biz test
+etmedik, ama bir kullanıcının bildirdiğine göre çalışıyor (issue #1, AMD Ryzen 5 5600 ve B550 anakartta).
 
 <p align="center">
   <img src="docs/images/about-this-mac.png" width="27%" alt="Bu Mac Hakkında: Intel Arc B580, 12 GB">
@@ -27,7 +27,7 @@ ancak bizim tarafımızda test edilmedi.
 | Vulkan uyumluluk testi | 3,15 milyon vaka, hiç takılmadan: 1,77 milyonu geçti, 84'ü başarısız |
 
 > [!WARNING]
-> **Deneysel bir proje.** İki kart destekleniyor (B580, B570), yalnız B580 test edildi, tek bir makinede. Kurmak için sistem güvenliğinin
+> **Deneysel bir proje.** Yalnız B580 test edildi, tek bir makinede; bir kullanıcı B570'in bir AMD Ryzen anakartta çalıştığını bildirdi. Kurmak için sistem güvenliğinin
 > gevşetilmesi gerekiyor (SIP ve AMFI ayarları, imzasız kext'ler); hatalı bir derleme Mac'in açılmasını engelleyebilir.
 > Denemeden önce çalışan bir OpenCore EFI'sini USB bellekte hazır tutun. Sürümler Apple tarafından imzalı değildir ve
 > destek verilmez; 0.1.4'ten itibaren her sürümün checksum listesi projenin kendi anahtarıyla imzalanıyor ve IntelXe
@@ -37,13 +37,13 @@ ancak bizim tarafımızda test edilmedi.
 
 | | Desteklenen | Not |
 |---|---|---|
-| Ekran kartı | Intel Arc **B580** (8086:E20B); 0.1.4'ten beri Arc **B570** (8086:E20C); 0.1.5'ten beri Arc **Pro B60** (8086:E211) ve **Pro B50** (8086:E212) | B570, Pro B60 ve Pro B50 test edilmedi, raporlarınızı bekliyoruz. Arc **Pro B70** (8086:E223, BMG-G31) yalnızca test boot-arg'ı `-intelxe_allow_g31` ile başlıyor. Diğer Intel kartları için [Projenin durumu](#projenin-durumu) bölümüne bakın; bir kart gerçekten çalışmadan onun için hiçbir şey iddia etmiyoruz. |
+| Ekran kartı | Intel Arc **B580** (8086:E20B); 0.1.4'ten beri Arc **B570** (8086:E20C); 0.1.5'ten beri Arc **Pro B60** (8086:E211) ve **Pro B50** (8086:E212) | B570 bir kullanıcının bildirdiğine göre çalışıyor (issue #1), biz test etmedik; Pro B60 ve Pro B50 test edilmedi, raporlarınızı bekliyoruz. Arc **Pro B70** (8086:E223, BMG-G31) yalnızca test boot-arg'ı `-intelxe_allow_g31` ile başlıyor. Diğer Intel kartları için [Projenin durumu](#projenin-durumu) bölümüne bakın; bir kart gerçekten çalışmadan onun için hiçbir şey iddia etmiyoruz. |
 | macOS | **26 Tahoe** (26.7.1'de test edildi; bir test eden 0.1.4'ü 26.7.3'te kullanıyor, issue #3); 15 Sequoia (aynı kaynaktan derlendi, Tahoe'ya geçtikten sonra yeniden denenmedi) | Yalnızca x86_64 |
-| Bilgisayar | OpenCore ile çalışan bir PC (test edilen: Z790, i7-14700K) | Above 4G Decoding ve Resizable BAR açık olmalı |
+| Bilgisayar | OpenCore ile çalışan bir PC (test edilen: Z790, i7-14700K; bir kullanıcı Ryzen 5 5600 + B550'de çalıştırıyor, issue #1) | Above 4G Decoding ve Resizable BAR açık olmalı; AMD, OpenCore'un AMD çekirdek yamalarını ister, Windows EFI oluşturucusu da şimdilik yalnızca Intel için EFI yapıyor |
 | Monitör | Karta DisplayPort ile bağlı tek monitör | İkinci monitör henüz desteklenmiyor |
 | Apple Silicon | Hayır | Apple Silicon Mac'lere PCIe ekran kartı takılamıyor |
 
-**Test edecek kişiler arıyoruz.** Bu sürücü şimdiye kadar yalnızca B580'de çalıştı. B570, Pro B60 ve Pro B50 aynı
+**Test edecek kişiler arıyoruz.** Biz bu sürücüyü yalnızca B580'de çalıştırıyoruz; bir kullanıcı onu bir B570'te çalıştırıyor (issue #1). B570, Pro B60 ve Pro B50 aynı
 BMG-G21 yongası ve aynı kodu kullanıyor; sürücü VRAM ve BAR boyutlarını karttan okuyor. Bu kartlardan biri sizde varsa
 kurulumu her zamanki gibi yapın ve her şey çalışsa bile `tools/report/` raporuyla bir issue açın. Pro B70 (BMG-G31) farklı
 bir yonga: çekirdek tarafının açılışı `-intelxe_allow_g31` boot-arg'ıyla denenebilir (Metal henüz yok). Test eden kişinin
@@ -272,8 +272,8 @@ sürüm numarasını taşıyor. Kext'ler ve Metal sürücüsü ise kendilerini e
 bağlantısı yok.
 
 **Arc A serisi kartım, başka bir B serisi kart ya da işlemcinin kendi grafiği çalışır mı?** B580'in yongasını
-taşıyan diğer kartlar dışında henüz değil: Arc B570 (0.1.4'ten beri) ile Arc Pro B60 ve Pro B50 (0.1.5'ten beri)
-destekleniyor, bizim tarafımızda test edilmedi. Yalnızca bu BMG-G21 kartları destekleniyor;
+taşıyan diğer kartlar dışında henüz değil: Arc B570 (0.1.4'ten beri; biz test etmedik, bir kullanıcının bildirdiğine
+göre çalışıyor) ile Arc Pro B60 ve Pro B50 (0.1.5'ten beri, test edilmedi) destekleniyor. Yalnızca bu BMG-G21 kartları destekleniyor;
 [durum tablosu](#projenin-durumu) diğer kartların bunlarla ne kadar kodu paylaştığını gösteriyor. Kext diğer aileleri
 Linux `xe_pci.c` gibi tanımlıyor ve açılışta tek bir günlük satırıyla reddediyor; her birinin hâlâ neye ihtiyacı
 olduğu [DESIGN-platforms.md](docs/design/DESIGN-platforms.md)'de.

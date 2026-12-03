@@ -6,8 +6,8 @@ and **B550 and other AMD boards get their SSDT-ARCOFF from the EFI tools**. Repl
 update.
 
 > [!WARNING]
-> Experimental. Tested on one machine with one GPU (Arc B580); the Arc B570, Pro B60 and Pro B50 are supported but
-> untested. Not signed by Apple; needs relaxed SIP/AMFI and OpenCore. Keep a USB stick with a working EFI before
+> Experimental. Tested on one machine with one GPU (Arc B580); the Arc B570 works by a user's report (issue #1); the
+> Pro B60 and Pro B50 are supported but untested. Not signed by Apple; needs relaxed SIP/AMFI and OpenCore. Keep a USB stick with a working EFI before
 > installing.
 
 > [!NOTE]
@@ -226,8 +226,8 @@ first.
 - The rest as in 0.1.7: OpenCL about 3.5% slower than with 0.1.4's kernel driver in Geekbench 6; `ocvalidate` warns
   about `ResizeAppleGpuBars = 10` (keep 10); a boot held by the boot guard should come up on the firmware framebuffer
   (not yet tested on hardware); IntelXe Manager for Windows has not yet changed a real EFI partition, and no PC has yet
-  booted an EFI, a USB installer or a probe stick it made; the Windows app is not code-signed; the B570, Pro B60 and
-  Pro B50 are untested; one monitor on DisplayPort; Safari offers no WebGPU `timestamp-query` on Intel GPUs.
+  booted an EFI, a USB installer or a probe stick it made; the Windows app is not code-signed; the B570 works by a user's
+  report (issue #1, Ryzen 5 5600 + B550), not tested by us; the Pro B60 and Pro B50 are untested; one monitor on DisplayPort; Safari offers no WebGPU `timestamp-query` on Intel GPUs.
 
 ### Credits
 

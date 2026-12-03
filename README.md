@@ -11,7 +11,8 @@
 **A Metal driver that runs Intel Arc graphics cards on macOS.** It brings the GPU up the way Linux's `xe` driver does,
 runs Mesa's Vulkan driver (ANV) on top of it, and implements Metal on Vulkan, so WindowServer, Metal apps and games,
 and VideoToolbox video run on the Intel card. Today it runs on the **Arc B580** on **macOS 26 Tahoe** (x86_64,
-OpenCore); the **Arc B570**, the same chip, is supported but untested by us.
+OpenCore); the **Arc B570**, the same chip, is not tested by us but works by a user's report (issue #1, on an AMD
+Ryzen 5 5600 with a B550 board).
 
 <p align="center">
   <img src="docs/images/about-this-mac.png" width="27%" alt="About This Mac showing the Intel Arc B580 with 12 GB">
@@ -26,7 +27,7 @@ OpenCore); the **Arc B570**, the same chip, is supported but untested by us.
 | Vulkan CTS | 3.15 M cases, no hangs: 1.77 M pass, 84 fail |
 
 > [!WARNING]
-> **Experimental.** Two cards are supported (B580, B570), and only the B580 is tested, on one machine. Installing needs relaxed system security
+> **Experimental.** Only the B580 is tested, on one machine; a user reports the B570 working on an AMD Ryzen board. Installing needs relaxed system security
 > (SIP and AMFI settings, unsigned kexts), and a bad build can stop the Mac at boot. Keep a USB stick with a working
 > OpenCore EFI before you try it. Releases are not signed by Apple and come without support; from 0.1.4 each release's
 > list of checksums is signed with the project's own key, which IntelXe Manager checks before it installs a download.
@@ -35,13 +36,13 @@ OpenCore); the **Arc B570**, the same chip, is supported but untested by us.
 
 | | Supported | Notes |
 |---|---|---|
-| GPU | Intel Arc **B580** (8086:E20B); Arc **B570** (8086:E20C) from 0.1.4; Arc **Pro B60** (8086:E211) and **Pro B50** (8086:E212) from 0.1.5 | the B570, Pro B60 and Pro B50 are untested: reports welcome; the Arc **Pro B70** (8086:E223, BMG-G31) starts only with the tester boot-arg `-intelxe_allow_g31`; other Intel GPUs: see [Project status](#project-status); nothing is claimed before it runs |
+| GPU | Intel Arc **B580** (8086:E20B); Arc **B570** (8086:E20C) from 0.1.4; Arc **Pro B60** (8086:E211) and **Pro B50** (8086:E212) from 0.1.5 | the B570 works by a user's report (issue #1), not tested by us; the Pro B60 and Pro B50 are untested: reports welcome; the Arc **Pro B70** (8086:E223, BMG-G31) starts only with the tester boot-arg `-intelxe_allow_g31`; other Intel GPUs: see [Project status](#project-status); nothing is claimed before it runs |
 | macOS | **26 Tahoe** (tested on 26.7.1; a tester runs 0.1.4 on 26.7.3, issue #3); 15 Sequoia (built from the same sources, not re-tested since the move to Tahoe) | x86_64 only |
-| Machine | a PC with OpenCore (tested: Z790, i7-14700K) | Above 4G decoding and Resizable BAR on |
+| Machine | a PC with OpenCore (tested: Z790, i7-14700K; a user runs it on a Ryzen 5 5600 + B550, issue #1) | Above 4G decoding and Resizable BAR on; AMD needs OpenCore's AMD kernel patches, and the Windows EFI builder makes Intel EFIs only so far |
 | Monitor | one DisplayPort monitor on the card | a second monitor is not supported yet |
 | Apple Silicon | no | Apple Silicon Macs cannot take a PCIe GPU |
 
-**Testers wanted.** Only the B580 has run this driver. The B570, Pro B60 and Pro B50 are the same BMG-G21 chip and use
+**Testers wanted.** We run the driver on the B580 only; a user runs it on a B570 (issue #1). The B570, Pro B60 and Pro B50 are the same BMG-G21 chip and use
 the same code; the driver reads their VRAM and BAR sizes from the card. If you have one, run the install as usual and
 open an issue with the report from `tools/report/`, even when everything works. The Pro B70 (BMG-G31) is a different
 chip: its kernel bring-up can be tried with the boot-arg `-intelxe_allow_g31` (no Metal yet). What a tester checks, step
@@ -262,7 +263,8 @@ and the Metal driver).
 NullMoth Systems.
 
 **Will my Arc A-series card, another B-series card or integrated graphics work?** Not yet, except the B580's
-chip in other cards: the Arc B570 (from 0.1.4) and the Arc Pro B60 and Pro B50 (from 0.1.5), not tested by us. Only
+chip in other cards: the Arc B570 (from 0.1.4; not tested by us, works by a user's report) and the Arc Pro B60 and Pro
+B50 (from 0.1.5, untested). Only
 these BMG-G21 cards are supported; the
 [status table](#project-status) shows how much of the code the others share with them. The kext already describes the
 other families the way Linux `xe_pci.c` does and refuses them at start with one log line;

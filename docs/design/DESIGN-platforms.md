@@ -391,7 +391,7 @@ language. `data/platforms.json` `"supported"` is now the one source of that list
 | `nullmoth/kexts/NVRM/accel/Info-NMX-IntelXe.plist` | NMXAccel IOPCIPrimaryMatch | exact list |
 | `kernel/IntelXe/tests/platform_test.cpp` | `kMatch` | exact list |
 | `kernel/IntelXe/xe_platform.cpp` | the `kernel_ids` array of a `kXePlatforms` entry | holds every id |
-| `release/templates/install.sh`, `release/install.sh` | `CARDS=("e20b B580" "e20c B570 untested")` | ids, names, untested = not `tested` |
+| `release/templates/install.sh`, `release/install.sh` | `CARDS=("e20b B580" "e20c B570 reported" "e212 Pro_B50 untested")` | ids, names, the mark: `reported` (works by a user's report: `reported` and not `tested`), `untested` (neither), none (`tested`) |
 | `release/templates/efi-rules.json`: efi.sh and `IntelXe-EFI.ps1` read it (the app carries efi.sh and the file; since 2026-11-12, `DESIGN-efi-rules.md`) | `"cards": {"device_ids": ["e20b", "e20c"]}` | exact list |
 | `app/Sources/Model.swift` | `supportedCards` | ids and names |
 | `tools/clbench/clbench.c` | `kSupported`, the OpenCL devices it prefers | exact list |

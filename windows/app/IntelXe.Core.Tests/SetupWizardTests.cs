@@ -146,8 +146,19 @@ public class SetupWizardTests
         var good = new PcFacts { Gpus = [b580], CpuName = "Intel(R) Core(TM) i7-14700K" };
         Assert.Empty(SetupWizard.Blocking(good, PcChecks.Evaluate(good)));
 
+        // an AMD CPU stops only the build step: a user runs the driver on a Ryzen 5 5600 + B550 (issue #1), but the
+        // builder makes EFIs for Intel CPUs only so far
         var amd = new PcFacts { Gpus = [b580], CpuName = "AMD Ryzen 7 7700X 8-Core Processor" };
-        Assert.Equal(["Setup_Block_Cpu"], SetupWizard.Blocking(amd, PcChecks.Evaluate(amd)).Select(t => t.Key));
+        Assert.Empty(SetupWizard.Blocking(amd, PcChecks.Evaluate(amd)));
+        Assert.Equal("Setup_Block_BuildCpu", SetupWizard.BuildBlocking(amd).Key);
+        Assert.True(SetupWizard.BuildBlocking(good).IsEmpty);
+
+        // a virtual machine (issue #15: a Windows VM on Proxmox, the host's AMD CPU type, an Arc Pro B50 passed through):
+        // the VM's own block, not the CPU's
+        var b50 = new GpuInfo("Intel(R) Arc(TM) Pro B50 Graphics", new PciId(0x8086, 0xE212));
+        var vm = new PcFacts { Gpus = [b50], CpuName = "AMD Ryzen 7 5700G with Radeon Graphics", Hypervisor = "QEMU" };
+        Assert.Equal(["Setup_Block_Vm(QEMU)"], SetupWizard.Blocking(vm, PcChecks.Evaluate(vm)).Select(t => t.ToString()));
+        Assert.True(SetupWizard.BuildBlocking(vm).IsEmpty);
 
         var noCard = new PcFacts { Gpus = [new GpuInfo("Intel(R) UHD Graphics 770", new PciId(0x8086, 0xA780))], CpuName = "Intel(R) Core(TM) i5-12400" };
         Assert.Equal(["Setup_Block_Card"], SetupWizard.Blocking(noCard, PcChecks.Evaluate(noCard)).Select(t => t.Key));
@@ -155,6 +166,32 @@ public class SetupWizardTests
         // a CPU Windows did not name blocks nothing (the builder decides from its own report)
         var unknown = new PcFacts { Gpus = [b580] };
         Assert.Empty(SetupWizard.Blocking(unknown, PcChecks.Evaluate(unknown)));
+    }
+
+    [Fact]
+    public void AnAmdPcMakesItsEfiAnotherWay()
+    {
+        // step 3 is blocked by the CPU, the earlier steps are not; "I made the EFI another way" counts it as done
+        var amd = Inputs() with { BuildBlocked = Text.Of("Setup_Block_BuildCpu") };
+        var p = SetupWizard.ConfirmBios(new SetupProgress(), Now);
+        var s = SetupWizard.Evaluate(p, amd);
+        Assert.Equal([D, D, B, B, B], s.Select(x => x.State));
+        Assert.Equal("Setup_Block_BuildCpu", s[2].Reason.Key);
+        Assert.False(SetupWizard.CanAct(s, SetupStep.BuildEfi));
+        Assert.True(SetupWizard.EarlierDone(s, SetupStep.BuildEfi));
+
+        p = SetupWizard.MarkEfiManual(p);
+        Assert.Equal(SetupWizard.Manual, p.EfiBuilt);
+        Assert.Equal([D, D, D, N, B], States(p, amd with { BuiltEfiExists = false }));
+        // a stick written from some EFI folder does not count for an EFI made by hand; "made the stick another way" does
+        Assert.Same(p, SetupWizard.RecordStick(p, "C:/b/1/EFI", "C:/b/1/EFI"));
+        p = SetupWizard.MarkStickManual(p);
+        Assert.Equal([D, D, D, D, N], States(p, amd));
+        // building an EFI later replaces the manual record
+        p = SetupWizard.RecordEfi(p, "C:/b/2", "26", Now);
+        Assert.Equal([D, D, D, D, N], States(p, Inputs()));   // the stick was made by hand: it stays
+        p = SetupWizard.Reopen(p, SetupStep.BuildEfi);
+        Assert.Equal([D, D, N, B, B], States(p, Inputs()));
     }
 
     [Fact]

@@ -230,6 +230,7 @@ sealed class BuildSession
     {
         var state = AppState.Current;
         return new SetupInputs(state.Facts is not null, SetupWizard.Blocking(state.Facts, state.Checks), Builder.IsAvailable,
-            Builder.IsAvailable ? Text.Empty : Text.Of("Setup_Blocked_NoBuilder"), BuiltOutDir() is not null);
+            Builder.IsAvailable ? Text.Empty : Text.Of("Setup_Blocked_NoBuilder"), BuiltOutDir() is not null,
+            SetupWizard.BuildBlocking(state.Facts));
     }
 }

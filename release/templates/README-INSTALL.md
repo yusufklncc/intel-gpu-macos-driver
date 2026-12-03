@@ -28,7 +28,8 @@ Already running an earlier build of this driver? Go to [Upgrading](#upgrading-fr
 
 ## What you need
 
-- A PC that OpenCore can boot macOS on (Intel CPU, x86_64).
+- A PC that OpenCore can boot macOS on (x86_64). Tested with an Intel CPU; an AMD Ryzen works by a user's report
+  ([AMD CPUs](#amd-cpus-and-virtual-machines)).
 - In it, an Arc B580, B570, Pro B60 or Pro B50. An integrated GPU is not needed.
 - **One monitor on the card's DisplayPort**.
 - Any computer with Windows, Linux or macOS, to prepare the USB stick and edit the EFI. You do not need a Mac.
@@ -68,8 +69,9 @@ Do not put `IntelXe.kext` or `SSDT-ARCOFF.aml` into the EFI before stage 4.
 **Background.** The table hides the card from the generic display driver that shows the installer. Nothing takes its
 place until stage 3 has installed the driver's own display kext.
 
-**How far this was tested:** On the test machine, macOS was installed on the B580 alone. The B570, Pro B60
-(8086:e211) and Pro B50 (8086:e212) are supported but untested by us: please report how it goes. Each stage's end
+**How far this was tested:** On the test machine, macOS was installed on the B580 alone. The B570 works by a user's
+report (issue #1, on a Ryzen 5 5600 + B550), not tested by us. The Pro B60 (8086:e211) and Pro B50 (8086:e212) are
+supported but untested: please report how it goes. Each stage's end
 state is one the test machine ran in. The four stages were not repeated end to end on a fresh install. If you get
 stuck somewhere, tell us where, and the guide gets fixed.
 
@@ -410,7 +412,9 @@ option; `--settings-plan` / `--settings-apply` do stage 2.
 files and enables their `config.plist` entries. It reads your card's ACPI path (step 2) from the I/O Registry. When the
 path is not the shipped table's, it writes your path into a copy of `SSDT-ARCOFF.aml` and adds that; the plan says
 "adapted to this card's port". When the card's upstream port has no ACPI name, the copy declares that port too
-("adapted (3 levels)", step 2). So there is no table to edit or compile. On a 12th-14th gen hybrid Intel CPU it adds
+("adapted (3 levels)", step 2). In a virtual machine, where the GPU sits alone below the VM's root port, it adapts
+the table to that ("adapted (0 levels)" or "(1 level)", [virtual machines](#amd-cpus-and-virtual-machines)). So there is
+no table to edit or compile. On a 12th-14th gen hybrid Intel CPU it adds
 `HybridPM.kext` as well ([below](#hybrid-intel-cpus-12th-14th-gen-hybridpmkext)).
 
 **On Windows**, IntelXe Manager for Windows or `IntelXe-EFI.ps1` in the `-efi.zip` does steps 1 and 3 in the EFI you
@@ -536,6 +540,54 @@ When `debug.hybridpm` does not exist, HybridPM or Lilu did not load. Check with
 **Turning it off:** add `-hpmoff` to the boot-args, or set its `Kernel > Add` entry to `Enabled false`. Until the next
 restart, `sudo sysctl debug.hybridpm.hwp=0 debug.hybridpm.autonomous=0 debug.hybridpm.epp=-1 debug.hybridpm.eet_off=0`
 gives back macOS's own settings.
+
+## AMD CPUs and virtual machines
+
+**AMD CPUs.** The driver does not depend on the CPU's maker. A user runs it with a B570 on a Ryzen 5 5600 and a B550
+board ([issue #1](https://github.com/yusufklncc/intel-gpu-macos-driver/issues/1)): macOS 26.7.3, SMBIOS MacPro7,1, the
+EFI otherwise as for any AMD hackintosh (the AMD Vanilla kernel patches, Dortania's AMD settings). On such boards only
+the slot's root port has an ACPI name, which the tools handle (stage 4, step 2: "adapted (3 levels)"). IntelXe Manager
+for Windows does not build AMD EFIs yet: make the EFI with OpCore Simplify or Dortania's guide, then do stages 2 and 4
+with the tools as usual. HybridPM.kext is for hybrid Intel CPUs only.
+
+**Virtual machines: a card passed through to macOS.** Not tested by the project; please report if you try it. This is
+what the driver needs and how a VM can give it, for QEMU/KVM with OVMF (Proxmox VE, for example):
+
+- **The host's CPU does not matter.** macOS sees the CPU model the VM gives it (for example `Haswell-noTSX`), not the
+  host's. The kexts and the Metal driver need nothing beyond what any CPU macOS 26 runs on has. An AMD host is fine.
+- **The card's firmware must light its monitor.** IntelXeFB takes over the picture that the card's own UEFI firmware
+  (the GOP in its option ROM) set up at boot on the card's DisplayPort. It does not set a mode up from nothing: without
+  that picture there is no display on the card and no accelerated desktop. In the VM: OVMF (UEFI), the card passed
+  through as PCIe (Proxmox: `pcie=1`) with its ROM (`rombar=1`, the default, or `romfile=` with a dump of the card's
+  ROM), the monitor on the card's DisplayPort, and the VM's own virtual display off (Proxmox: `vga: none`), so that
+  OpenCore and macOS start on the card. Check this first: OpenCore's picker must appear on that monitor.
+- **BAR2: at most 1 GB.** macOS maps at most 1 GB of a card's memory BAR (stage 2, `ResizeAppleGpuBars`).
+  The VM gets the BAR size the host gave the card, and the VM's copy of the card offers only that one size, so
+  `ResizeAppleGpuBars` in the VM's OpenCore changes nothing. With Resizable BAR on in the host's firmware, BAR2 is the
+  whole VRAM (16 GB on a Pro B50). Make it 1 GB on the host before the VM starts. On Linux:
+  `echo 10 > /sys/bus/pci/devices/0000:BB:DD.F/resource2_resize` (10 is 1 GB), with no driver bound to the GPU at
+  that moment; bind it to `vfio-pci` again afterwards. A Proxmox hookscript can do this at `pre-start`. Turning
+  Resizable BAR off in the host's firmware gives 256 MB: that works, but the desktop alone fills most of it.
+- **SSDT-ARCOFF for the VM's layout.** On a PC the table names the card's own PCIe switch. In a VM the GPU sits alone
+  below the VM's root port, and the switch stays on the host. Run `efi.sh` or the IntelXe Manager app's EFI page inside
+  the VM: they see this and adapt the table.
+  - When the VM's ACPI names the GPU itself, the table adds only the GPU's `_DSM` there: "adapted (0 levels)". QEMU 8.0
+    and later name every device below a root port, for example `\_SB.PCI0.SE0.S00` for Proxmox's first passthrough
+    port (`00:1c.0`).
+  - When only the root port has a name, the table declares the GPU below it: "adapted (1 level)".
+  - **Turn QEMU's ACPI PCI hotplug off for that VM.** With it on (QEMU's default for q35 machines since 6.1), QEMU gives
+    each device below a root port a `_DSM` of its own, and a table cannot add a second one. `efi.sh` then says so and
+    adds no table. On Proxmox VE, add this line to `/etc/pve/qemu-server/<vmid>.conf`:
+    `args: -global ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off`.
+  - By hand: in `SSDT-ARCOFF.dsl`, put the GPU's path in the `External` and `Scope` lines and take `Device (BRG1)` and
+    `Device (GFX0)` out, so that only `Method (_DSM, ...)` stays inside the `Scope`.
+- **SMBIOS.** MacPro7,1 works on the AMD PC of issue #1 and is the usual choice for a VM. iMacPro1,1 is common too.
+- **The rest is stages 2 to 4 inside the VM.** Stage 2's settings (`ResizeAppleGpuBars` does nothing there, but does
+  no harm), stage 3 with the app or `install.sh`, stage 4 with the app's EFI page or `efi.sh`. IntelXe Manager for
+  Windows in a Windows VM cannot do this for the macOS VM: what it reads is the Windows VM.
+- **Guesses, not checked:** whether the card's GOP runs under OVMF and lights the DisplayPort; whether the GPU starts
+  again cleanly after a restart inside the VM (if the screen stays dark, stop the VM fully and start it again).
+- **Report:** a diagnostics report from IntelXe Manager inside the VM (the Report page, with *Administrator mode* on).
 
 ## Optional: OpenGL through zink
 

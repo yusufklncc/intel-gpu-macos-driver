@@ -47,6 +47,7 @@
   <data name="Check_Card" xml:space="preserve"><value>Graphics card</value></data>
   <data name="Check_Cpu" xml:space="preserve"><value>Processor</value></data>
   <data name="Check_HybridPM" xml:space="preserve"><value>HybridPM.kext</value></data>
+  <data name="Check_Vm" xml:space="preserve"><value>Virtual machine</value></data>
   <data name="Check_Board" xml:space="preserve"><value>Motherboard</value></data>
   <data name="Check_Firmware" xml:space="preserve"><value>Firmware mode</value></data>
   <data name="Check_SecureBoot" xml:space="preserve"><value>Secure Boot</value></data>
@@ -61,11 +62,14 @@
   <data name="State_Off" xml:space="preserve"><value>Off</value></data>
   <data name="Card_None" xml:space="preserve"><value>No Arc B580 or B570 found</value></data>
   <data name="Card_Help_None" xml:space="preserve"><value>No Arc B580 or B570 was found on the PCI bus. Check that the card is seated, has its power cables, and that the BIOS has Above 4G decoding and Resizable BAR on.</value></data>
-  <data name="Card_Help_Untested" xml:space="preserve"><value>Supported, untested: nobody has run the driver on a B570 yet. Please try it and send a report, whether it works or not.</value></data>
+  <data name="Card_Help_Reported" xml:space="preserve"><value>Works, as a user reported; the project has not tested an {0} itself. A report from your card is welcome too.</value></data>
+  <data name="Card_Help_Untested" xml:space="preserve"><value>Supported, untested: nobody has reported running the driver on an {0} yet. Please try it and send a report, whether it works or not.</value></data>
   <data name="Card_Help_Other" xml:space="preserve"><value>Found {0}: not supported yet. Reports from its owners help bring it up (Report page).</value></data>
   <data name="Cpu_Help_Unknown" xml:space="preserve"><value>Windows did not report the CPU's name.</value></data>
-  <data name="Cpu_Help_Amd" xml:space="preserve"><value>The driver was only ever run on an Intel CPU; macOS on AMD CPUs needs its own kernel patches, and the driver has not been tried there.</value></data>
+  <data name="Cpu_Help_Amd" xml:space="preserve"><value>AMD: a user runs the driver on a Ryzen 5 5600 with a B550 board. macOS on AMD needs the AMD Vanilla kernel patches, which this app's EFI builder does not add yet: make the EFI with OpCore Simplify or the Dortania guide, then add the driver's part on the EFI page.</value></data>
+  <data name="Cpu_Help_Vm" xml:space="preserve"><value>The virtual machine's CPU, not necessarily the host's. It says nothing about a macOS VM, which sees the CPU model its own VM settings give it.</value></data>
   <data name="Cpu_Help_Other" xml:space="preserve"><value>The driver needs an Intel CPU (x86_64) that OpenCore boots macOS on.</value></data>
+  <data name="Vm_Help" xml:space="preserve"><value>Windows runs in a virtual machine: these facts are the VM's. The EFI builder makes EFIs for real PCs only. For macOS in a VM with the card passed through, see the install guide's notes on virtual machines.</value></data>
   <data name="Cpu_Cores" xml:space="preserve"><value>{0} P-cores + {1} E-cores</value></data>
   <data name="Cpu_FamilyCores" xml:space="preserve"><value>{0}, {1} P-cores + {2} E-cores</value></data>
   <data name="Cpu_Gen" xml:space="preserve"><value>{0}th gen Core</value></data>
@@ -627,7 +631,8 @@
   <data name="Setup_Blocked_Waiting" xml:space="preserve"><value>Waits for step {0}.</value></data>
   <data name="Setup_Blocked_NoBuilder" xml:space="preserve"><value>The EFI builder is not beside the app (see the Build the EFI page).</value></data>
   <data name="Setup_Block_Card" xml:space="preserve"><value>No supported graphics card: the driver needs an Intel Arc B580 or B570.</value></data>
-  <data name="Setup_Block_Cpu" xml:space="preserve"><value>The CPU is not Intel: the driver is tested on Intel CPUs only, and the builder makes EFIs for them only.</value></data>
+  <data name="Setup_Block_Vm" xml:space="preserve"><value>This PC is a virtual machine ({0}): the EFI builder makes EFIs for real PCs only, and the BIOS and USB steps belong to the host. For macOS in a VM, see the install guide's notes on virtual machines.</value></data>
+  <data name="Setup_Block_BuildCpu" xml:space="preserve"><value>The builder makes EFIs for Intel CPUs only so far: an AMD EFI needs kernel patches it does not download yet. Make the EFI with OpCore Simplify or the Dortania guide and mark this step done; then add the driver's part on the EFI page (step 5).</value></data>
   <data name="Setup_Pc_Caption" xml:space="preserve"><value>What would stop the install comes first; the rest as the Overview shows it.</value></data>
   <data name="Setup_Open_Overview" xml:space="preserve"><value>Open the Overview</value></data>
   <data name="Setup_Bios_Caption" xml:space="preserve"><value>Set the firmware (BIOS) as the BIOS settings page lists it, with your board maker's menu names.</value></data>
@@ -639,7 +644,9 @@
   <data name="Setup_Efi_Detail" xml:space="preserve"><value>The Build the EFI page asks Windows for administrator rights once, for the scan. The build itself runs as you and writes only into the app's own folder.</value></data>
   <data name="Setup_Open_Build" xml:space="preserve"><value>Open Build the EFI</value></data>
   <data name="Setup_Efi_Building" xml:space="preserve"><value>A build is running on the Build the EFI page.</value></data>
+  <data name="Setup_Efi_Manual" xml:space="preserve"><value>I made the EFI another way</value></data>
   <data name="Setup_Efi_Done" xml:space="preserve"><value>Built for macOS {0} on {1}.</value></data>
+  <data name="Setup_Efi_DoneManual" xml:space="preserve"><value>You made the EFI another way. Add the driver's part to it on the EFI page (step 5).</value></data>
   <data name="Setup_Stick_Caption" xml:space="preserve"><value>Download macOS recovery from Apple and write the stick with the EFI built here.</value></data>
   <data name="Setup_Stick_Detail" xml:space="preserve"><value>On the USB installer page choose "Use the EFI built on this PC". Erasing the stick needs its name and size typed in, and administrator rights.</value></data>
   <data name="Setup_Open_Stick" xml:space="preserve"><value>Open the USB installer</value></data>

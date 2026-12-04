@@ -175,6 +175,13 @@ detaches it before the plane is armed, as through 0.1.7. `debug.intelxefb_scaler
 `intelxefb_scaler_late_detach=1`) detaches it after the arm, as Linux does (`commit_pipe_post_planes`); that order is
 also taken whenever `intelxefb_gpuscale=1` (`IntelXeFBScale.h`; host test `IntelXeFB/tests/scale_test.cpp`).
 
+Workaround audit (waaudit, in this tree, untested on hardware; `docs/design/DESIGN-wa-audit.md`): every Linux xe
+workaround and tuning for BMG checked against IntelXe/IntelXeFB. Added: Wa_14019789679 (SVG state in the golden render
+context), the WMTP-fuse CS_CHICKEN1 LRI, Wa_16023588340's suspend half (`debug.intelxe.wa_skip` bits 0-2 leave them out,
+boot-arg `intelxe_wa_skip=N`; default 0 = all on), Wa_22021048059 on the second pipe's power well
+(`debug.intelxefb_wa_skip` bit 0). `debug.intelxe.default_lrc=1` (boot-arg `-intelxe_default_lrc`) starts render contexts
+from the golden image as Linux does (off by default until tested). Host test `tests/waaudit_test.cpp`.
+
 EDID re-detection on a DP hotplug (edidhpd, in this tree, untested on hardware): a long HPD pulse on the panel's port runs
 Linux's full detection (`intel_dp_detect`: the sink's DPCD, the link state with a retrain if needed, the EDID again),
 then `intel_ddi_hotplug`'s retries (5 x 1 s on a Type-C port). Two complete, identical EDID reads that differ from the one

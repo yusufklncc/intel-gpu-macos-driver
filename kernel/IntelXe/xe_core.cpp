@@ -49,6 +49,7 @@
 #include "xe_direct.h"   // rb8e: direct submission's post-stubs (user fences)
 #include "xe_tlbinring.h"   // tlbinring: EXECs wait for TLB-invalidation in-fences in the ring
 #include "xe_lr.h"       // lrmode: long-running VMs
+#include "xe_waaudit.h"   // waaudit: Wa_14019789679, lrc_setup WMTP, debug.intelxe.default_lrc
 #include "xe_slpcboost.h"   // slpcboost: debug.intelxe.slpc_boost, the ten-second floor lease
 #include "xe_engact.h"      // engact: the GuC's engine activity statistics (sensors_raw v2)
 #include "xe_barrevoke.h"   // bar_revoke: CPU-mapped BOs leave the BAR window, their mappings redirected
@@ -167,6 +168,10 @@ static constexpr uint64_t vramUserStart = 32ull << 20;   // below: firmware fram
 static uint64_t vramEnd = 0x2c0000000ull;
 static int scratchInit();
 static int recordGolden();
+// waaudit: the golden context of each GuC class (0 render, 4 compute) recorded and usable as a default image
+// (debug.intelxe.default_lrc); cleared while recordGolden runs, so its own queues start from an empty image
+static bool gGoldenOk[5];
+static uint32_t gGoldenCtxCtl;   // the render golden image's CONTEXT_CONTROL as the hardware saved it (bring-up log)
 static void vramClearInit();
 
 // VRAM for BOs: two buddies (xe_vram.cpp), the CPU-visible window [vramUserStart, vramVisible) and the rest
@@ -3461,9 +3466,21 @@ static int queueCreate(XeVm *vm, uint16_t cls, uint16_t inst, XeQueue **out, con
 	}
 	auto *ring = reinterpret_cast<uint32_t *>(l);
 	auto *regs = reinterpret_cast<uint32_t *>(l + ringSize + 0x1000);
-	lrcSetOffsets(regs, eng->drmClass == 0 ? xe2_rcs_offsets : eng->drmClass == 1 ? xe2_bcs_offsets : xe2_xcs_offsets,
-		eng->base);
-	regs[CTX_CONTEXT_CONTROL] = (1u << 3 | 1u) << 16 | (1u << 3 | 1u);
+	// waaudit: debug.intelxe.default_lrc 1 = a render context starts as a copy of the golden one (xe_lrc_ctx_init with
+	// gt->default_lrc[class]: PPHWSP zero, the rest copied, no set_offsets), restored at its first switch-in; it then
+	// carries the context workarounds and Wa_14019789679's SVG instruction headers (xe_waaudit.h). 0: an empty image
+	// with the engine-state restore inhibited, as before.
+	const bool fromDefault = gDefaultLrc == 1 && eng->drmClass == 0 && !eng->gt && gGoldenOk[0] &&
+		q->lrcLen >= ringSize + eng->lrcSize;
+	if (fromDefault) {
+		memcpy(l + ringSize + 0x1000, gDev->miscBytes() + goldenRcsOff + 0x1000, eng->lrcSize - 0x1000);
+		xeLrcFromDefault(regs);
+		gStats.lrcFromDefault++;
+	} else {
+		lrcSetOffsets(regs, eng->drmClass == 0 ? xe2_rcs_offsets : eng->drmClass == 1 ? xe2_bcs_offsets : xe2_xcs_offsets,
+			eng->base);
+		regs[CTX_CONTEXT_CONTROL] = kXeCtxCtrlEmpty;
+	}
 	regs[CTX_RING_START] = q->lrcGgtt;
 	regs[CTX_RING_CTL] = (ringSize - 0x1000) | 1;
 	regs[CTX_PDP0_UDW] = (uint32_t)(pdeOf(vm->root) >> 32);
@@ -3495,6 +3512,14 @@ static int queueCreate(XeVm *vm, uint16_t cls, uint16_t inst, XeQueue **out, con
 			ring[n++] = 0x7304;                  // COMMON_SLICE_CHICKEN3
 			ring[n++] = (1u << 13) * 0x10001;    // DISABLE_STATE_CACHE_PERF_FIX (masked)
 		}
+	}
+	// waaudit: lrc_setup DISABLE_WMTP_ON_UNSUPPORTED_HW (xe_hw_engine.c:361-367, in the default LRC of render and
+	// compute when XEHP_FUSE4 CFEG_WMTP_DISABLE is set): CS_CHICKEN1(base) GPGPU preemption at thread-group level. Here in
+	// the ring prologue like the other context workarounds (debug.intelxe.wa_skip bit 1 leaves it out).
+	if (!((uint32_t)gWaSkip & kXeWaSkipWmtpLrc) && xeWmtpLrc({gXePlat->graphicsVerx100, 0, eng->gt != 0}, eng->drmClass, gFuse4)) {
+		ring[n++] = MI_LOAD_REGISTER_IMM | MI_LRI_NUM_REGS(1);
+		ring[n++] = eng->base + kXeCsChicken1;
+		ring[n++] = kXeCsChicken1WmtpVal;
 	}
 	if (n & 1) ring[n++] = MI_NOOP;
 	q->tail = n * 4;
@@ -6849,7 +6874,16 @@ static int recordGolden() {
 		done[e.gucClass] = true;
 		XeQueue *a = nullptr, *b = nullptr;
 		XeFence fa, fb;
-		if ((err = queueCreate(vm, e.drmClass, e.logical, &a)) || (err = queueSubmitKernel(a, 0, &fa))) break;
+		gGoldenOk[e.gucClass] = false;
+		// waaudit: Wa_14019789679 (xe_wa_oob.rules:35-36; xe_gt.c emit_wa_job -> xe_lrc_emit_hwe_state_instructions):
+		// the render golden context's job carries the SVG 3DSTATE instructions (zero payload), as the job's commands
+		// after its invalidating PIPE_CONTROL, where Linux's WA batch runs. debug.intelxe.wa_skip bit 0 leaves them out.
+		static uint32_t svg[xeSvgStateDwords()];   // once per class at bring-up, under gDevLock
+		uint32_t nSvg = 0;
+		if (!((uint32_t)gWaSkip & kXeWaSkipSvgState) && xeWa14019789679({gXePlat->graphicsVerx100, 0, false}, e.drmClass))
+			nSvg = xeSvgStateEmit(svg, xeSvgStateDwords(), gXePlat->graphicsVerx100);
+		if ((err = queueCreate(vm, e.drmClass, e.logical, &a)) || (err = queueSubmitKernel(a, 0, &fa, nSvg ? svg : nullptr, nSvg)))
+			break;
 		err = waitUntil(nullptr, (int64_t)(nowNs() + 1000000000ull), kWaitKernel, [&] { return fenceSignaled(fa); });
 		if (!err && !(err = queueCreate(vm, e.drmClass, e.logical, &b)) && !(err = queueSubmitKernel(b, 0, &fb)))
 			err = waitUntil(nullptr, (int64_t)(nowNs() + 1000000000ull), kWaitKernel, [&] { return fenceSignaled(fb); });
@@ -6860,8 +6894,13 @@ static int recordGolden() {
 			lrcReadPrep(a, src, e.lrcSize);
 			memcpy(dst, src, e.lrcSize);
 			flushRange(dst, e.lrcSize);
+			gGoldenOk[e.gucClass] = true;
+			if (e.gucClass == 0) gGoldenCtxCtl = reinterpret_cast<const uint32_t *>(dst + 0x1000)[CTX_CONTEXT_CONTROL];
 		}
-		say("golden context class %u: %s\n", e.drmClass, err ? "FAILED" : "recorded");
+		say("golden context class %u: %s%s\n", e.drmClass, err ? "FAILED" : "recorded",
+			!nSvg ? "" : " (Wa_14019789679: SVG state)");
+		if (!err && e.gucClass == 0)
+			say("golden render context: saved CONTEXT_CONTROL 0x%08x; debug.intelxe.default_lrc %d\n", gGoldenCtxCtl, gDefaultLrc);
 		if (b) queueTeardown(b);
 		if (a) queueTeardown(a);
 	}
@@ -11712,10 +11751,11 @@ int xeStatsString(char *out, size_t len) {
 		"without a backup, save copy %d; device resume %d, %u restored, restore copy %d; scan-out pins now %u (table full %u); "
 		"copy windows sealed with an awaited invalidation %u, timed out %u\n"
 		"LRCs: %u in VRAM, %u in system memory (debug.intelxe.lrc_vram %d), VRAM asked but not had %u; last sleep: %u saved, %u "
-		"without memory\n",
+		"without memory; render contexts from the golden image %u (debug.intelxe.default_lrc %d, golden %s, saved "
+		"CONTEXT_CONTROL 0x%08x); debug.intelxe.wa_skip 0x%x, XEHP_FUSE4 0x%08x\n",
 		gPmSt.suspends, gPmSt.resumes, gPmSt.bos, gPmSt.pinned, gPmSt.mb, gPmSt.lost, gPmSt.saveErr, gPmSt.devErr,
 		gPmSt.restored, gPmSt.restoreErr, pinsNow, gPinOverflow, gPmSt.sealWaits, gPmSt.sealTimeouts, gLrcVramN, gLrcSysN, gLrcVram, gLrcVramFallbacks, gLrcSaved,
-		gLrcSaveFails);
+		gLrcSaveFails, st.lrcFromDefault, gDefaultLrc, gGoldenOk[0] ? "recorded" : "none", gGoldenCtxCtl, (unsigned)gWaSkip, gFuse4);
 	if (head < 0 || (size_t)head >= len) return head;
 	out += head;
 	len -= (size_t)head;

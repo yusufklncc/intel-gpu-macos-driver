@@ -35,6 +35,11 @@ static void testPorts()
 	EQ(portFromName("tc1"), 3); EQ(portFromName("TC4"), 6); EQ(portFromName("a"), 0);
 	EQ(portFromName("tc5"), -1); EQ(portFromName("b"), -1); EQ(portFromName(""), -1);
 	EQ(pipePowerWell(1), 6); EQ(pwReq(6), 1u << 13); EQ(pwState(6), 1u << 12); EQ(pwFuse(6), 1u << 20);
+	// Wa_22021048059 (waaudit): DSS_PIPE_A..D_GATING_DISABLED of the pipe's well, intel_display_regs.h:2465-2468
+	EQ(kClkgateDisDssdsc, 0x46548u);
+	EQ(dssGatingBit(pipePowerWell(0)), 1u << 25); EQ(dssGatingBit(pipePowerWell(1)), 1u << 27);
+	EQ(dssGatingBit(pipePowerWell(2)), 1u << 29); EQ(dssGatingBit(pipePowerWell(3)), 1u << 31);
+	EQ(dssGatingBit(4), 0u); EQ(dssGatingBit(9), 0u); EQ(dssGatingBit(0), 0u);
 }
 
 static void testDbuf()

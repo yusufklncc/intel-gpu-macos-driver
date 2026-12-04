@@ -306,7 +306,12 @@ public sealed class EfiVectorTests
     public void CpuNames()
     {
         foreach (Dictionary<string, object> c in List(file.Value.Root, "cpus"))
-            Assert.True(EfiFolder.HybridCpu(file.Value.Rules, (string)c["cpu"]) == (bool)c["hybridpm"], $"{c["cpu"]}: the vectors say {c["hybridpm"]}");
+        {
+            // "model": the CPU's own Intel family 6 model where the tool reads one; without it the name decides
+            int model = c.TryGetValue("model", out var m) ? Convert.ToInt32(m) : 0;
+            Assert.True(EfiFolder.HybridCpu(file.Value.Rules, (string)c["cpu"], model) == (bool)c["hybridpm"], $"{c["cpu"]} (model {model}): the vectors say {c["hybridpm"]}");
+            Assert.True(CpuInfo.IsHybrid((string)c["cpu"], model) == (bool)c["hybridpm"], $"CpuInfo.IsHybrid, {c["cpu"]} (model {model}): the vectors say {c["hybridpm"]}");
+        }
     }
 
     [Fact]

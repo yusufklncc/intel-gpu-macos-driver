@@ -15,6 +15,7 @@ public static class EfiWork
         if (o.CardAcpiPath.Trim().Length > 0) f.SetCard(o.CardAcpiPath);
         f.CardDetected = o.CardDetected;
         f.Cpu = o.Cpu;
+        f.CpuModel = o.CpuModel;
         f.BootPathRecorded = o.BootPathRecorded;
         f.ProbeDevice = o.ProbeDevice;
         return f;

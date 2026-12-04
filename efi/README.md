@@ -39,7 +39,7 @@ This directory holds notes and the source of one ACPI table (`SSDT-ARCOFF.dsl`):
 | Kext | Where | Why |
 |---|---|---|
 | `IntelXe.kext` | OpenCore `Kernel > Add` (EFI), `OSBundleRequired = Root` | plain IOKit, no Lilu; matches `8086:e20b` (B580), `8086:e20c` (B570), `8086:e211` (Pro B60) and `8086:e212` (Pro B50), brings the GPU up at start; BMG-G31 (`8086:e220`-`e223`, Pro B70 = `e223`) in a personality of its own, refused at start unless `-intelxe_allow_g31` is set |
-| `HybridPM.kext` (optional) | OpenCore `Kernel > Add` (EFI), below `Lilu.kext` | Lilu plugin for 12th-14th gen hybrid Intel CPUs (`kernel/HybridPM/`); `efi.sh` and the app add it where the CPU needs it |
+| `HybridPM.kext` (optional) | OpenCore `Kernel > Add` (EFI), below `Lilu.kext` | Lilu plugin for 12th-14th gen hybrid Intel CPUs and Core Ultra 200S/200V (`kernel/HybridPM/`); `efi.sh` and the app add it where the CPU needs it |
 | `IntelXeFB.kext` | `/Library/Extensions` + Auxiliary KC | links IOGraphicsFamily, which is not available to OpenCore-injected kexts at that stage; matches at boot from the AuxKC |
 | `NMXAccel.kext`, `NMXAGDC.kext` | `/Library/Extensions` + Auxiliary KC | IOAccelerator and AppleGraphicsDeviceControl services for WindowServer |
 | `NVMTLDriverLib.bundle` | `/Library/GPUBundles/` | Metal driver plugin; `/Library/GPUBundles/nvmtl/` holds Mesa's `libvulkan_intel.dylib` and the codecs, `/Library/GPUBundles/nvmtl-allow.txt` the allow-list. The optional system-volume copy (Safari WebGL) is `/System/Library/Extensions/NVMTLDriver.bundle` |

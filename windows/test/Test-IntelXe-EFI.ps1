@@ -35,6 +35,7 @@ $Aml013 = Join-Path $Here 'stage1\SSDT-ARCOFF-0.1.3.aml'
 $NoHybrid = 'Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz'
 $Hybrid = '13th Gen Intel(R) Core(TM) i5-13400F'
 $CpuBefore = [Environment]::GetEnvironmentVariable('INTELXE_CPU_BRAND')
+$ModelBefore = [Environment]::GetEnvironmentVariable('INTELXE_CPU_MODEL')
 $Xp = Join-Path $Here 'expected'
 $Exe = (Get-Process -Id $PID).Path
 $Apple = '7C436110-AB2A-4BBB-A880-FE41995C9F82'   # Apple's NVRAM GUID, for an edit below
@@ -186,9 +187,19 @@ try {
         $loc = Get-CardLocation
         Write-Host "      this PC's B580 Location path: $(if ($loc -eq '') { 'none found' } else { $loc })"
         [Environment]::SetEnvironmentVariable('INTELXE_CPU_BRAND', $null)
+        [Environment]::SetEnvironmentVariable('INTELXE_CPU_MODEL', $null)
         $realCpu = Get-CpuName
-        Check ($realCpu -ne '') "Get-CpuName: Win32_Processor.Name is '$realCpu' (hybrid: $(if ([IntelXeEfi.EfiFolder]::HybridCpu($rules, $realCpu)) { 'yes' } else { 'no' }))"
-    } else { Write-Host 'skip  not Windows: Test-Admin, Get-CardLocation (Get-PnpDevice), Get-CpuName (CIM)' }
+        $realModel = Get-CpuModel
+        Check ($realCpu -ne '') "Get-CpuName: Win32_Processor.Name is '$realCpu', Get-CpuModel $realModel (hybrid: $(if ([IntelXeEfi.EfiFolder]::HybridCpu($rules, $realCpu, $realModel)) { 'yes' } else { 'no' }))"
+    } else { Write-Host 'skip  not Windows: Test-Admin, Get-CardLocation (Get-PnpDevice), Get-CpuName and Get-CpuModel (CIM)' }
+    # Get-CpuModel: INTELXE_CPU_MODEL in decimal or 0x hex; none when only INTELXE_CPU_BRAND is set (the tests)
+    [Environment]::SetEnvironmentVariable('INTELXE_CPU_BRAND', $NoHybrid)
+    $models = @()
+    foreach ($m in @('0xC6', '189', 'C6', '')) { [Environment]::SetEnvironmentVariable('INTELXE_CPU_MODEL', $(if ($m -eq '') { $null } else { $m })); $models += (Get-CpuModel) }
+    Check (($models -join ',') -eq '198,189,0,0') "Get-CpuModel: 0xC6 198, 189 189, C6 0, unset (with INTELXE_CPU_BRAND) 0: $($models -join ',')"
+    Check ([IntelXeEfi.EfiFolder]::HybridCpu($rules, 'Intel(R) Core(TM) Ultra 9 275HX', 198) -and -not [IntelXeEfi.EfiFolder]::HybridCpu($rules, 'Intel(R) Core(TM) Ultra 9 275HX', 0) -and
+        [IntelXeEfi.EfiFolder]::HybridCpu($rules, 'Intel(R) Core(TM) Ultra 7 265K', 0) -and -not [IntelXeEfi.EfiFolder]::HybridCpu($rules, 'Intel(R) Core(TM) Ultra 7 155H', 170)) 'HybridCpu by model: an Arrow Lake model whatever the name; Core Ultra 200S by name; Meteor Lake neither'
+    [Environment]::SetEnvironmentVariable('INTELXE_CPU_MODEL', $null)
     # the tool's processes inherit it: a CPU without efficiency cores, but in the HybridPM steps
     [Environment]::SetEnvironmentVariable('INTELXE_CPU_BRAND', $NoHybrid)
 
@@ -372,6 +383,15 @@ try {
     foreach ($kv in @(@('hybridpm_needed', 'yes'), @('hybridpm_cpu', $Hybrid), @('hybridpm_package', 'yes'), @('hybridpm_file', 'absent'), @('hybridpm_entry', 'disabled'), @('lilu_entry', 'enabled'))) {
         Check ($st[$kv[0]] -eq $kv[1]) "hybrid CPU: $($kv[0])=$($st[$kv[0]])$(if ($st[$kv[0]] -ne $kv[1]) { ", expected $($kv[1])" })"
     }
+    # by the model the script reads (INTELXE_CPU_MODEL here; Win32_Processor.Description on Windows): an Arrow Lake model
+    # whose name the rules do not list
+    [Environment]::SetEnvironmentVariable('INTELXE_CPU_BRAND', 'Intel(R) Core(TM) Ultra 9 275HX')
+    $byName = (Get-Status @())['hybridpm_needed']
+    [Environment]::SetEnvironmentVariable('INTELXE_CPU_MODEL', '198')
+    $byModel = (Get-Status @())['hybridpm_needed']
+    [Environment]::SetEnvironmentVariable('INTELXE_CPU_MODEL', $null)
+    [Environment]::SetEnvironmentVariable('INTELXE_CPU_BRAND', $Hybrid)
+    Check ($byName -eq 'no' -and $byModel -eq 'yes') "Core Ultra 9 275HX: hybridpm_needed=$byName by its name, $byModel with model 198"
     Compare-Plan (Get-Plan 'driver' @()) 'hybrid-driver'
     $null = Invoke-Apply 'driver' @()
     Compare-Config 'after-hybrid-driver' $Stage1
@@ -468,6 +488,7 @@ try {
     $script:fails++
 } finally {
     [Environment]::SetEnvironmentVariable('INTELXE_CPU_BRAND', $CpuBefore)
+    [Environment]::SetEnvironmentVariable('INTELXE_CPU_MODEL', $ModelBefore)
     if (Test-Path -LiteralPath $Root) { Remove-Item -LiteralPath $Root -Recurse -Force }
 }
 Write-Host "== $($script:fails) failure(s)"

@@ -140,7 +140,7 @@
       <h2><span lang="en">What you need</span><span lang="tr">Gerekenler</span></h2>
       <ul lang="en">
         <li><b>The card:</b> an Arc B580 or B570. <b>One monitor on the card's DisplayPort.</b> No integrated GPU needed.</li>
-        <li><b>The CPU:</b> one that macOS 26 or 15 runs on. 12th-14th gen hybrid CPUs get <code>HybridPM.kext</code>. AMD: a user runs the driver on a Ryzen 5 5600 with a B550 board, but the app's EFI builder makes EFIs for Intel CPUs only so far. On AMD, make the EFI with OpCore Simplify or the Dortania guide, mark step 3 of <i>Set up</i> as made another way, and add the driver's part on the EFI page.</li>
+        <li><b>The CPU:</b> one that macOS 26 or 15 runs on. 12th-14th gen hybrid CPUs and Core Ultra 200S/200V get <code>HybridPM.kext</code>. AMD: a user runs the driver on a Ryzen 5 5600 with a B550 board, but the app's EFI builder makes EFIs for Intel CPUs only so far. On AMD, make the EFI with OpCore Simplify or the Dortania guide, mark step 3 of <i>Set up</i> as made another way, and add the driver's part on the EFI page.</li>
         <li><b>The board:</b> a desktop board OpenCore boots macOS on. Disks behind Intel VMD, RST or RAID need AHCI.</li>
         <li><b>Windows 10 (2004 or later) or 11, x64</b> on the same PC. The app reads this PC to build its EFI.</li>
         <li><b>A USB stick of 16 GB or more</b> you can erase. The app takes 4 to 128 GB.</li>
@@ -149,7 +149,7 @@
       </ul>
       <ul lang="tr">
         <li><b>Kart:</b> bir Arc B580 ya da B570. <b>Kartın DisplayPort çıkışına bağlı tek bir monitör.</b> Dahili GPU gerekmiyor.</li>
-        <li><b>İşlemci:</b> macOS 26'nın ya da 15'in çalıştığı bir işlemci. 12.-14. nesil hibrit işlemcilere <code>HybridPM.kext</code> de ekleniyor. AMD: bir kullanıcı sürücüyü Ryzen 5 5600 ve B550 anakartta çalıştırıyor, ama uygulamanın EFI oluşturucusu şimdilik yalnızca Intel işlemciler için EFI yapıyor. AMD'de EFI'yi OpCore Simplify ya da Dortania rehberiyle hazırlayın, <i>Kurulum</i>'un 3. adımını başka yolla hazırlandı olarak işaretleyin ve sürücünün kısmını EFI sayfasında ekleyin.</li>
+        <li><b>İşlemci:</b> macOS 26'nın ya da 15'in çalıştığı bir işlemci. 12.-14. nesil hibrit işlemcilere ve Core Ultra 200S/200V'ye <code>HybridPM.kext</code> de ekleniyor. AMD: bir kullanıcı sürücüyü Ryzen 5 5600 ve B550 anakartta çalıştırıyor, ama uygulamanın EFI oluşturucusu şimdilik yalnızca Intel işlemciler için EFI yapıyor. AMD'de EFI'yi OpCore Simplify ya da Dortania rehberiyle hazırlayın, <i>Kurulum</i>'un 3. adımını başka yolla hazırlandı olarak işaretleyin ve sürücünün kısmını EFI sayfasında ekleyin.</li>
         <li><b>Anakart:</b> OpenCore'un macOS'u açabildiği bir masaüstü anakart. Intel VMD, RST ya da RAID arkasındaki diskler için AHCI'ye geçmek gerekiyor.</li>
         <li>Aynı bilgisayarda <b>Windows 10 (2004 ya da sonrası) veya 11, x64</b>. Uygulama EFI'yi bu bilgisayarın donanımını okuyarak oluşturuyor.</li>
         <li><b>İçi silinebilecek, en az 16 GB'lık bir USB bellek.</b> Uygulama 4-128 GB arasını kabul ediyor.</li>

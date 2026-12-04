@@ -2,7 +2,7 @@
   "SPDX-License-Identifier": "MIT",
   "format": "intelxe-efi-rules",
   "format_version": 1,
-  "revision": 5,
+  "revision": 6,
   "about": "What intel-gpu-macos-driver changes in an OpenCore EFI: stage 2 (settings), the Safari setting, boot logging (opt-in) and its off change, the XeProbe boot-arg (opt-in, for testers of GPUs not supported yet) and its off change, stage 4 (driver) and what undo puts back. One file for efi.sh (macOS and IntelXe Manager) and windows/IntelXe-EFI.ps1, which each ship it beside themselves. Data only: each implementation has the code that applies it. Every field is described in docs/design/DESIGN-efi-rules.md; release/efi-rules-vectors.json holds the shared test vectors.",
   "cards": {
     "vendor_id": "8086",
@@ -57,8 +57,10 @@
     "fields": ["Enabled", "ExecutablePath", "PlistPath"],
     "after": "Lilu.kext",
     "earlier_builds": ["org.hackintosh.HybridPM"],
-    "cpu_exclude": ["Ultra", "i3-1[234]100", "i3-12300", "i5-12400", "i5-12490", "i5-12500([^H]|$)", "i5-12600([^KH]|$)"],
-    "cpu_include": ["i[3579]-1[2-4][0-9]{3}", "i[3579]-1[2-4][0-9]{2}[UP]"]
+    "cpu_exclude": ["i3-1[234]100", "i3-12300", "i5-12400", "i5-12490", "i5-12500([^H]|$)", "i5-12600([^KH]|$)"],
+    "cpu_include": ["i[3579]-1[2-4][0-9]{3}", "i[3579]-1[2-4][0-9]{2}[UP]", "Ultra [3579] 2[0-9]{2}(K|KF|F|T)?( |$)", "Ultra [579] 2[0-9]{2}V( |$)"],
+    "cpu_models": [189, 198],
+    "cpu_models_about": "Intel family 6 models (CPUID) that HybridPM.kext supports and that are hybrid in every part: 189 (0xBD) Lunar Lake, Core Ultra 200V; 198 (0xC6) Arrow Lake, Core Ultra 200S. A tool that reads the CPU's own model gives HybridPM.kext to these whatever the name; macOS under OpenCore's Cpuid1Data reports another model, and then the name decides."
   },
   "boot_path": {
     "path": "Misc.Security.ExposeSensitiveData",

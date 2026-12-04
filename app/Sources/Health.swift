@@ -24,12 +24,22 @@ private func plistValue(_ path: String, _ key: String) -> String? {
     return d[key] as? String
 }
 
-/// 12th-14th gen Core with efficiency cores, by the CPU's name (machdep.cpu.model is what OpenCore's Cpuid1Data makes it):
-/// i3/i5/i7/i9-12xxx..14xxx, without Core Ultra (HybridPM leaves it alone) and the desktop models with P-cores only. The
-/// same list as efi.sh and the diagnostics report.
-func hybridCPU(_ brand: String) -> Bool {
-    brand.range(of: #"\bi[3579]-1[2-4]([0-9]{3}|[0-9]{2}[UP])"#, options: .regularExpression) != nil
-        && brand.range(of: #"Ultra|i3-1[234]100|i3-12300|i5-12400|i5-12490|i5-12500(?!H)|i5-12600(?![KH])"#, options: .regularExpression) == nil
+/// A CPU HybridPM.kext applies to, as efi.sh's rules (efi-rules.json hybridpm) and the diagnostics report say: an Intel
+/// family 6 model of Lunar Lake (0xBD) or Arrow Lake (0xC6), whatever the name (model: machdep.cpu.model where the CPU is
+/// GenuineIntel family 6, nil otherwise; under OpenCore's Cpuid1Data it is a made-up model, none of these); else by the
+/// name: i3/i5/i7/i9-12xxx..14xxx without the desktop models with P-cores only, Core Ultra 200S (Arrow Lake desktop) and
+/// 200V (Lunar Lake). Other Core Ultra models are left alone, as HybridPM leaves them.
+func hybridCPU(_ brand: String, model: Int64? = nil) -> Bool {
+    if let m = model, m == 0xBD || m == 0xC6 { return true }
+    if brand.range(of: #"Ultra [3579] 2[0-9]{2}(K|KF|F|T)?( |$)|Ultra [579] 2[0-9]{2}V( |$)"#, options: .regularExpression) != nil { return true }
+    return brand.range(of: #"\bi[3579]-1[2-4]([0-9]{3}|[0-9]{2}[UP])"#, options: .regularExpression) != nil
+        && brand.range(of: #"i3-1[234]100|i3-12300|i5-12400|i5-12490|i5-12500(?!H)|i5-12600(?![KH])"#, options: .regularExpression) == nil
+}
+
+/// machdep.cpu.model of a GenuineIntel family 6 CPU (as macOS records it), for hybridCPU; nil otherwise.
+func intelFamily6Model() -> Int64? {
+    guard sysctlString("machdep.cpu.vendor") == "GenuineIntel", sysctlInt("machdep.cpu.family") == 6 else { return nil }
+    return sysctlInt("machdep.cpu.model")
 }
 
 func healthIssues(_ facts: SystemFacts) -> [HealthIssue] {
@@ -109,8 +119,8 @@ func healthIssues(_ facts: SystemFacts) -> [HealthIssue] {
     list += osUpdateIssues(facts)
     let brand = commandOutput("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"]) ?? ""
     if !loaded.lowercased().contains("hybridpm") {
-        if hybridCPU(brand) {
-            list.append(HealthIssue(code: "cpu-hybridpm", text: String(localized: "This CPU has performance and efficiency cores (12th-14th gen Core) and HybridPM.kext is not loaded: macOS can hold the cores at low clocks, which makes the GPU look slow too. Add HybridPM.kext from the -efi.zip below Lilu in your EFI (the EFI page does it; install guide: Hybrid Intel CPUs)."), key: "on"))
+        if hybridCPU(brand, model: intelFamily6Model()) {
+            list.append(HealthIssue(code: "cpu-hybridpm", text: String(localized: "This CPU has performance and efficiency cores (12th-14th gen Core, Core Ultra 200S or 200V) and HybridPM.kext is not loaded: macOS can hold the cores at low clocks, which makes the GPU look slow too. Add HybridPM.kext from the -efi.zip below Lilu in your EFI (the EFI page does it; install guide: Hybrid Intel CPUs)."), key: "on"))
         }
     } else if commandOutput("/usr/sbin/sysctl", ["-n", "debug.hybridpm.enabled"])?.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
         // loaded but not converting: an unsupported CPU, or a macOS whose XCPM routine it does not find (before 20 s after

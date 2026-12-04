@@ -229,8 +229,9 @@ export INTELXE_STATE_DIR=$ROOT/state INTELXE_BOOT_PATH="" INTELXE_IOREG_FILE=$RO
 good=0 m=$(n_of cpus)
 for ((j = 0; j < m; j++)); do
     want=no; [ "$(v cpus.$j.hybridpm)" = true ] && want=yes
-    got=$(INTELXE_CPU_BRAND="$(v cpus.$j.cpu)" "$S" --package "$P" --efi "$F" --status | sed -n 's/^hybridpm_needed=//p')
-    if [ "$got" = "$want" ]; then good=$((good + 1)); else bad "CPU '$(v cpus.$j.cpu)': hybridpm_needed=$got, the vectors say $want"; fi
+    model=$(v cpus.$j.model || true)   # the CPU's model where the vectors give one; none (the name decides) otherwise
+    got=$(INTELXE_CPU_BRAND="$(v cpus.$j.cpu)" INTELXE_CPU_MODEL="$model" "$S" --package "$P" --efi "$F" --status | sed -n 's/^hybridpm_needed=//p')
+    if [ "$got" = "$want" ]; then good=$((good + 1)); else bad "CPU '$(v cpus.$j.cpu)'${model:+ (model $model)}: hybridpm_needed=$got, the vectors say $want"; fi
 done
 [ $good = "$m" ] && ok "the $m CPU names: efi.sh adds HybridPM.kext for the ones the vectors say"
 good=0 m=$(n_of cards)

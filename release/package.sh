@@ -230,7 +230,8 @@ cat > "$e/README.txt" <<EOF
 intel-gpu-macos-driver $VER: the OpenCore pieces (the same for macOS 26 Tahoe and macOS 15 Sequoia)
 
 EFI/OC/Kexts/IntelXe.kext       -> EFI/OC/Kexts/, config.plist Kernel > Add
-EFI/OC/Kexts/HybridPM.kext      optional, for 12th-14th gen Core CPUs with P- and E-cores: -> EFI/OC/Kexts/,
+EFI/OC/Kexts/HybridPM.kext      optional, for 12th-14th gen Core CPUs with P- and E-cores and Core Ultra
+                                200S/200V: -> EFI/OC/Kexts/,
                                 Kernel > Add after Lilu.kext (it needs Lilu, which is not included); see
                                 "Hybrid Intel CPUs" in README-INSTALL.md
 EFI/OC/ACPI/SSDT-ARCOFF.aml     -> EFI/OC/ACPI/, config.plist ACPI > Add (check the ACPI path first)

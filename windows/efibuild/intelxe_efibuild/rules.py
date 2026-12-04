@@ -47,8 +47,12 @@ def is_card(rules, device_id):
     return vendor == rules["cards"]["vendor_id"] and device in rules["cards"]["device_ids"]
 
 
-def needs_hybridpm(rules, cpu_name):
+def needs_hybridpm(rules, cpu_name, cpu_model=None):
+    """As efi.sh and EfiFolder.HybridCpu: an Intel family 6 model of hybridpm.cpu_models (when the caller knows the CPU's
+    own model), else the name: one cpu_include and no cpu_exclude."""
     h = rules["hybridpm"]
+    if cpu_model and cpu_model in h.get("cpu_models", []):
+        return True
     return any(re.search(p, cpu_name) for p in h["cpu_include"]) and not any(re.search(p, cpu_name) for p in h["cpu_exclude"])
 
 

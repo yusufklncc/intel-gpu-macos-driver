@@ -64,7 +64,8 @@ You prepare everything from Windows, Linux or macOS; no Mac is needed. The full 
    what it replaces and can undo the install.
 4. In the EFI: `IntelXe.kext` and an ACPI table with your card's path, then reboot with the monitor on the card. The
    app's EFI page or `efi.sh` does it from macOS on the PC (it adapts the table to your card's ACPI path, and on a
-   12th-14th gen hybrid Intel CPU adds `HybridPM.kext` below Lilu). From Windows, **IntelXe Manager for Windows**
+   12th-14th gen hybrid Intel CPU or a Core Ultra 200S/200V adds `HybridPM.kext` below Lilu). From Windows,
+   **IntelXe Manager for Windows**
    (`IntelXeManager-VERSION-win-x64.zip`, new in 0.1.5; [`windows/`](windows/README.md)) does it in the EFI you choose,
    showing each plan before it changes anything; `IntelXe-EFI.ps1` (in `-efi.zip`) is the scripted way. All of them
    make the same changes from one set of rules (`efi-rules.json`), back up the EFI first and change only what the
@@ -108,7 +109,7 @@ To build everything yourself, see [Building from source](#building-from-source).
 - **Video:** VideoToolbox decoders for H.264, HEVC, AV1 and VP9, and encoders for H.264, HEVC and AV1, all on the GPU,
   for QuickTime, OBS, HandBrake and ffmpeg's `videotoolbox` encoders.
 - **GPU recovery:** a hung job resets only its engine; the desktop keeps running.
-- **Hybrid Intel CPUs (12th-14th gen; Arrow Lake desktop, measured by a contributor):** the optional `HybridPM.kext` (a Lilu plugin, [`kernel/HybridPM/`](kernel/HybridPM/README.md))
+- **Hybrid Intel CPUs (12th-14th gen; Core Ultra 200S desktop, measured by a contributor; Core Ultra 200V, tested by a contributor):** the optional `HybridPM.kext` (a Lilu plugin, [`kernel/HybridPM/`](kernel/HybridPM/README.md))
   lets macOS run their P-cores at full clock; the driver's CPU work per command buffer, and so the GPU, gets faster.
 - **IntelXe Manager:** a setup assistant, install and undo, the EFI changes, Safari on the GPU, Zink (with the list of
   applications for the every-OpenGL-application switch), HiDPI, GPU tests, a Monitor page (clock, temperature, power,

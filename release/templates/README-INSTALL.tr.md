@@ -15,7 +15,7 @@ Her şey yolunda giderse şunları elde edersiniz:
 - DisplayPort'a bağlı tek monitör, VRR, uyku ve uyanma da çalışır.
 
 İsteğe bağlı olanlar: Minecraft Java gibi LWJGL oyunları için Mesa'nın zink'i üzerinden OpenGL (`-zink-gl.zip`,
-aşağıda "İsteğe bağlı: zink ile OpenGL"). 12.-14. nesil hibrit Intel işlemciler için: `HybridPM.kext` (aşağıda).
+aşağıda "İsteğe bağlı: zink ile OpenGL"). 12.-14. nesil hibrit Intel işlemciler ve Core Ultra 200S/200V için: `HybridPM.kext` (aşağıda).
 
 Bilinen sorunlar:
 
@@ -41,7 +41,7 @@ Bu sürücünün eski bir sürümünü kullanıyorsanız doğrudan [Yükseltme](
 
   | Dosya | İçinde ne var | Nerede açılır |
   |---|---|---|
-  | `intel-gpu-macos-driver-@VER@-efi.zip` | OpenCore parçaları: `IntelXe.kext`, `SSDT-ARCOFF.aml` ve kaynağı, `HybridPM.kext` (isteğe bağlı, [hibrit Intel işlemciler](#hibrit-intel-işlemciler-12-14-nesil-hybridpmkext)); Windows'ta 2. ve 4. aşamaları yapan betik `IntelXe-EFI.ps1` | herhangi bir sistemde |
+  | `intel-gpu-macos-driver-@VER@-efi.zip` | OpenCore parçaları: `IntelXe.kext`, `SSDT-ARCOFF.aml` ve kaynağı, `HybridPM.kext` (isteğe bağlı, [hibrit Intel işlemciler](#hibrit-intel-işlemciler-12-14-nesil-core-ultra-200s-ve-200v-hybridpmkext)); Windows'ta 2. ve 4. aşamaları yapan betik `IntelXe-EFI.ps1` | herhangi bir sistemde |
   | `IntelXeManager-@VER@-win-x64.zip` | Windows için IntelXe Manager: 2. ve 4. aşamalar düğmelerle, bilgisayarın denetimi ve tanılama raporu ([aşağıda](#windowsta-windows-için-intelxe-manager)); `-efi.zip`'i kullanır | Windows 10 ya da 11 (x64) |
   | `IntelXe-Manager-@VER@.zip` | IntelXe Manager uygulaması: 3. ve 4. aşamalar (ve sonraki güncellemeler) Terminal yerine düğmelerle; bir sonraki satırdaki dosyayı kendisi indirir | bilgisayardaki macOS'ta |
   | `intel-gpu-macos-driver-@VER@-@CODENAME@.zip` | geri kalan her şey, `install.sh` ve `efi.sh` dahil | **bilgisayardaki macOS'ta** (3. aşama) |
@@ -428,7 +428,7 @@ paketteki tablonunkinden farklıysa `SSDT-ARCOFF.aml`'in bir kopyasına sizin yo
 levels)", 2. madde). GPU'nun sanal makinenin kök portunun altında tek başına durduğu bir sanal makinede tabloyu buna
 uyarlar ("adapted (0 levels)" ya da "(1 level)", [sanal makineler](#amd-işlemciler-ve-sanal-makineler)). Böylece sizin
 düzenleyip derlemeniz gereken bir tablo kalmaz. 12.-14. nesil
-hibrit bir Intel işlemcide `HybridPM.kext`'i de ekler (aşağıda, "Hibrit Intel işlemciler").
+hibrit bir Intel işlemcide ya da bir Core Ultra 200S/200V'de `HybridPM.kext`'i de ekler (aşağıda, "Hibrit Intel işlemciler").
 
 **Windows'ta** Windows için IntelXe Manager ya da `-efi.zip`'teki `IntelXe-EFI.ps1` 1. ve 3. maddeleri seçtiğiniz
 EFI'de, yedek alarak ve geri alınabilir biçimde yapar. Bunu macOS'ta `sudo ./install.sh --apply`'dan sonra, macOS
@@ -446,7 +446,7 @@ yeniden açılmadan önce yapın.
 
 **Arka plan.** Windows, ACPI yolunu `efi.sh`'in macOS'ta yaptığı gibi denetleyemez; bu yüzden ikisi de
 `SSDT-ARCOFF.aml`'i yalnızca kart yolunuzu onayladığınızda ekler. Yol paketteki tablonunkinden farklıysa ikisi de
-`efi.sh` gibi tablonun bir kopyasını uyarlar. 12.-14. nesil hibrit bir Intel işlemcide `HybridPM.kext`'i de eklerler.
+`efi.sh` gibi tablonun bir kopyasını uyarlar. 12.-14. nesil hibrit bir Intel işlemcide ya da bir Core Ultra 200S/200V'de `HybridPM.kext`'i de eklerler.
 
 1. `IntelXe.kext`'i `EFI/OC/Kexts/` klasörüne kopyalayın ve `Kernel > Add` altına ekleyin: `BundlePath IntelXe.kext`,
    `ExecutablePath Contents/MacOS/IntelXe`, `PlistPath Contents/Info.plist`, `Enabled true`. Bu, GPU sürücüsünün
@@ -499,21 +499,24 @@ yeniden açılmadan önce yapın.
   `acpica-tools` (ya da `iasl`) paketi, macOS'ta `brew install acpica` ya da
   [MaciASL](https://github.com/acidanthera/MaciASL/releases)'in içindeki `iasl`.
 
-## Hibrit Intel işlemciler (12.-14. nesil): HybridPM.kext
+## Hibrit Intel işlemciler (12.-14. nesil, Core Ultra 200S ve 200V): HybridPM.kext
 
 Bu işlemcilerde macOS'un güç yönetimi çekirdekleri frenliyor, bu yüzden GPU da yavaş görünüyor. `HybridPM.kext` bunu
 düzeltiyor. HybridPM GPU sürücüsünden ayrıdır ve isteğe bağlıdır. `-efi.zip`'te ve macOS paketinin `EFI/OC/Kexts/`
 klasöründe bulunur.
 
 **Hangi işlemciler:** P ve E çekirdekli 12., 13. ve 14. nesil Core i3/i5/i7/i9 (Alder Lake ve Raptor Lake, masaüstü ve dizüstü;
-örneğin i5-12600K, i5-13400F, i7-14700K, i7-13620H) ve Core Ultra 200S masaüstü işlemciler (Arrow Lake, örneğin Core Ultra 7
-265K). HybridPM öteki Core Ultra'lara, E çekirdeği olmayan
+örneğin i5-12600K, i5-13400F, i7-14700K, i7-13620H), Core Ultra 200S masaüstü işlemciler (Arrow Lake, örneğin Core Ultra 7
+265K, 245KF, 285) ve Core Ultra 200V dizüstü işlemciler (Lunar Lake, örneğin Core Ultra 5 228V; bir katkıcı denedi).
+HybridPM öteki Core Ultra'lara (Series 1, 200H/200U, Series 3), E çekirdeği olmayan
 işlemcilere ve daha eski işlemcilere dokunmaz (yalnızca nedenini günlüğe yazar). Model listesi depodaki
 `kernel/HybridPM/README.md` dosyasında.
 
 **Kurulacak bilgisayarın kendisinde 4. aşama HybridPM'i sizin yerinize ekler:** `efi.sh --plan` / `sudo ./efi.sh --apply`
-ve uygulamanın EFI sayfası, işlemcinin adı bunlardan biriyse `HybridPM.kext`'i `IntelXe.kext` ile birlikte kopyalar.
-İşlemcinin adına baktıkları için bir Core Ultra'da HybridPM'i henüz eklemezler: Arrow Lake'te elle ekleyin.
+ve uygulamanın EFI sayfası, bu işlemcilerde `HybridPM.kext`'i `IntelXe.kext` ile birlikte kopyalar. İşlemcinin gerçek
+modelini okuyabildikleri yerde ona bakarlar (Windows'ta; macOS'ta OpenCore'un `Cpuid1Data`'sı onu değiştirmiyorsa),
+yoksa adına: E çekirdekli i3/i5/i7/i9 12xxx-14xxx, K, KF, F, T harfli ya da harfsiz Core Ultra 2xx (200S) ve
+2xxV (200V).
 
 **Elle:**
 
@@ -1077,7 +1080,7 @@ denenmedi. Elimizde Pro B60 ya da Pro B50 yok, hiç çalıştırmadık.
 |---|---|
 | `EFI/OC/Kexts/IntelXe.kext` | EFI, `Kernel > Add` (4. aşama); `-efi.zip`'tekiyle aynı dosya |
 | `EFI/OC/ACPI/SSDT-ARCOFF.aml`, `.dsl` | EFI, `ACPI > Add`, yolu kontrol ettikten sonra (4. aşama) |
-| `EFI/OC/Kexts/HybridPM.kext` | isteğe bağlı: EFI, `Kernel > Add`'de Lilu'nun altına; 12.-14. nesil hibrit Intel işlemciler için |
+| `EFI/OC/Kexts/HybridPM.kext` | isteğe bağlı: EFI, `Kernel > Add`'de Lilu'nun altına; 12.-14. nesil hibrit Intel işlemciler ve Core Ultra 200S/200V için |
 | `Library/Extensions/IntelXeFB.kext`, `NMXAccel.kext`, `NMXAGDC.kext` | `/Library/Extensions` (ekran, hızlandırıcı), `install.sh` ile |
 | `Library/GPUBundles/NVMTLDriverLib.bundle`, `nvmtl/`, `nvmtl-allow.txt` | `/Library/GPUBundles` (Metal sürücüsü, Mesa, codec'ler), `install.sh` ile |
 | (`install.sh` oluşturur) | `/Library/LaunchDaemons/io.github.yusufklncc.intelxe.guard.plist`: bir açılış bir dakikayı doldurunca açılış korumasını temizler |

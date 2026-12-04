@@ -62,7 +62,7 @@ backs up what it replaces and can undo it.
 ## 5. The EFI (stage 4)
 
 The assistant adds `IntelXe.kext` and `SSDT-ARCOFF.aml` to the EFI. It rewrites the table for your card's ACPI path when
-it is not the shipped one. On a 12th-14th gen Intel CPU with E-cores it also adds `HybridPM.kext` below `Lilu.kext`;
+it is not the shipped one. On a 12th-14th gen Intel CPU with E-cores or a Core Ultra 200S/200V it also adds `HybridPM.kext` below `Lilu.kext`;
 HybridPM needs Lilu, which this project does not ship (full guide, *Hybrid Intel CPUs*).
 
 **Restart.** The desktop should now move at your monitor's refresh rate.

@@ -47,7 +47,7 @@ bilgisayarı, üreticisinin hiç öngörmediği bir işletim sistemini açmaya h
   tanınıyor, denenmedi: lütfen nasıl gittiğini bildirin. **Tek bir monitör,
   kartın DisplayPort çıkışında.** Dahili GPU gerekmiyor; macOS yalnızca Arc kartla kuruluyor.
 - **İşlemci:** macOS 26 Tahoe'nun ya da 15 Sequoia'nın çalıştığı bir x86_64 işlemci. Sürücü 14. nesil bir Core'da
-  (i7-14700K) denendi; 12.-14. nesil hibrit işlemciler 6. adımda `HybridPM.kext` alıyor. **AMD:** bir kullanıcı
+  (i7-14700K) denendi; 12.-14. nesil hibrit işlemciler ve Core Ultra 200S/200V 6. adımda `HybridPM.kext` alıyor. **AMD:** bir kullanıcı
   sürücüyü Ryzen 5 5600 ve B550 anakartta çalıştırıyor (#1), ama EFI oluşturucu şimdilik yalnızca Intel işlemciler için
   EFI yapıyor (AMD EFI'si, sabitlenmiş indirmelerinde henüz bulunmayan AMD Vanilla çekirdek yamalarını ister). AMD'de
   EFI'yi OpCore Simplify ya da Dortania rehberiyle hazırlayın, *Kurulum*'un 3. adımını başka yolla hazırlandı olarak
@@ -156,7 +156,7 @@ anlatan bir satırla listeliyor:
   oturduğunu, güç kablolarının takılı olduğunu ve Above 4G Decoding ile Resizable BAR'ın açık olduğunu (2. adım)
   denetleyin. Başka bir Intel GPU "henüz desteklenmiyor" olarak adıyla gösteriliyor.
 - **İşlemci** ve **HybridPM.kext:** işlemcinin adı, nesli, P ve E çekirdekleri; verimlilik çekirdekli 12.-14. nesil
-  bir işlemcide *Gerekli* (4. aşama onu ekliyor), yoksa *Gerekmiyor*.
+  bir işlemcide ya da bir Core Ultra 200S/200V'de *Gerekli* (4. aşama onu ekliyor), yoksa *Gerekmiyor*.
 - **Anakart:** üretici ve model; OpenCore'un desteklediği her anakart olur.
 - **Firmware modu:** *UEFI* olmalı. *Eski BIOS (CSM)*, Windows'un kendisinin eski modda başladığı anlamına geliyor: CSM
   kapanmadan önceki çıkış yolu (MBR2GPT) 2. adımda.
@@ -329,7 +329,7 @@ birlikte listeliyor.
    [macOS'tan](https://yusufklncc.github.io/intel-gpu-macos-driver/guide/driver.html) sayfası. macOS'unuz için paketi
    indiriyor, imzasını denetliyor ve sürücüyü kuruyor. **Henüz yeniden başlatmayın.**
 3. **4. aşama: EFI.** `IntelXe.kext`, `SSDT-ARCOFF.aml` (kartınızın ACPI yoluna uyarlanmış) ve 12.-14. nesil hibrit
-   işlemcide `HybridPM.kext`; sonra yeniden başlatma. İki yolu var:
+   işlemcide ya da Core Ultra 200S/200V'de `HybridPM.kext`; sonra yeniden başlatma. İki yolu var:
    - **macOS'ta (önerilen):** IntelXe Manager'ın EFI sayfası, *Bu değişiklikleri yap*. Kartın ACPI yolunu kendisi
      okuyor ve OpenCore'un açıldığı EFI'yi değiştiriyor.
    - **Windows'tan, bu uygulamayla:** 3. aşamadan sonra macOS'u kapatın (4. aşamadan önce yeniden açmayın), Windows'u

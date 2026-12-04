@@ -37,6 +37,7 @@ public static class SystemProbe
             if (Native.CoreClasses() is { } c) { f.PerformanceCores = c.Performance; f.EfficiencyCores = c.Efficiency; }
         });
         Try(() => f.Hypervisor = ReadHypervisor());
+        Try(() => f.CpuModel = ReadIntelModel());
         Try(() =>
         {
             foreach (var o in Query(@"root\CIMV2", "SELECT Manufacturer, Product FROM Win32_BaseBoard"))
@@ -60,6 +61,17 @@ public static class SystemProbe
         catch (Exception e) { f.EspError = e.Message; }
         BiosProbe.Probe(f);
         return f;
+    }
+
+    // ---- the CPU's Intel family 6 model (CPUID leaf 1), for HybridPM.kext: 0 for another vendor or family ----
+    static int ReadIntelModel()
+    {
+        if (!System.Runtime.Intrinsics.X86.X86Base.IsSupported) return 0;
+        var (_, ebx, ecx, edx) = System.Runtime.Intrinsics.X86.X86Base.CpuId(0, 0);
+        var bytes = new byte[12];
+        BitConverter.GetBytes(ebx).CopyTo(bytes, 0); BitConverter.GetBytes(edx).CopyTo(bytes, 4); BitConverter.GetBytes(ecx).CopyTo(bytes, 8);
+        var (eax1, _, _, _) = System.Runtime.Intrinsics.X86.X86Base.CpuId(1, 0);
+        return CpuInfo.IntelFamily6Model(System.Text.Encoding.ASCII.GetString(bytes), (uint)eax1);
     }
 
     // ---- a virtual machine: the CPUID hypervisor bit and vendor, and the firmware's system maker and model ----

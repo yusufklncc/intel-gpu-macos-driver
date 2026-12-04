@@ -53,6 +53,7 @@ public sealed record EfiHelperRequest(EfiHelperVerb Verb, EfiTarget Target, EfiC
         Add("--cpu", Options.Cpu);
         Add("--backup-root", Options.BackupRoot);
         Add("--probe-device", Options.ProbeDevice);
+        if (Options.CpuModel > 0) Add("--cpu-model", Options.CpuModel.ToString(CultureInfo.InvariantCulture));
         if (Options.BootPathRecorded) a.Add("--boot-path-recorded");
         Add("--out", Out);
         return a;
@@ -71,7 +72,7 @@ public sealed record EfiHelperRequest(EfiHelperVerb Verb, EfiTarget Target, EfiC
         };
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         bool bootPath = false;
-        string[] known = ["--change", "--folder", "--disk", "--partition", "--letter", "--expect", "--package", "--card", "--detected", "--cpu", "--backup-root", "--probe-device", "--out"];
+        string[] known = ["--change", "--folder", "--disk", "--partition", "--letter", "--expect", "--package", "--card", "--detected", "--cpu", "--cpu-model", "--backup-root", "--probe-device", "--out"];
         for (int i = 2; i < args.Count; i++)
         {
             if (args[i] == "--boot-path-recorded") { bootPath = true; continue; }
@@ -96,7 +97,11 @@ public sealed record EfiHelperRequest(EfiHelperVerb Verb, EfiTarget Target, EfiC
         if (verb == EfiHelperVerb.Apply && string.IsNullOrEmpty(V("--expect"))) throw new EfiException("nothing changed: the helper needs the plan's SHA-256 (--expect)");
         var letter = V("--letter");
         if (letter is not null && !IsLetter(letter)) throw new EfiException("not a drive letter: " + letter);
-        var options = new EfiOptions(V("--package") ?? "", V("--card") ?? "", V("--detected") ?? "", V("--cpu") ?? "", bootPath, V("--backup-root"), V("--probe-device") ?? "");
+        int cpuModel = 0;
+        if (V("--cpu-model") is { } cm && !int.TryParse(cm, NumberStyles.None, CultureInfo.InvariantCulture, out cpuModel))
+            throw new EfiException("the helper's --cpu-model is a decimal number: " + cm);
+        var options = new EfiOptions(V("--package") ?? "", V("--card") ?? "", V("--detected") ?? "", V("--cpu") ?? "", bootPath, V("--backup-root"),
+            V("--probe-device") ?? "", cpuModel);
         return new EfiHelperRequest(verb, target, change, options, letter?.ToUpperInvariant(), V("--expect"), V("--out"));
     }
 

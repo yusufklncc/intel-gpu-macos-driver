@@ -137,7 +137,7 @@
           <p>Like the app, it does not build an EFI. It works in an OpenCore EFI folder you point it to: a USB stick's, or the EFI partition of a disk, which it can mount. There it makes the <code>config.plist</code> changes and copies the files of stages 2 and 4, the same changes as <code>efi.sh</code> on macOS. The <code>-efi.zip</code> also holds <code>efi-rules.json</code> and the OpenCore pieces:</p>
           <ul>
             <li><i>Settings</i>: <a class="term" href="concepts.html#sip">SIP</a>, the <a class="term" href="concepts.html#amfi">AMFI</a> boot-arg, <code>intelxe_surfvram=2</code>, two <a class="term" href="concepts.html#quirks">quirks</a> and <code>ReconnectGraphicsOnConnect = false</code>;</li>
-            <li><i>Driver</i>: <code>IntelXe.kext</code>, SSDT-ARCOFF adapted to your card's ACPI path (read from Device Manager), <code>HybridPM.kext</code> on a 12th-14th gen hybrid CPU;</li>
+            <li><i>Driver</i>: <code>IntelXe.kext</code>, SSDT-ARCOFF adapted to your card's ACPI path (read from Device Manager), <code>HybridPM.kext</code> on a 12th-14th gen hybrid CPU or a Core Ultra 200S/200V;</li>
             <li>every plan carries its own SHA-256.</li>
           </ul>
         </div></details>
@@ -149,7 +149,7 @@
           <p>Uygulama gibi o da EFI oluşturmaz. Gösterdiğiniz bir OpenCore EFI klasöründe çalışır: bir USB bellekteki ya da betiğin bağlayabildiği bir disk EFI bölümündeki. Orada 2. ve 4. aşamaların <code>config.plist</code> değişikliklerini yapar ve dosyalarını kopyalar; yani <code>efi.sh</code>'in macOS'ta yaptığının aynısını yapar. <code>-efi.zip</code>'te <code>efi-rules.json</code> ve OpenCore parçaları da bulunur:</p>
           <ul>
             <li><i>Settings</i>: <a class="term" href="concepts.html#sip">SIP</a>, <a class="term" href="concepts.html#amfi">AMFI</a> boot-arg'ı, <code>intelxe_surfvram=2</code>, iki <a class="term" href="concepts.html#quirks">quirk</a> ve <code>ReconnectGraphicsOnConnect = false</code>;</li>
-            <li><i>Driver</i>: <code>IntelXe.kext</code>, kartınızın ACPI yoluna (Aygıt Yöneticisi'nden okunur) uyarlanmış SSDT-ARCOFF, 12.-14. nesil hibrit işlemcide <code>HybridPM.kext</code>;</li>
+            <li><i>Driver</i>: <code>IntelXe.kext</code>, kartınızın ACPI yoluna (Aygıt Yöneticisi'nden okunur) uyarlanmış SSDT-ARCOFF, 12.-14. nesil hibrit işlemcide ya da Core Ultra 200S/200V'de <code>HybridPM.kext</code>;</li>
             <li>her plan kendi SHA-256'sını taşır.</li>
           </ul>
         </div></details>
@@ -278,7 +278,7 @@ powershell -ExecutionPolicy Bypass -File .\IntelXe-EFI.ps1</code></pre>
         <details class="fold why"><summary>What <i>Driver</i> changes</summary><div><ul>
           <li>It copies <code>IntelXe.kext</code> (when missing or different) and adds or enables its <code>Kernel &gt; Add</code> entry. It turns off an earlier <code>B580.kext</code> entry.</li>
           <li>It adds 1 to <code>Misc &gt; Security &gt; ExposeSensitiveData</code>, so that macOS tools find the EFI OpenCore booted from.</li>
-          <li><b>On a 12th-14th gen Intel CPU with efficiency cores</b> (Alder Lake / Raptor Lake; not Core Ultra, not the desktop models with P-cores only), it copies <code>HybridPM.kext</code>. It adds or enables its entry <b>right below <code>Lilu.kext</code>'s</b>, as <code>efi.sh</code> does: it is a Lilu plugin. Without <code>Lilu.kext</code> in the EFI it adds nothing and says so.</li>
+          <li><b>On a 12th-14th gen Intel CPU with efficiency cores or a Core Ultra 200S/200V</b> (Alder Lake / Raptor Lake, not the desktop models with P-cores only; Arrow Lake desktop, Lunar Lake; not other Core Ultra models), it copies <code>HybridPM.kext</code>. It adds or enables its entry <b>right below <code>Lilu.kext</code>'s</b>, as <code>efi.sh</code> does: it is a Lilu plugin. Without <code>Lilu.kext</code> in the EFI it adds nothing and says so.</li>
           <li>It adds <code>SSDT-ARCOFF.aml</code> only with its box ticked: Windows cannot check the path the way <code>efi.sh</code> does on macOS.</li>
           <li>For a path other than the shipped table's, it adapts a copy of the table, as <code>efi.sh</code> does. The plan says "the package's table adapted to this card's port". Your own <code>SSDT-ARCOFF.aml</code> that names the card's path stays.</li>
           <li>Each change comes with a backup and an undo.</li>
@@ -296,7 +296,7 @@ powershell -ExecutionPolicy Bypass -File .\IntelXe-EFI.ps1</code></pre>
         <details class="fold why"><summary><i>Driver</i> neyi değiştirir</summary><div><ul>
           <li><code>IntelXe.kext</code>'i kopyalar (yoksa ya da farklıysa) ve <code>Kernel &gt; Add</code> kaydını ekler ya da etkinleştirir. Eski bir <code>B580.kext</code> kaydı varsa kapatır.</li>
           <li><code>Misc &gt; Security &gt; ExposeSensitiveData</code> değerine 1 ekler; macOS araçları OpenCore'un açıldığı EFI'yi bulabilsin diye.</li>
-          <li><b>Verimlilik çekirdekli 12.-14. nesil bir Intel işlemcide</b> (Alder Lake / Raptor Lake; Core Ultra ve yalnızca P çekirdekli masaüstü modelleri hariç) <code>HybridPM.kext</code>'i de kopyalar. Kaydını <code>efi.sh</code> gibi <b><code>Lilu.kext</code>'in kaydının hemen altına</b> ekler ya da etkinleştirir; HybridPM bir Lilu eklentisidir. EFI'de <code>Lilu.kext</code> yoksa hiçbir şey eklemez ve bunu bildirir.</li>
+          <li><b>Verimlilik çekirdekli 12.-14. nesil bir Intel işlemcide ya da bir Core Ultra 200S/200V'de</b> (Alder Lake / Raptor Lake, yalnızca P çekirdekli masaüstü modelleri hariç; masaüstü Arrow Lake, Lunar Lake; öteki Core Ultra modelleri hariç) <code>HybridPM.kext</code>'i de kopyalar. Kaydını <code>efi.sh</code> gibi <b><code>Lilu.kext</code>'in kaydının hemen altına</b> ekler ya da etkinleştirir; HybridPM bir Lilu eklentisidir. EFI'de <code>Lilu.kext</code> yoksa hiçbir şey eklemez ve bunu bildirir.</li>
           <li><code>SSDT-ARCOFF.aml</code>'i yalnızca kutusu işaretliyse ekler: Windows'ta yol, <code>efi.sh</code>'in macOS'ta yaptığı gibi denetlenemiyor.</li>
           <li>Yol paketteki tablonunkinden farklıysa araç, <code>efi.sh</code> gibi tablonun bir kopyasını bu yola uyarlar. Planda "the package's table adapted to this card's port" yazar. Kartın yolunu adıyla anan kendi <code>SSDT-ARCOFF.aml</code>'iniz varsa olduğu gibi kalır.</li>
           <li>Her değişiklik yedekli ve geri alınabilir.</li>
@@ -476,7 +476,7 @@ powershell -ExecutionPolicy Bypass -File .\IntelXe-EFI.ps1</code></pre>
         <details class="fold why"><summary>More about these steps</summary><div><ul>
           <li>The list of EFI partitions names each one's disk and whether Windows booted from it.</li>
           <li>Stage 2 makes the same items 1 to 5 as the script (<a href="#stage2">its stage 2</a>). <i>Also prepare Safari on the GPU</i> sets <code>SecureBootModel</code> in the same change.</li>
-          <li>Stage 4 adds <code>IntelXe.kext</code>, and <code>HybridPM.kext</code> on a 12th-14th gen hybrid CPU. It adds <code>SSDT-ARCOFF.aml</code> only when you confirm the card's ACPI path.</li>
+          <li>Stage 4 adds <code>IntelXe.kext</code>, and <code>HybridPM.kext</code> on a 12th-14th gen hybrid CPU or a Core Ultra 200S/200V. It adds <code>SSDT-ARCOFF.aml</code> only when you confirm the card's ACPI path.</li>
           <li>Staying in macOS after stage 3? Make stage 4 there instead: <a href="driver.html#stage4">From macOS, stage 4</a>.</li>
           <li><i>Show the plan...</i> opens the plan: its steps, its notes, where the backup goes and the plan's SHA-256.</li>
           <li><i>Back up and apply</i> backs up the whole EFI folder and makes exactly that plan. Its default button is <i>Cancel</i>. If the EFI changed since the plan was shown, nothing is written.</li>
@@ -497,7 +497,7 @@ powershell -ExecutionPolicy Bypass -File .\IntelXe-EFI.ps1</code></pre>
         <details class="fold why"><summary>Bu adımlar hakkında ayrıntı</summary><div><ul>
           <li>EFI bölümlerinin listesi her bölümün diskini ve Windows'un o bölümden açılıp açılmadığını gösterir.</li>
           <li>2. aşama, betiğin yaptığı 1-5. maddelerin aynısıdır (<a href="#stage2">betikle 2. aşama</a>). <i>Safari'yi de GPU için hazırla</i>, <code>SecureBootModel</code>'i aynı değişiklikte ayarlar.</li>
-          <li>4. aşama <code>IntelXe.kext</code>'i, 12.-14. nesil hibrit işlemcide <code>HybridPM.kext</code>'i de ekler. <code>SSDT-ARCOFF.aml</code>'i yalnızca kartın ACPI yolunu onayladığınızda ekler.</li>
+          <li>4. aşama <code>IntelXe.kext</code>'i, 12.-14. nesil hibrit işlemcide ya da Core Ultra 200S/200V'de <code>HybridPM.kext</code>'i de ekler. <code>SSDT-ARCOFF.aml</code>'i yalnızca kartın ACPI yolunu onayladığınızda ekler.</li>
           <li>3. aşamadan sonra macOS'ta mı kalıyorsunuz? 4. aşamayı orada yapın: <a href="driver.html#stage4">macOS'tan, 4. aşama</a>.</li>
           <li><i>Planı göster...</i> planı açar: adımlarını, notlarını, yedeğin nereye alınacağını ve planın SHA-256'sını gösterir.</li>
           <li><i>Yedekle ve uygula</i>, EFI klasörünün tamamını yedekler ve planı tam olarak gösterildiği gibi uygular. Varsayılan düğme <i>Vazgeç</i>'tir. Plan gösterildikten sonra EFI değiştiyse hiçbir şey yazılmaz.</li>

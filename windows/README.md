@@ -120,10 +120,10 @@ starts it again elevated (Windows asks), with your folders filled in.
    copy `IntelXe.kext` (when missing or different), add or enable its `Kernel > Add` entry, turn off an earlier
    `B580.kext` entry, and add 1 to `Misc > Security > ExposeSensitiveData` (so that macOS tools find the EFI
    OpenCore booted from).
-   **On a 12th-14th gen Intel CPU with efficiency cores** (Alder Lake / Raptor Lake; not Core Ultra, not the desktop
-   models with P-cores only) it also copies `HybridPM.kext` and adds or enables its `Kernel > Add` entry **right below
-   `Lilu.kext`'s** (it is a Lilu plugin), as `efi.sh` does. The CPU is the one of the PC the tool runs on (its name
-   as Windows reports it, `hybridpm_cpu=` in `-Status`): run it on the PC that boots the EFI. Without `Lilu.kext` in
+   **On a 12th-14th gen Intel CPU with efficiency cores or a Core Ultra 200S/200V** (Alder Lake / Raptor Lake, not the
+   desktop models with P-cores only; Arrow Lake desktop, Lunar Lake; not other Core Ultra models) it also copies `HybridPM.kext` and adds or enables its `Kernel > Add` entry **right below
+   `Lilu.kext`'s** (it is a Lilu plugin), as `efi.sh` does. The CPU is the one of the PC the tool runs on (its model
+   and name as Windows reports them, `hybridpm_cpu=` in `-Status`): run it on the PC that boots the EFI. Without `Lilu.kext` in
    the EFI (its file and an enabled entry) it adds nothing and says so; an earlier build (`org.hackintosh.HybridPM`)
    is replaced; an entry above Lilu's gets a note.
 6. **SSDT-ARCOFF.aml** is added only when you tick its box and give your card's ACPI path. **Not before macOS is
@@ -336,8 +336,8 @@ aracı klasörleriniz doldurulmuş olarak yönetici olarak yeniden başlatır (W
    *Driver: apply...* `IntelXe.kext`'i kopyalar (yoksa ya da farklıysa), `Kernel > Add` kaydını ekler ya da açar,
    eski bir `B580.kext` kaydını kapatır ve `Misc > Security > ExposeSensitiveData`'ya 1 ekler (macOS araçları
    OpenCore'un açıldığı EFI'yi bulabilsin diye).
-   **Verimlilik çekirdekli 12.-14. nesil Intel işlemcide** (Alder Lake / Raptor Lake; Core Ultra ve yalnızca P
-   çekirdekli masaüstü modelleri değil) `efi.sh` gibi `HybridPM.kext`'i de kopyalar ve `Kernel > Add` kaydını
+   **Verimlilik çekirdekli 12.-14. nesil Intel işlemcide ya da Core Ultra 200S/200V'de** (Alder Lake / Raptor Lake,
+   yalnızca P çekirdekli masaüstü modelleri değil; masaüstü Arrow Lake, Lunar Lake; öteki Core Ultra modelleri değil) `efi.sh` gibi `HybridPM.kext`'i de kopyalar ve `Kernel > Add` kaydını
    **`Lilu.kext`'in kaydının hemen altına** ekler ya da açar (bir Lilu eklentisidir). İşlemci, aracın çalıştığı
    bilgisayarınkidir (Windows'un bildirdiği adıyla; `-Status`'ta `hybridpm_cpu=`): aracı EFI'yi açacak bilgisayarda
    çalıştırın. EFI'de `Lilu.kext` yoksa (dosyası ve açık bir kaydı) hiçbir şey eklemez ve bunu söyler; eski bir

@@ -45,7 +45,7 @@ prepares a PC to boot an operating system its maker never meant it to run. Read 
   too, untested: please report how it goes. **One monitor, on
   the card's DisplayPort.** An integrated GPU is not needed; macOS is installed on the Arc card alone.
 - **The CPU:** x86_64, one that macOS 26 Tahoe or 15 Sequoia runs on. The driver was tested on a 14th gen Core
-  (i7-14700K); 12th to 14th gen hybrid CPUs get `HybridPM.kext` in step 6. **AMD:** a user runs the driver on a Ryzen 5
+  (i7-14700K); 12th to 14th gen hybrid CPUs and Core Ultra 200S/200V get `HybridPM.kext` in step 6. **AMD:** a user runs the driver on a Ryzen 5
   5600 with a B550 board (issue #1), but the EFI builder makes EFIs for Intel CPUs only so far (an AMD EFI needs the
   AMD Vanilla kernel patches, which its pinned downloads do not hold yet). On AMD, make the EFI with OpCore Simplify or
   the Dortania guide, mark step 3 of *Set up* as made another way, and add the driver's part on the EFI page.
@@ -148,7 +148,7 @@ lists each item with **OK**, **Warning** or **Problem** and one line on what it 
   seated and powered, and that Above 4G decoding and Resizable BAR are on (step 2). Another Intel GPU is named as not
   supported yet.
 - **Processor** and **HybridPM.kext:** the CPU's name, generation and P-/E-cores; *Needed* on a 12th-14th gen CPU
-  with efficiency cores (stage 4 adds it), *Not needed* otherwise.
+  with efficiency cores or a Core Ultra 200S/200V (stage 4 adds it), *Not needed* otherwise.
 - **Motherboard:** maker and model; any board OpenCore supports.
 - **Firmware mode:** must be *UEFI*. *Legacy BIOS (CSM)* means Windows itself started in legacy mode: step 2 has the
   way out (MBR2GPT) before CSM goes off.
@@ -313,7 +313,7 @@ safety rule.
    [From macOS](https://yusufklncc.github.io/intel-gpu-macos-driver/guide/driver.html). It downloads the package for
    your macOS, checks its signature and installs the driver. **Do not restart yet.**
 3. **Stage 4: the EFI.** `IntelXe.kext`, `SSDT-ARCOFF.aml` (adapted to your card's ACPI path) and, on a 12th-14th gen
-   hybrid CPU, `HybridPM.kext`, then restart. Two ways:
+   hybrid CPU or a Core Ultra 200S/200V, `HybridPM.kext`, then restart. Two ways:
    - **On macOS (recommended):** IntelXe Manager's EFI page, *Make these changes*. It reads the card's ACPI path
      itself and changes the EFI OpenCore booted from.
    - **From Windows, with this app:** after stage 3 shut macOS down (do not start it again before stage 4), start

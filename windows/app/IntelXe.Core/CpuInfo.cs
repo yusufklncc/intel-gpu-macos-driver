@@ -7,7 +7,7 @@ public enum CpuVendor { Unknown, Intel, Amd, Other }
 
 /// What the EFI rules and the Overview need from the CPU's name (Win32_Processor.Name, e.g.
 /// "13th Gen Intel(R) Core(TM) i7-13700K" or "Intel(R) Core(TM) i7-14700K"): its vendor, its family, and whether it is a
-/// hybrid Alder Lake / Raptor Lake part that HybridPM.kext is for.
+/// hybrid part that HybridPM.kext is for (Alder Lake / Raptor Lake with efficiency cores, Core Ultra 200S and 200V).
 public sealed record CpuFamily(CpuVendor Vendor, int? Generation, string? Codename, bool CoreUltra)
 {
     /// "14th gen Core (Raptor Lake Refresh)", "Core Ultra (Arrow Lake)", "AMD"; "" when nothing is known.
@@ -36,14 +36,19 @@ public sealed record CpuFamily(CpuVendor Vendor, int? Generation, string? Codena
 
 public static class CpuInfo
 {
-    // The same rule as efi.sh, IntelXe-EFI.ps1 (EfiFolder.HybridCpu) and the macOS app (Health.swift hybridCPU):
-    // i3/i5/i7/i9-12xxx..14xxx, without Core Ultra (HybridPM leaves it alone) and the desktop models with P-cores only.
-    static readonly Regex HybridName = new(@"i[3579]-1[2-4]([0-9][0-9][0-9]|[0-9][0-9][UP])", RegexOptions.CultureInvariant);
-    static readonly Regex PCoresOnly = new(@"Ultra|i3-1[234]100|i3-12300|i5-12400|i5-12490|i5-12500(?!H)|i5-12600(?![KH])", RegexOptions.CultureInvariant);
+    /// A CPU HybridPM.kext applies to: by the rules efi.sh and IntelXe-EFI.ps1 read (hybridpm.cpu_models, cpu_include,
+    /// cpu_exclude; EfiFolder.HybridCpu, the same code): a Lunar Lake or Arrow Lake model (CPUID; 0 when unknown), else by
+    /// the name: i3/i5/i7/i9-12xxx..14xxx without the desktop models with P-cores only, Core Ultra 200S and 200V; not other
+    /// Core Ultra models. The macOS app's Health.swift hybridCPU says the same.
+    public static bool IsHybrid(string? name, int model = 0) =>
+        IntelXeEfi.EfiFolder.HybridCpu(Efi.EfiRules.Embedded, name ?? "", model);
 
-    /// A 12th-14th gen Core with efficiency cores, by its name: HybridPM.kext applies to it.
-    public static bool IsHybrid(string? name) =>
-        !string.IsNullOrEmpty(name) && HybridName.IsMatch(name) && !PCoresOnly.IsMatch(name);
+    /// The family 6 model of CPUID leaf 1's EAX for a GenuineIntel CPU (leaf 0's vendor); 0 otherwise.
+    public static int IntelFamily6Model(string vendor, uint leaf1Eax)
+    {
+        if (vendor != "GenuineIntel" || ((leaf1Eax >> 8) & 0xF) != 6) return 0;
+        return (int)(((leaf1Eax >> 4) & 0xF) | ((leaf1Eax >> 12) & 0xF0));
+    }
 
     /// The name without the trademark signs, the "CPU @ 3.60GHz" tail and the "13th Gen" prefix Windows adds:
     /// "Intel Core i7-13700K".

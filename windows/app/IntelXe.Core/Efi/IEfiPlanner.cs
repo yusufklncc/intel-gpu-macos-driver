@@ -51,8 +51,9 @@ public abstract record EfiTarget
 /// What a plan or a change takes besides the EFI: the package (the unpacked -efi.zip; stage 2 does not need one), the
 /// card's ACPI path as the user confirmed it ("" when not confirmed: no SSDT-ARCOFF.aml; "none" for a port without an
 /// ACPI name), what Windows reports for the card (for the notes only), the CPU's name (HybridPM.kext), whether OpenCore
-/// records its boot path (Windows cannot tell: false), another backup folder (null: where IntelXe-EFI.ps1 puts them), and
-/// the GPU XeProbe is to attach to (its PCI device id, "0x64a0"; only the xeprobe change reads it).
+/// records its boot path (Windows cannot tell: false), another backup folder (null: where IntelXe-EFI.ps1 puts them), the
+/// GPU XeProbe is to attach to (its PCI device id, "0x64a0"; only the xeprobe change reads it), and the CPU's Intel family
+/// 6 model (CPUID; 0 when unknown: HybridPM.kext by the name only).
 public sealed record EfiOptions(
     string PackageDir = "",
     string CardAcpiPath = "",
@@ -60,7 +61,8 @@ public sealed record EfiOptions(
     string Cpu = "",
     bool BootPathRecorded = false,
     string? BackupRoot = null,
-    string ProbeDevice = "");
+    string ProbeDevice = "",
+    int CpuModel = 0);
 
 /// What a planner read from an EFI: "key=value" facts as IntelXe-EFI.ps1 -Status and efi.sh --status print them
 /// (opencore, kext_file, kext_entry, hybridpm_needed, ...).

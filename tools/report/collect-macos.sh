@@ -1136,13 +1136,20 @@ for k in IntelXeFB NMXAccel NMXAGDC; do
 		warn kext-version "$k.kext $_lv is loaded but the installed file is $_fv: restart (if it stays, the Auxiliary Kernel Collection was not rebuilt: sudo ./install.sh --apply again)."
 	[ -z "$_lv" ] && [ -n "$_fv" ] && warn kext-not-loaded "$k.kext is installed ($_fv) but not loaded: see logs/kernel-ours-*.txt and kmutil, or approve it in System Settings > Privacy & Security."
 done
-# 12th-14th gen Core with E-cores (HybridPM leaves Core Ultra alone; the listed desktop models have P-cores only)
-case "$(sysctl -n machdep.cpu.brand_string 2>/dev/null)" in
-*Ultra*|*i3-1[234]100*|*i3-12300*|*i5-12400*|*i5-12490*|*i5-12500|*i5-12500[!H]*|*i5-12600|*i5-12600[!KH]*) ;;
-*i[3579]-1[2-4][0-9][0-9][0-9]*|*i[3579]-1[2-4][0-9][0-9][UP]*)
-	grep -qi hybridpm "$TMPBASE/.kexts" 2>/dev/null ||
-		warn cpu-hybridpm "This Intel CPU has performance and efficiency cores, and HybridPM.kext is not loaded: XCPM can hold every core at a low clock, which shows as a slow GPU (Geekbench GPU scores about a third lower on the test machine). See \"Hybrid Intel CPUs\" in the install guide." ;;
+# the CPUs HybridPM.kext is for, as efi.sh's rules (efi-rules.json hybridpm): a Lunar Lake (0xBD) or Arrow Lake (0xC6)
+# model where macOS records the real one (not under OpenCore's Cpuid1Data), else by the name: 12th-14th gen Core with
+# E-cores (the listed desktop models have P-cores only), Core Ultra 200S (Arrow Lake desktop) and 200V (Lunar Lake);
+# HybridPM leaves other Core Ultra models alone
+_hpm=no
+[ "$(sysctl -n machdep.cpu.vendor 2>/dev/null)" = GenuineIntel ] && [ "$(sysctl -n machdep.cpu.family 2>/dev/null)" = 6 ] &&
+	case "$(sysctl -n machdep.cpu.model 2>/dev/null)" in 189|198) _hpm=yes ;; esac
+case "$(sysctl -n machdep.cpu.brand_string 2>/dev/null) " in
+*"Ultra "[3579]" 2"[0-9][0-9]" "*|*"Ultra "[3579]" 2"[0-9][0-9][KFT]" "*|*"Ultra "[3579]" 2"[0-9][0-9]KF" "*|*"Ultra "[579]" 2"[0-9][0-9]V" "*) _hpm=yes ;;
+*Ultra*|*i3-1[234]100*|*i3-12300*|*i5-12400*|*i5-12490*|*i5-12500" "*|*i5-12500[!H]*|*i5-12600" "*|*i5-12600[!KH]*) ;;
+*i[3579]-1[2-4][0-9][0-9][0-9]*|*i[3579]-1[2-4][0-9][0-9][UP]*) _hpm=yes ;;
 esac
+[ $_hpm = yes ] && ! grep -qi hybridpm "$TMPBASE/.kexts" 2>/dev/null &&
+	warn cpu-hybridpm "This Intel CPU has performance and efficiency cores, and HybridPM.kext is not loaded: XCPM can hold every core at a low clock, which shows as a slow GPU (Geekbench GPU scores about a third lower on the test machine). See \"Hybrid Intel CPUs\" in the install guide."
 if [ -n "$FPS_IDLE" ] && [ "$FPS_IDLE" -gt 100 ]; then
 	if [ $QUIET = 1 ]; then
 		warn redraw "The display presented $FPS_IDLE frames a second in a 2-second sample while IntelXe Manager held its own window still. If nothing else on screen was moving, something redraws at full rate and takes GPU time from applications: an animation or video in another window, or WindowServer itself. To check with every other window closed: run sysctl debug.nmxaccel_async_frames in Terminal twice, 10 seconds apart; the difference divided by 10 is the rate (a still desktop presents only a few)."

@@ -77,7 +77,7 @@ each undo goes one change further back.
   off an earlier `B580.kext` entry), copies `SSDT-ARCOFF.aml` and adds or enables its `ACPI > Add` entry. The table
   must name the card's upstream port as `ioreg` shows it (`\_SB.PC00.PEG1.PEGP` for the shipped one); with another path
   efi.sh writes that path into a copy of the table ("adapted to this card's port"). An `SSDT-ARCOFF.aml` of your own
-  that names the port is kept. On a 12th-14th gen hybrid Intel CPU it also copies `HybridPM.kext` with an entry right
+  that names the port is kept. On a 12th-14th gen hybrid Intel CPU or a Core Ultra 200S/200V it also copies `HybridPM.kext` with an entry right
   below `Lilu.kext`'s; without Lilu in the EFI it leaves HybridPM out with a note.
 - **Stage 2 (separate button):** `csr-active-config` with at least `0x803` (a wider value stays), `amfi_get_out_of_my_way=0x1`
   and `intelxe_surfvram=2` added to the boot-args (the rest kept), `csr-active-config` and `boot-args` in

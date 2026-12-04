@@ -320,7 +320,9 @@ try {
     # which CPUs need HybridPM.kext, which PCI devices are cards
     $bad = 0
     foreach ($c in $vt['cpus']) {
-        if ([IntelXeEfi.EfiFolder]::HybridCpu($rules, $c['cpu']) -ne [bool]$c['hybridpm']) { $bad++; Write-Host "      '$($c['cpu'])': the vectors say $($c['hybridpm'])" }
+        $model = 0
+        if ($c.Contains('model')) { $model = [int]$c['model'] }   # the CPU's own model where the tool reads one
+        if ([IntelXeEfi.EfiFolder]::HybridCpu($rules, $c['cpu'], $model) -ne [bool]$c['hybridpm']) { $bad++; Write-Host "      '$($c['cpu'])' (model $model): the vectors say $($c['hybridpm'])" }
     }
     Check ($bad -eq 0) "the $(Count $vt['cpus']) CPU names: HybridPM.kext for the ones the vectors say"
     $bad = 0

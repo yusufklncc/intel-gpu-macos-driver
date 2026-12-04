@@ -49,9 +49,10 @@ Device Manager > the B580 > Properties > Details > Location paths. For another p
 table is adapted to it (the same bytes as efi.sh writes on macOS). When the upstream port has no ACPI name but the
 root port above it has (AMD B550 and others), the path is the root port's and the port's PCI part, e.g.
 \_SB.PCI0.GPP8#PCI(0000), and the table declares the port too (3 levels).
-HybridPM.kext: on a 12th-14th gen Intel CPU with efficiency cores (by its name, Win32_Processor.Name; the CPU of the
-PC this runs on), stage 4 also copies it and puts its entry right below Lilu.kext's, when the EFI loads Lilu.kext.
-INTELXE_CPU_BRAND in the environment names another CPU (the tests).
+HybridPM.kext: on a 12th-14th gen Intel CPU with efficiency cores or a Core Ultra 200S (Arrow Lake desktop) or 200V
+(Lunar Lake) (by its model, Win32_Processor.Description "Family 6 Model 198", or else its name, Win32_Processor.Name;
+the CPU of the PC this runs on), stage 4 also copies it and puts its entry right below Lilu.kext's, when the EFI loads
+Lilu.kext. INTELXE_CPU_BRAND in the environment names another CPU (the tests), INTELXE_CPU_MODEL its model.
 -RulesFile: the EFI rules, efi-rules.json (default: the one next to this script, as in the -efi.zip; in the repository
 release/templates/efi-rules.json). They say what each stage changes; efi.sh reads the same file on macOS.
 #>
@@ -1195,6 +1196,9 @@ namespace IntelXeEfi
         public string PackageProblem;
         /// The CPU's name (Win32_Processor.Name): HybridPM.kext is added for a hybrid one ("" until it is set).
         public string Cpu = "";
+        /// The CPU's Intel family 6 model (CPUID; 0 when unknown or another family or vendor): hybridpm.cpu_models need
+        /// no name.
+        public int CpuModel = 0;
         public string BackupRoot, BackupKey;
         /// The card's upstream port as the user confirmed it ("" until then; ROOT#PCI(DDFF) when it has no ACPI name but
         /// the root port above it has one; "none" when neither has one).
@@ -1405,10 +1409,18 @@ namespace IntelXeEfi
             }
         }
 
-        // ---- HybridPM.kext: only for Alder Lake / Raptor Lake CPUs with efficiency cores --------------------------------
-        /// By the CPU's name, as efi.sh: a name that matches one of hybridpm.cpu_include (i3/i5/i7/i9-12xxx..14xxx) and
-        /// none of hybridpm.cpu_exclude (Core Ultra, which HybridPM leaves alone; the desktop models with P-cores only).
+        // ---- HybridPM.kext: for Alder Lake / Raptor Lake CPUs with efficiency cores, Arrow Lake desktop, Lunar Lake ------
+        /// As efi.sh: a family 6 model of hybridpm.cpu_models (Lunar Lake, Arrow Lake), whatever the name; else by the
+        /// name: one that matches one of hybridpm.cpu_include (i3/i5/i7/i9-12xxx..14xxx, Core Ultra 200S and 200V) and
+        /// none of hybridpm.cpu_exclude (the desktop models with P-cores only). Other Core Ultra models match none.
         /// The expressions are POSIX extended ones that mean the same in .NET (docs/design/DESIGN-efi-rules.md).
+        public static bool HybridCpu(Rules r, string name, int model)
+        {
+            if (model > 0)
+                for (int i = 0; i < r.List("hybridpm.cpu_models").Count; i++)
+                    if (r.Int("hybridpm.cpu_models." + i) == model) return true;
+            return HybridCpu(r, name);
+        }
         public static bool HybridCpu(Rules r, string name)
         {
             if (string.IsNullOrEmpty(name)) return false;
@@ -1417,7 +1429,7 @@ namespace IntelXeEfi
             foreach (string re in r.Strings("hybridpm.cpu_exclude")) if (Regex.IsMatch(name, re)) yes = false;
             return yes;
         }
-        public bool HpmNeeded { get { return HybridCpu(R, Cpu); } }
+        public bool HpmNeeded { get { return HybridCpu(R, Cpu, CpuModel); } }
         /// Does the package have HybridPM.kext (0.1.4 and later)?
         public bool HpmPackage
         {
@@ -2234,6 +2246,28 @@ function Get-CpuName {
     return ''
 }
 
+# The CPU's Intel family 6 model, for HybridPM.kext: INTELXE_CPU_MODEL when it is set (decimal or 0x hex; the tests),
+# none when INTELXE_CPU_BRAND is set without it, else from Win32_Processor.Description ("Intel64 Family 6 Model 198
+# Stepping 2") of a GenuineIntel CPU; 0 when unknown.
+function Get-CpuModel {
+    $text = $null
+    if (Test-Path -LiteralPath 'Env:INTELXE_CPU_MODEL') { $text = [string](Get-Item -LiteralPath 'Env:INTELXE_CPU_MODEL').Value }
+    elseif (Test-Path -LiteralPath 'Env:INTELXE_CPU_BRAND') { return 0 }
+    else {
+        try {
+            $cpu = @(Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop) | Select-Object -First 1
+            if ($null -ne $cpu -and "$($cpu.Manufacturer)" -eq 'GenuineIntel' -and "$($cpu.Description)" -match '\bFamily 6 Model (\d+)\b') { $text = $Matches[1] }
+        } catch { }
+    }
+    if ($null -eq $text) { return 0 }
+    $text = $text.Trim()
+    try {
+        if ($text -match '^0x[0-9A-Fa-f]+$') { return [Convert]::ToInt32($text.Substring(2), 16) }
+        if ($text -match '^[0-9]+$') { return [int]$text }
+    } catch { }
+    return 0
+}
+
 function Get-DriveLetterText($partition) {
     if ($null -ne $partition.DriveLetter -and [int][char]$partition.DriveLetter -ne 0) { return "$($partition.DriveLetter):" }
     return ''
@@ -2316,11 +2350,12 @@ function Resolve-PackageDir([string]$given) {
     return ''
 }
 
-function New-EfiFolder([string]$efiPath, [string]$packagePath, [string]$backupPath, [string]$card, [string]$detected, [string]$cpu) {
+function New-EfiFolder([string]$efiPath, [string]$packagePath, [string]$backupPath, [string]$card, [string]$detected, [string]$cpu, [int]$cpuModel = 0) {
     $f = [IntelXeEfi.EfiFolder]::new($efiPath, (Resolve-PackageDir $packagePath), $backupPath, (Get-EfiRules))
     if ($card -ne '') { $f.SetCard($card) }
     $f.CardDetected = $detected
     $f.Cpu = $cpu
+    $f.CpuModel = $cpuModel
     return $f
 }
 
@@ -2457,13 +2492,17 @@ function Show-Window {
         if ($null -eq $script:cpuName) { $script:cpuName = Get-CpuName }
         return $script:cpuName
     }
+    function Get-CpuModelOnce {
+        if ($null -eq $script:cpuModel) { $script:cpuModel = Get-CpuModel }
+        return $script:cpuModel
+    }
     function Open-Folder {
         $card = ''
         if ($ssdtCheck.Checked) {
             $card = $cardBox.Text.Trim()
             if ($card -eq '') { throw "SSDT-ARCOFF.aml is ticked, but no ACPI path is given: type the card's path (for the shipped table $ShippedPath) or untick it" }
         }
-        return New-EfiFolder $efiBox.Text $pkgBox.Text $bkBox.Text $card (Get-Detected) (Get-Cpu)
+        return New-EfiFolder $efiBox.Text $pkgBox.Text $bkBox.Text $card (Get-Detected) (Get-Cpu) (Get-CpuModelOnce)
     }
     function Start-Busy($title) { $out.Clear(); $say.Invoke("== $title"); $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor }
     function Stop-Busy { $form.Cursor = [System.Windows.Forms.Cursors]::Default }
@@ -2695,8 +2734,9 @@ try {
             if ($Efi -eq '') { Write-Line 'give the EFI folder: -Efi E:\EFI (-Help lists the options)'; exit 2 }
             $detected = ''
             $cpu = ''
-            if ($action[0] -eq 'status' -or $Plan -eq 'driver' -or $Apply -eq 'driver') { $detected = Get-CardDetected; $cpu = Get-CpuName }
-            $f = New-EfiFolder $Efi $Package $BackupDir $CardAcpiPath $detected $cpu
+            $cpuModel = 0
+            if ($action[0] -eq 'status' -or $Plan -eq 'driver' -or $Apply -eq 'driver') { $detected = Get-CardDetected; $cpu = Get-CpuName; $cpuModel = Get-CpuModel }
+            $f = New-EfiFolder $Efi $Package $BackupDir $CardAcpiPath $detected $cpu $cpuModel
             $f.ProbeDevice = $ProbeDevice
             switch ($action[0]) {
                 'status' { foreach ($l in $f.Status()) { Write-Line $l } }

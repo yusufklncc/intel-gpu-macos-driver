@@ -67,7 +67,7 @@ public sealed partial class EfiPage : Page
     {
         var f = AppState.Current.Facts;
         var card = S.CardConfirmed ? (S.CardText ?? "").Trim() : "";
-        return new EfiOptions(AppState.Current.Package?.Dir ?? "", card, Detected(f), f?.CpuName ?? "", false, null);
+        return new EfiOptions(AppState.Current.Package?.Dir ?? "", card, Detected(f), f?.CpuName ?? "", false, null, CpuModel: f?.CpuModel ?? 0);
     }
 
     void Build()

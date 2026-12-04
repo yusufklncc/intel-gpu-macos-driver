@@ -26,11 +26,35 @@ public class CpuTests
     [InlineData("14th Gen Intel(R) Core(TM) i5-14400F", true)]
     [InlineData("Intel(R) Core(TM) i3-14100", false)]
     [InlineData("Intel(R) Core(TM) Ultra 7 155H", false)]
+    [InlineData("Intel(R) Core(TM) Ultra 7 265K", true)]
+    [InlineData("Intel(R) Core(TM) Ultra 7 265KF", true)]
+    [InlineData("Intel(R) Core(TM) Ultra 9 285", true)]
+    [InlineData("Intel(R) Core(TM) Ultra 5 228V", true)]
+    [InlineData("Intel(R) Core(TM) Ultra 7 255H", false)]
+    [InlineData("Intel(R) Core(TM) Ultra 7 255U", false)]
+    [InlineData("Intel(R) Core(TM) Ultra 9 275HX", false)]
     [InlineData("12th Gen Intel(R) Core(TM) i7-1255U", true)]
     [InlineData("13th Gen Intel(R) Core(TM) i7-1360P", true)]
     [InlineData("AMD Ryzen 7 7800X3D 8-Core Processor", false)]
     [InlineData("", false)]
     public void HybridRuleMatchesEfiSh(string name, bool hybrid) => Assert.Equal(hybrid, CpuInfo.IsHybrid(name));
+
+    // by the CPU's own model (CPUID): Lunar Lake 0xBD and Arrow Lake 0xC6 whatever the name; other models leave it to the name
+    [Theory]
+    [InlineData("Intel(R) Core(TM) Ultra 9 275HX", 0xC6, true)]
+    [InlineData("", 0xBD, true)]
+    [InlineData("Intel(R) Core(TM) Ultra 7 155H", 0xAA, false)]
+    [InlineData("12th Gen Intel(R) Core(TM) i5-12400F", 0x97, false)]
+    [InlineData("13th Gen Intel(R) Core(TM) i5-13400F", 0xBF, true)]
+    public void HybridByModel(string name, int model, bool hybrid) => Assert.Equal(hybrid, CpuInfo.IsHybrid(name, model));
+
+    [Theory]
+    [InlineData("GenuineIntel", 0x000C0662u, 0xC6)]   // Arrow Lake: family 6, extended model 0xC, model 6
+    [InlineData("GenuineIntel", 0x000B06D1u, 0xBD)]   // Lunar Lake
+    [InlineData("GenuineIntel", 0x000B0671u, 0xB7)]   // Raptor Lake
+    [InlineData("AuthenticAMD", 0x00A20F12u, 0)]
+    [InlineData("GenuineIntel", 0x00000F43u, 0)]      // family 15
+    public void IntelModelFromCpuid(string vendor, uint eax, int model) => Assert.Equal(model, CpuInfo.IntelFamily6Model(vendor, eax));
 
     [Theory]
     [InlineData("13th Gen Intel(R) Core(TM) i7-13700K", "Intel Core i7-13700K")]

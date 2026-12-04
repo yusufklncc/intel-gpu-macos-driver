@@ -18,3 +18,9 @@ no|Intel(R) Core(TM) i3-14100
 no|Intel(R) Core(TM) Ultra 7 155H
 yes|12th Gen Intel(R) Core(TM) i7-1255U
 yes|13th Gen Intel(R) Core(TM) i7-1360P
+yes|Intel(R) Core(TM) Ultra 7 265K
+yes|Intel(R) Core(TM) Ultra 5 245KF
+yes|Intel(R) Core(TM) Ultra 9 285
+yes|Intel(R) Core(TM) Ultra 5 228V
+no|Intel(R) Core(TM) Ultra 7 255H
+no|Intel(R) Core(TM) Ultra 9 275HX

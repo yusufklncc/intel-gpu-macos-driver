@@ -76,8 +76,8 @@
   <data name="Cpu_WithCodename" xml:space="preserve"><value>{0} ({1})</value></data>
   <data name="HybridPM_Needed" xml:space="preserve"><value>Needed</value></data>
   <data name="HybridPM_NotNeeded" xml:space="preserve"><value>Not needed</value></data>
-  <data name="HybridPM_Help_Needed" xml:space="preserve"><value>This CPU has performance and efficiency cores (12th-14th gen Core): without HybridPM.kext macOS holds them back, which makes the GPU look slow too. Stage 4 adds it below Lilu.kext.</value></data>
-  <data name="HybridPM_Help_NotNeeded" xml:space="preserve"><value>Core Ultra, CPUs without E-cores and older CPUs do not need it.</value></data>
+  <data name="HybridPM_Help_Needed" xml:space="preserve"><value>This CPU has performance and efficiency cores (12th-14th gen Core, Core Ultra 200S or 200V): without HybridPM.kext macOS holds them back, which makes the GPU look slow too. Stage 4 adds it below Lilu.kext.</value></data>
+  <data name="HybridPM_Help_NotNeeded" xml:space="preserve"><value>Other Core Ultra CPUs, CPUs without E-cores and older CPUs do not get it.</value></data>
   <data name="Board_Help" xml:space="preserve"><value>Any board OpenCore supports: only the ACPI path of the card's slot matters, and stage 4 adapts the table to it.</value></data>
   <data name="Firmware_Uefi" xml:space="preserve"><value>UEFI</value></data>
   <data name="Firmware_Legacy" xml:space="preserve"><value>Legacy BIOS (CSM)</value></data>
@@ -133,11 +133,11 @@
   <data name="Efi_Stage2_When" xml:space="preserve"><value>Any time after macOS is installed; then restart into macOS.</value></data>
   <data name="Efi_Stage4" xml:space="preserve"><value>IntelXe.kext and SSDT-ARCOFF (stage 4)</value></data>
   <data name="Efi_Stage4_Caption" xml:space="preserve"><value>After sudo ./install.sh --apply on macOS, before the restart.</value></data>
-  <data name="Efi_Stage4_Detail" xml:space="preserve"><value>The last piece loads before macOS: IntelXe.kext and SSDT-ARCOFF go into the EFI and its config, and on a 12th-14th gen Intel CPU with efficiency cores HybridPM.kext too. The EFI page shows the plan and applies it.</value></data>
+  <data name="Efi_Stage4_Detail" xml:space="preserve"><value>The last piece loads before macOS: IntelXe.kext and SSDT-ARCOFF go into the EFI and its config, and on a 12th-14th gen Intel CPU with efficiency cores or a Core Ultra 200S/200V HybridPM.kext too. The EFI page shows the plan and applies it.</value></data>
   <data name="Efi_Stage4_Item1" xml:space="preserve"><value>IntelXe.kext copied when missing or different, its Kernel &gt; Add entry added or turned on; an earlier B580.kext entry turned off</value></data>
   <data name="Efi_Stage4_Item2" xml:space="preserve"><value>SSDT-ARCOFF.aml for the card's ACPI path (the shipped table is adapted to another path)</value></data>
   <data name="Efi_Stage4_Item3" xml:space="preserve"><value>1 added to Misc &gt; Security &gt; ExposeSensitiveData, so that macOS tools find the EFI OpenCore booted from</value></data>
-  <data name="Efi_Stage4_Item4" xml:space="preserve"><value>On a 12th-14th gen Intel CPU with efficiency cores: HybridPM.kext, right below Lilu.kext</value></data>
+  <data name="Efi_Stage4_Item4" xml:space="preserve"><value>On a 12th-14th gen Intel CPU with efficiency cores or a Core Ultra 200S/200V: HybridPM.kext, right below Lilu.kext</value></data>
   <data name="Efi_Acpi" xml:space="preserve"><value>The card's ACPI path</value></data>
   <data name="Efi_Acpi_None" xml:space="preserve"><value>Neither the card's bridge nor the root port above it has an ACPI name</value></data>
   <data name="Efi_HybridPM" xml:space="preserve"><value>HybridPM.kext needed</value></data>

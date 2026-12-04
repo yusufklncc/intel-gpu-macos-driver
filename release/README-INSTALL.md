@@ -15,8 +15,8 @@ What you get when it works:
 - One DisplayPort monitor with VRR, sleep and wake.
 
 Optional: OpenGL through Mesa's zink for LWJGL games such as Minecraft Java (the `-zink-gl.zip`,
-[below](#optional-opengl-through-zink)). For 12th-14th gen hybrid Intel CPUs:
-`HybridPM.kext` ([below](#hybrid-intel-cpus-12th-14th-gen-hybridpmkext)).
+[below](#optional-opengl-through-zink)). For 12th-14th gen hybrid Intel CPUs and
+Core Ultra 200S/200V: `HybridPM.kext` ([below](#hybrid-intel-cpus-12th-14th-gen-core-ultra-200s-and-200v-hybridpmkext)).
 Known issues: the first seconds after login are still less smooth than later (less so from 0.1.3, when WindowServer keeps
 its compiled shaders; the first login after an install compiles them once); a light grey band on the
 login screen after a restart; ffmpeg-style tools that bring Metal up through a VideoToolbox encode miss our encoders in
@@ -37,7 +37,7 @@ Already running an earlier build of this driver? Go to [Upgrading](#upgrading-fr
 
   | File | What | Unpack it on |
   |---|---|---|
-  | `intel-gpu-macos-driver-0.1.8-efi.zip` | the OpenCore pieces: `IntelXe.kext`, `SSDT-ARCOFF.aml` and its source, `HybridPM.kext` (optional, [hybrid Intel CPUs](#hybrid-intel-cpus-12th-14th-gen-hybridpmkext)); `IntelXe-EFI.ps1`, the script that makes stages 2 and 4 on Windows | any system |
+  | `intel-gpu-macos-driver-0.1.8-efi.zip` | the OpenCore pieces: `IntelXe.kext`, `SSDT-ARCOFF.aml` and its source, `HybridPM.kext` (optional, [hybrid Intel CPUs](#hybrid-intel-cpus-12th-14th-gen-core-ultra-200s-and-200v-hybridpmkext)); `IntelXe-EFI.ps1`, the script that makes stages 2 and 4 on Windows | any system |
   | `IntelXeManager-0.1.8-win-x64.zip` | IntelXe Manager for Windows: stages 2 and 4 with buttons, a check of the PC and a diagnostics report ([below](#on-windows-intelxe-manager-for-windows)); it takes the `-efi.zip` | Windows 10 or 11 (x64) |
   | `IntelXe-Manager-0.1.8.zip` | the IntelXe Manager app: stages 3 and 4 (and later updates) with buttons instead of Terminal; it downloads the next file itself | macOS on the PC |
   | `intel-gpu-macos-driver-0.1.8-tahoe.zip` | everything else, with `install.sh` and `efi.sh` | **macOS on the PC** (stage 3) |
@@ -414,8 +414,8 @@ path is not the shipped table's, it writes your path into a copy of `SSDT-ARCOFF
 "adapted to this card's port". When the card's upstream port has no ACPI name, the copy declares that port too
 ("adapted (3 levels)", step 2). In a virtual machine, where the GPU sits alone below the VM's root port, it adapts
 the table to that ("adapted (0 levels)" or "(1 level)", [virtual machines](#amd-cpus-and-virtual-machines)). So there is
-no table to edit or compile. On a 12th-14th gen hybrid Intel CPU it adds
-`HybridPM.kext` as well ([below](#hybrid-intel-cpus-12th-14th-gen-hybridpmkext)).
+no table to edit or compile. On a 12th-14th gen hybrid Intel CPU or a Core Ultra 200S/200V it adds
+`HybridPM.kext` as well ([below](#hybrid-intel-cpus-12th-14th-gen-core-ultra-200s-and-200v-hybridpmkext)).
 
 **On Windows**, IntelXe Manager for Windows or `IntelXe-EFI.ps1` in the `-efi.zip` does steps 1 and 3 in the EFI you
 choose, with a backup and an undo. Do it after `sudo ./install.sh --apply` on macOS, before macOS starts again.
@@ -431,7 +431,7 @@ choose, with a backup and an undo. Do it after `sudo ./install.sh --apply` on ma
 
 **Background.** Windows cannot check the ACPI path the way `efi.sh` does on macOS, so both add `SSDT-ARCOFF.aml`
 only when you confirm your card's path. For a path other than the shipped table's they adapt a copy of the table, as
-`efi.sh` does. On a 12th-14th gen hybrid Intel CPU they add `HybridPM.kext` too.
+`efi.sh` does. On a 12th-14th gen hybrid Intel CPU or a Core Ultra 200S/200V they add `HybridPM.kext` too.
 
 1. Copy `IntelXe.kext` to `EFI/OC/Kexts/` and add it under `Kernel > Add`: `BundlePath IntelXe.kext`,
    `ExecutablePath Contents/MacOS/IntelXe`, `PlistPath Contents/Info.plist`, `Enabled true`. This is the GPU driver.
@@ -485,20 +485,22 @@ only when you confirm your card's path. For a path other than the shipped table'
   `acpica-tools` (or `iasl`) package, on macOS `brew install acpica` or the `iasl` inside
   [MaciASL](https://github.com/acidanthera/MaciASL/releases).
 
-## Hybrid Intel CPUs (12th-14th gen): HybridPM.kext
+## Hybrid Intel CPUs (12th-14th gen, Core Ultra 200S and 200V): HybridPM.kext
 
 On these CPUs, macOS's power management holds the cores back, and the GPU looks slow too. `HybridPM.kext` fixes that.
 HybridPM is separate from the GPU driver and optional. It is in the `-efi.zip` and in the macOS package under
 `EFI/OC/Kexts/`.
 
 **Which CPUs:** 12th, 13th and 14th generation Core i3/i5/i7/i9 with P- and E-cores (Alder Lake and Raptor Lake,
-desktop and laptop; e.g. i5-12600K, i5-13400F, i7-14700K, i7-13620H), and Core Ultra 200S desktop CPUs (Arrow Lake,
-e.g. Core Ultra 7 265K). Other Core Ultra CPUs, CPUs without E-cores and older CPUs it leaves alone (it only logs
-why). The model list is in `kernel/HybridPM/README.md` in the repository.
+desktop and laptop; e.g. i5-12600K, i5-13400F, i7-14700K, i7-13620H), Core Ultra 200S desktop CPUs (Arrow Lake,
+e.g. Core Ultra 7 265K, 245KF, 285) and Core Ultra 200V laptop CPUs (Lunar Lake, e.g. Core Ultra 5 228V, tested by a
+contributor). Other Core Ultra CPUs (Series 1, 200H/200U, Series 3), CPUs without E-cores and older CPUs it leaves
+alone (it only logs why). The model list is in `kernel/HybridPM/README.md` in the repository.
 
 **On the PC, stage 4 adds it for you:** `efi.sh --plan` / `sudo ./efi.sh --apply` and the app's EFI page copy
-`HybridPM.kext` with `IntelXe.kext` when the CPU's name is one of these. They go by the CPU's name and do not add it
-on a Core Ultra yet: on Arrow Lake, add it by hand.
+`HybridPM.kext` with `IntelXe.kext` for these CPUs. They go by the CPU's model where they can read the real one (on
+Windows; on macOS when OpenCore's `Cpuid1Data` does not replace it), otherwise by its name: i3/i5/i7/i9 12xxx-14xxx
+with E-cores, Core Ultra 2xx with K, KF, F, T or no letter (200S) and 2xxV (200V).
 
 **By hand:**
 
@@ -1052,7 +1054,7 @@ the firmware framebuffer (0.1.5) has not yet run on the B580. We have no Pro B60
 |---|---|
 | `EFI/OC/Kexts/IntelXe.kext` | the EFI, `Kernel > Add` (stage 4); the same file as in the `-efi.zip` |
 | `EFI/OC/ACPI/SSDT-ARCOFF.aml`, `.dsl` | the EFI, `ACPI > Add`, after checking the path (stage 4) |
-| `EFI/OC/Kexts/HybridPM.kext` | optional: the EFI, `Kernel > Add` below Lilu, for 12th-14th gen hybrid Intel CPUs |
+| `EFI/OC/Kexts/HybridPM.kext` | optional: the EFI, `Kernel > Add` below Lilu, for 12th-14th gen hybrid Intel CPUs and Core Ultra 200S/200V |
 | `Library/Extensions/IntelXeFB.kext`, `NMXAccel.kext`, `NMXAGDC.kext` | `/Library/Extensions` (display, accelerator), via `install.sh` |
 | `Library/GPUBundles/NVMTLDriverLib.bundle`, `nvmtl/`, `nvmtl-allow.txt` | `/Library/GPUBundles` (Metal driver, Mesa, codecs), via `install.sh` |
 | (made by `install.sh`) | `/Library/LaunchDaemons/io.github.yusufklncc.intelxe.guard.plist`: clears the boot guard once a boot has run for a minute |

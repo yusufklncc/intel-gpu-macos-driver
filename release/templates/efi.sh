@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # efi.sh: the OpenCore part of intel-gpu-macos-driver, done on macOS: puts this package's IntelXe.kext and SSDT-ARCOFF.aml
 # (adapted to the card's ACPI path) into the EFI OpenCore booted from, with their config.plist entries, and undoes it.
-# On a 12th-14th gen Intel CPU with efficiency cores it adds HybridPM.kext too, below Lilu.kext.
+# On a 12th-14th gen Intel CPU with efficiency cores or a Core Ultra 200S/200V it adds HybridPM.kext too, below Lilu.kext.
 #
 #   ./efi.sh --status               the EFI compared with this package, one "key=value" per line. Changes nothing.
 #   ./efi.sh --plan                 what --apply would change (stage 4 of README-INSTALL.md). Changes nothing.
@@ -124,7 +124,7 @@ need_list OLDKEXTS kext.earlier_bundles
 need SSDT ssdt.file; need SSDTDIR ssdt.folder; need PKGPATH ssdt.shipped_port; need PORTRE ssdt.port_pattern
 need HPM hybridpm.bundle; need HPMDIR hybridpm.folder; need HEXE hybridpm.executable; need HINFO hybridpm.info_plist
 need LILU hybridpm.after; need_list HPMOLD hybridpm.earlier_builds
-need_list CPUNO hybridpm.cpu_exclude; need_list CPUYES hybridpm.cpu_include
+need_list CPUNO hybridpm.cpu_exclude; need_list CPUYES hybridpm.cpu_include; need_list CPUMODELS hybridpm.cpu_models
 need_list CARD_IDS cards.device_ids; need LEVELS cards.port_levels_above_gpu
 need BPPATH boot_path.path; need BPBITS boot_path.bits
 need_list UNDOPATHS undo_paths
@@ -192,15 +192,26 @@ ssdt_state() { # against the table this card needs: the package's, or the packag
 }
 kext_version() { pget "$1/Contents/Info.plist" CFBundleVersion; }
 
-# ---- HybridPM.kext (kernel/HybridPM): only for Alder Lake / Raptor Lake CPUs with efficiency cores ------------------
-# By the CPU's name: machdep.cpu.model is what OpenCore's Cpuid1Data makes it (Comet Lake on the test machine). The
-# rules list the names (regular expressions) that have efficiency cores and, of those, the ones that have not: Core
-# Ultra (HybridPM leaves it alone) and the desktop models with P-cores only. INTELXE_CPU_BRAND: tests.
+# ---- HybridPM.kext (kernel/HybridPM): for hybrid CPUs whose clocks it corrects ---------------------------------------
+# Alder Lake / Raptor Lake with efficiency cores, Arrow Lake desktop (Core Ultra 200S) and Lunar Lake (Core Ultra 200V).
+# By the CPU's model where macOS reports the real one: family 6 models of hybridpm.cpu_models (Lunar Lake, Arrow Lake)
+# need no name. Under OpenCore's Cpuid1Data machdep.cpu.model is the model it makes up (Comet Lake on the test machine),
+# never one of those, and then the name decides: the rules list the names (regular expressions) that have efficiency
+# cores and, of those, the desktop models with P-cores only; other Core Ultra models match none (HybridPM leaves them
+# alone). INTELXE_CPU_BRAND and INTELXE_CPU_MODEL (the model in decimal or 0x hex; "" for none): tests. With
+# INTELXE_CPU_BRAND set and INTELXE_CPU_MODEL not, no model is read.
 HPK=$PKG/EFI/OC/$HPMDIR/$HPM
 BRAND=${INTELXE_CPU_BRAND-$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)}
+if [ -n "${INTELXE_CPU_MODEL+x}" ]; then CPUMODEL=$INTELXE_CPU_MODEL
+elif [ -n "${INTELXE_CPU_BRAND+x}" ]; then CPUMODEL=
+elif [ "$(sysctl -n machdep.cpu.vendor 2>/dev/null)" = GenuineIntel ] && [ "$(sysctl -n machdep.cpu.family 2>/dev/null)" = 6 ]; then
+    CPUMODEL=$(sysctl -n machdep.cpu.model 2>/dev/null || true)
+else CPUMODEL=; fi
+[[ "$CPUMODEL" =~ ^(0x[0-9A-Fa-f]+|[0-9]+)$ ]] && CPUMODEL=$((CPUMODEL)) || CPUMODEL=
 HPMNEED=no
 for re in ${CPUYES[@]+"${CPUYES[@]}"}; do if [[ "$BRAND" =~ $re ]]; then HPMNEED=yes; fi; done
 for re in ${CPUNO[@]+"${CPUNO[@]}"}; do if [[ "$BRAND" =~ $re ]]; then HPMNEED=no; fi; done
+for m in ${CPUMODELS[@]+"${CPUMODELS[@]}"}; do if [ "$CPUMODEL" = "$m" ]; then HPMNEED=yes; fi; done
 HPMPKG=no; [ -f "$HPK/$HEXE" ] && [ -f "$HPK/$HINFO" ] && HPMPKG=yes
 hpm_state() { # same|different|absent|unknown, as kext_state; "different" also for an earlier build (org.hackintosh.HybridPM)
     [ "$READABLE" = yes ] || { echo unknown; return; }

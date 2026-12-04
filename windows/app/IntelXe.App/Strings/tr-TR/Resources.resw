@@ -76,8 +76,8 @@
   <data name="Cpu_WithCodename" xml:space="preserve"><value>{0} ({1})</value></data>
   <data name="HybridPM_Needed" xml:space="preserve"><value>Gerekli</value></data>
   <data name="HybridPM_NotNeeded" xml:space="preserve"><value>Gerekmiyor</value></data>
-  <data name="HybridPM_Help_Needed" xml:space="preserve"><value>Bu işlemcide performans ve verimlilik çekirdekleri var (12.-14. nesil Core): HybridPM.kext olmadan macOS onları frenliyor, bu da GPU'yu yavaş gösteriyor. 4. aşama onu Lilu.kext'in altına ekliyor.</value></data>
-  <data name="HybridPM_Help_NotNeeded" xml:space="preserve"><value>Core Ultra'nın, E çekirdeği olmayan ve daha eski işlemcilerin buna ihtiyacı yok.</value></data>
+  <data name="HybridPM_Help_Needed" xml:space="preserve"><value>Bu işlemcide performans ve verimlilik çekirdekleri var (12.-14. nesil Core, Core Ultra 200S ya da 200V): HybridPM.kext olmadan macOS onları frenliyor, bu da GPU'yu yavaş gösteriyor. 4. aşama onu Lilu.kext'in altına ekliyor.</value></data>
+  <data name="HybridPM_Help_NotNeeded" xml:space="preserve"><value>Öteki Core Ultra'lara, E çekirdeği olmayan ve daha eski işlemcilere eklenmiyor.</value></data>
   <data name="Board_Help" xml:space="preserve"><value>OpenCore'un desteklediği herhangi bir anakart: yalnızca kartın takılı olduğu yuvanın ACPI yolu önemli; 4. aşama tabloyu ona uyarlıyor.</value></data>
   <data name="Firmware_Uefi" xml:space="preserve"><value>UEFI</value></data>
   <data name="Firmware_Legacy" xml:space="preserve"><value>Eski BIOS (CSM)</value></data>
@@ -133,11 +133,11 @@
   <data name="Efi_Stage2_When" xml:space="preserve"><value>macOS kurulduktan sonra istediğiniz zaman; ardından macOS'a yeniden başlatın.</value></data>
   <data name="Efi_Stage4" xml:space="preserve"><value>IntelXe.kext ve SSDT-ARCOFF (4. aşama)</value></data>
   <data name="Efi_Stage4_Caption" xml:space="preserve"><value>macOS'ta sudo ./install.sh --apply'dan sonra, yeniden başlatmadan önce.</value></data>
-  <data name="Efi_Stage4_Detail" xml:space="preserve"><value>Son parça macOS'tan önce yüklenir: IntelXe.kext ve SSDT-ARCOFF EFI'ye ve yapılandırmasına eklenir; verimlilik çekirdekli 12.-14. nesil Intel işlemcide HybridPM.kext de. EFI sayfası planı gösterir ve uygular.</value></data>
+  <data name="Efi_Stage4_Detail" xml:space="preserve"><value>Son parça macOS'tan önce yüklenir: IntelXe.kext ve SSDT-ARCOFF EFI'ye ve yapılandırmasına eklenir; verimlilik çekirdekli 12.-14. nesil Intel işlemcide ya da Core Ultra 200S/200V'de HybridPM.kext de. EFI sayfası planı gösterir ve uygular.</value></data>
   <data name="Efi_Stage4_Item1" xml:space="preserve"><value>IntelXe.kext yoksa ya da farklıysa kopyalanır, Kernel &gt; Add kaydı eklenir ya da açılır; eski bir B580.kext kaydı kapatılır</value></data>
   <data name="Efi_Stage4_Item2" xml:space="preserve"><value>Kartın ACPI yolu için SSDT-ARCOFF.aml (gelen tablo başka bir yola uyarlanır)</value></data>
   <data name="Efi_Stage4_Item3" xml:space="preserve"><value>Misc &gt; Security &gt; ExposeSensitiveData'ya 1 eklenir; böylece macOS araçları OpenCore'un açıldığı EFI'yi bulur</value></data>
-  <data name="Efi_Stage4_Item4" xml:space="preserve"><value>Verimlilik çekirdekli 12.-14. nesil Intel işlemcide: HybridPM.kext, Lilu.kext'in hemen altına</value></data>
+  <data name="Efi_Stage4_Item4" xml:space="preserve"><value>Verimlilik çekirdekli 12.-14. nesil Intel işlemcide ya da Core Ultra 200S/200V'de: HybridPM.kext, Lilu.kext'in hemen altına</value></data>
   <data name="Efi_Acpi" xml:space="preserve"><value>Kartın ACPI yolu</value></data>
   <data name="Efi_Acpi_None" xml:space="preserve"><value>Ne kartın köprüsünün ne de üstündeki kök portun ACPI adı var</value></data>
   <data name="Efi_HybridPM" xml:space="preserve"><value>HybridPM.kext gerekli mi</value></data>

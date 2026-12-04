@@ -204,6 +204,16 @@ public sealed class EfiHelperTests : IDisposable
         Assert.Throws<EfiException>(() => EfiHelperRequest.Parse(["--efi-helper", "plan", "--change", "settings", "--folder", "x", "--rm", "y"]));
     }
 
+    [Fact]
+    public void TheCpuModelCrossesTheCommandLine()
+    {
+        var o = Options with { Cpu = "Intel(R) Core(TM) Ultra 9 275HX", CpuModel = 198 };
+        var q = EfiHelperRequest.Parse(new EfiHelperRequest(EfiHelperVerb.Status, Esp, EfiChange.Settings, o).ToArgs());
+        Assert.Equal(198, q.Options.CpuModel);
+        Assert.Equal(0, EfiHelperRequest.Parse(new EfiHelperRequest(EfiHelperVerb.Status, Esp, EfiChange.Settings, Options).ToArgs()).Options.CpuModel);
+        Assert.Throws<EfiException>(() => EfiHelperRequest.Parse(["--efi-helper", "status", "--folder", "x", "--cpu-model", "0xC6"]));
+    }
+
     [Theory]
     [InlineData("plain", "plain")]
     [InlineData("", "\"\"")]

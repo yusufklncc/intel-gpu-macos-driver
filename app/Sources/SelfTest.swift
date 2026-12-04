@@ -317,6 +317,11 @@ func selfTest() {
            && hybridCPU("12th Gen Intel(R) Core(TM) i5-12600K") && !hybridCPU("12th Gen Intel(R) Core(TM) i5-12400F") && !hybridCPU("12th Gen Intel(R) Core(TM) i5-12600")
            && !hybridCPU("Intel(R) Core(TM) Ultra 7 155H") && !hybridCPU("13th Gen Intel(R) Core(TM) i3-13100F") && !hybridCPU("Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz")
            && !hybridCPU("Apple M2"), "a hybrid CPU by its name: 12th-14th gen with efficiency cores, not Core Ultra or P-core-only models")
+    expect(hybridCPU("Intel(R) Core(TM) Ultra 7 265K") && hybridCPU("Intel(R) Core(TM) Ultra 7 265KF") && hybridCPU("Intel(R) Core(TM) Ultra 9 285")
+           && hybridCPU("Intel(R) Core(TM) Ultra 5 228V") && !hybridCPU("Intel(R) Core(TM) Ultra 7 255H") && !hybridCPU("Intel(R) Core(TM) Ultra 9 275HX")
+           && hybridCPU("Intel(R) Core(TM) Ultra 9 275HX", model: 0xC6) && hybridCPU("", model: 0xBD)
+           && !hybridCPU("Intel(R) Core(TM) Ultra 7 155H", model: 0xAA) && !hybridCPU("12th Gen Intel(R) Core(TM) i5-12400F", model: 0xA5),
+           "HybridPM for Core Ultra 200S and 200V (by name, or by a Lunar Lake / Arrow Lake model), not other Core Ultra")
     let b580 = gpuTestExpectations["e20b"], b570 = gpuTestExpectations["e20c"]
     expect(b580?.measured == true && b580?.tflops == 13 && b580?.tflopsGood == 8 && b580?.tflopsFair == 4
            && b580?.memoryGBs == 400 && b580?.memoryGood == 250 && b580?.memoryFair == 120

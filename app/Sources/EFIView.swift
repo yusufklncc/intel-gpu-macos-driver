@@ -306,8 +306,8 @@ struct EFIView: View {
     }
 
     var hpmNeededText: String {
-        efi["hybridpm_needed"] == "yes" ? String(localized: "Yes: this CPU has efficiency cores (12th-14th gen Core)")
-                                        : String(localized: "No: this CPU has no efficiency cores, or is not a 12th-14th gen Core")
+        efi["hybridpm_needed"] == "yes" ? String(localized: "Yes: this CPU has efficiency cores (12th-14th gen Core, Core Ultra 200S or 200V)")
+                                        : String(localized: "No: this CPU has no efficiency cores, or is not a 12th-14th gen Core or a Core Ultra 200S/200V")
     }
 
     var hpmText: String {

@@ -654,7 +654,7 @@ efi --undo > "$ROOT/out" 2>&1 || { bad "--undo of boot logging off exited with a
 expect "--undo of boot logging off" boot_logging on
 cp "$ROOT/config.stage1" "$C"
 
-# HybridPM.kext: by the CPU's name, below Lilu.kext, only when Lilu loads
+# HybridPM.kext: by the CPU's model or name, below Lilu.kext, only when Lilu loads
 F3=$ROOT/efi3 C3=$F3/EFI/OC/config.plist
 fresh3() { rm -rf "$F3"; mkdir -p "$F3/EFI/OC/ACPI" "$F3/EFI/OC/Kexts/Lilu.kext/Contents/MacOS"; : > "$F3/EFI/OC/OpenCore.efi"; cp "$ROOT/config.stage1" "$C3"; }
 efi3() { "$S" --package "$P" --efi "$F3" "$@"; }
@@ -663,11 +663,25 @@ expect3() { local got; got=$(state3 "$2"); if [ "$got" = "$3" ]; then ok "$1: $2
 bp() { plutil -extract Kernel.Add.$1.BundlePath raw -o - "$2" 2>/dev/null; }
 en() { plutil -extract Kernel.Add.$1.Enabled raw -o - "$2" 2>/dev/null; }
 PH=$P/EFI/OC/Kexts/HybridPM.kext
-for cpu in 'Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz' '12th Gen Intel(R) Core(TM) i5-12400F' 'Intel(R) Core(TM) Ultra 7 155H'; do
+for cpu in 'Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz' '12th Gen Intel(R) Core(TM) i5-12400F' 'Intel(R) Core(TM) Ultra 7 155H' \
+           'Intel(R) Core(TM) Ultra 7 255H' 'Intel(R) Core(TM) Ultra 9 275HX'; do
     fresh3
     INTELXE_CPU_BRAND=$cpu efi3 --plan > "$ROOT/plan" 2>&1
     hasnt "not hybrid ($cpu): no HybridPM in the plan" "$ROOT/plan" "HybridPM"
     [ "$(INTELXE_CPU_BRAND=$cpu state3 hybridpm_needed)" = no ] && ok "... and hybridpm_needed=no" || bad "$cpu: hybridpm_needed=$(INTELXE_CPU_BRAND=$cpu state3 hybridpm_needed)"
+done
+# Core Ultra 200S (Arrow Lake desktop) and 200V (Lunar Lake) by name; by model (INTELXE_CPU_MODEL, as machdep.cpu.model
+# gives it without Cpuid1Data) a Lunar Lake or Arrow Lake model whatever the name, and a made-up model changes nothing
+for cm in 'Intel(R) Core(TM) Ultra 7 265K|' 'Intel(R) Core(TM) Ultra 5 245KF|' 'Intel(R) Core(TM) Ultra 9 285|' \
+          'Intel(R) Core(TM) Ultra 5 228V|' 'Intel(R) Core(TM) Ultra 9 275HX|198' 'Intel(R) Core(TM) Ultra 7 268V|0xBD'; do
+    cpu=${cm%|*} m=${cm##*|}
+    [ "$(INTELXE_CPU_BRAND=$cpu INTELXE_CPU_MODEL=$m state3 hybridpm_needed)" = yes ] && ok "hybrid ($cpu${m:+, model $m}): hybridpm_needed=yes" ||
+        bad "$cpu${m:+ (model $m)}: hybridpm_needed=$(INTELXE_CPU_BRAND=$cpu INTELXE_CPU_MODEL=$m state3 hybridpm_needed), expected yes"
+done
+for cm in 'Intel(R) Core(TM) Ultra 7 155H|170' '12th Gen Intel(R) Core(TM) i5-12400F|165' 'Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz|0xA5'; do
+    cpu=${cm%|*} m=${cm##*|}
+    [ "$(INTELXE_CPU_BRAND=$cpu INTELXE_CPU_MODEL=$m state3 hybridpm_needed)" = no ] && ok "not hybrid ($cpu, model $m): hybridpm_needed=no" ||
+        bad "$cpu (model $m): hybridpm_needed=$(INTELXE_CPU_BRAND=$cpu INTELXE_CPU_MODEL=$m state3 hybridpm_needed), expected no"
 done
 export INTELXE_CPU_BRAND='13th Gen Intel(R) Core(TM) i5-13400F'
 if [ -f "$PH/Contents/MacOS/HybridPM" ]; then

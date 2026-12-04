@@ -101,6 +101,7 @@
   "stack": "kernel rb7t (UUID 20C5385B, debug.b580.fds=1), Mesa vb1 = prod8 + 0089-0092 + 0095-0100 (shim xemac-fd2, intel-rt on), Khronos loader /usr/local/lib/libvulkan.1.dylib; installed prod9 Mesa = this minus 0092 (DGC, no CTS effect)",
   "source": "hackintosh ~/b580/cts-full/results-prod9t (cts.sh run, all 196 groups), copied 2026-11-04",
   "note": "full CTS 1.4.7.1 from the start; g183 spirv-assembly stopped after 50 timeouts (constant_data count_262128 > 60 s per case), the rest of that group not run; video tests compiled out in this deqp-vk (separate video kit)",
+  "timeouts_cause": "cpu-compile",
   "cases": 3145441,
   "status": {
    "Pass": 1772948,

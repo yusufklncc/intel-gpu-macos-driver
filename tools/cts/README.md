@@ -140,7 +140,8 @@ python3 tools/cts/site_update.py                 # write them
 ```
 
 With the video kit imported next to a full run of a binary that has the video tests compiled out, give
-`--drop-group g193_video` so the video cases are not counted twice. `site_update.py` prints a note when the run has
-timeouts or crashes: the pages say "no hangs", and a person decides whether that still holds (on 4 Nov the 50
-timeouts were the slow compiles above, with the GPU fine). `docs/devices/b580.md` and `docs/ROADMAP.md` describe the
+`--drop-group g193_video` so the video cases are not counted twice. The pages say "no GPU hangs". A run's timeouts
+are named on them ("the 50 timeouts are a CPU-side shader compile limit") only when its `runs.json` entry gives that
+cause, `"timeouts_cause": "cpu-compile"` (the 4 Nov run: the slow compiles above, with the GPU fine). For timeouts
+without it, crashes or lost devices `site_update.py` prints a note and a person decides whether the wording holds. `docs/devices/b580.md` and `docs/ROADMAP.md` describe the
 runs in prose and are updated by hand.

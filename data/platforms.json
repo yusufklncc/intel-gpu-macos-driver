@@ -606,7 +606,7 @@
   "vulkan": {
    "b580": [
     "works",
-    "Mesa ANV over xemac; Vulkan CTS full run: 3.15 M cases, 1.77 M pass, 84 fail, no hangs; Vulkan Video decode and encode",
+    "Mesa ANV over xemac; Vulkan CTS full run: 3.15 M cases, 1.77 M pass, 84 fail, no GPU hangs; Vulkan Video decode and encode",
     "2026-11-04, data/cts/runs.json"
    ],
    "bmg": [

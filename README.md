@@ -24,7 +24,7 @@ Ryzen 5 5600 with a B550 board).
 | Desktop | composited on the GPU, 165 fps window dragging on a 180 Hz monitor, VRR (stuttered up to 0.1.7; 0.1.8's fix not yet confirmed: known issues), optional HiDPI modes |
 | Geekbench 7 | Metal **96.8k–99.5k** · OpenCL **87.1k–91.6k** (0.1.7, 16 Nov; 87–90% / 80–84% of the same card's Vulkan / OpenCL scores on Windows) |
 | Video | H.264 / HEVC / AV1 / VP9 decode bit-exact and faster than Windows up to 4K; H.264 / HEVC / AV1 encode |
-| Vulkan CTS | 3.15 M cases, no hangs: 1.77 M pass, 84 fail |
+| Vulkan CTS | 3.15 M cases, no GPU hangs: 1.77 M pass, 84 fail; the 50 timeouts are a CPU-side shader compile limit |
 
 > [!WARNING]
 > **Experimental.** Only the B580 is tested, on one machine; a user reports the B570 working on an AMD Ryzen board. Installing needs relaxed system security

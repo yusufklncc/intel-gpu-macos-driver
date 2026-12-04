@@ -13,14 +13,19 @@ from before that flag, the last one with at least 190 shard groups. Figures (EN;
   cases     every case that ran, in millions with two decimals (3.15 M)
   fail      Fail + Crash + DeviceLost + InternalError + ResourceError (timeouts and warnings are not in it)
   hours     the runner's running time: "wall_hours" of the entry, else the span of its "date"; cut to one decimal,
-            never rounded up ("no hangs in 6.2 hours" for 6 h 17 min)
+            never rounded up ("no GPU hangs in 6.2 hours" for 6 h 17 min)
   date      the run's day (platform matrix)
+  timeouts  the run's Timeout count, named only where the run's entry gives their cause: "timeouts_cause":
+            "cpu-compile" (cases stopped by the runner's time limit while deqp-vk still compiled on the CPU, as g183's
+            huge constant arrays on 4 Nov; tools/cts/README.md). Where a place gives detail (the comparison row,
+            drivers.html, the READMEs) it then says "; the 50 timeouts are a CPU-side shader compile limit"; with no
+            timeouts that clause is left out.
 Places: site/index.html (the stat and the comparison row, EN + TR), site/drivers.html (EN + TR), README.md,
 README.tr.md, data/platforms.json and what tools/parity/platforms.py makes from it (docs/PLATFORMS.md,
 docs/parity/svg/platforms.svg, platforms.tr.svg; written here directly, the same text platforms.py writes). Each place
 is a sentence template that must match exactly once, so a page reworded by hand makes this fail rather than silently
-skip it. The words around the figures ("no hangs") are not changed: when the run has timeouts or crashes this says so,
-and the wording is for a person to check.
+skip it. The pages say "no GPU hangs": a run with crashes or lost devices, or with timeouts of no known cause, makes
+this print a note, and the wording is for a person to check.
 """
 import argparse
 import datetime
@@ -34,24 +39,31 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # file, template. {P} {N} {H}: EN numbers; {PT} {NT} {HT}: the same with a decimal comma; {F}: fail count;
-# {FS}: the fail count with its Turkish possessive suffix (84'ü, 90'ı); {D}: the run's day.
+# {FS}: the fail count with its Turkish possessive suffix (84'ü, 90'ı); {D}: the run's day;
+# {TE} {TT}: "; the 50 timeouts are a CPU-side shader compile limit" (EN, TR) or "" (see timeouts above).
 PLACES = [
-    ('site/index.html', '<b>{P} M</b><span lang="en">Vulkan CTS cases passed'),
-    ('site/index.html', '<span lang="en">{P} M of {N} M cases pass, no hangs in {H} hours</span>'
-                        '<span lang="tr">{NT} M testin {PT} M\'si geçiyor; {HT} saatlik çalışmada takılma yok</span>'),
-    ('site/drivers.html', 'Vulkan CTS 1.4: {P} M of {N} M cases pass, no hangs.'),
-    ('site/drivers.html', 'Vulkan CTS 1.4: {NT} M testin {PT} M\'si geçiyor, takılma yok.'),
-    ('README.md', '| Vulkan CTS | {N} M cases, no hangs: {P} M pass, {F} fail |'),
-    ('README.tr.md', '| Vulkan uyumluluk testi | {NT} milyon vaka, hiç takılmadan: {PT} milyonu geçti, {FS} başarısız |'),
-    ('data/platforms.json', '"Mesa ANV over xemac; Vulkan CTS full run: {N} M cases, {P} M pass, {F} fail, no hangs;'),
+    ('site/index.html', '<b>{P} M</b><span lang="en">Vulkan CTS cases passed, no GPU hangs</span>'
+                        '<span lang="tr">Vulkan CTS testi geçiyor, GPU takılması yok</span>'),
+    ('site/index.html', '<span lang="en">{P} M of {N} M cases pass, no GPU hangs in {H} hours{TE}</span>'
+                        '<span lang="tr">{NT} M testin {PT} M\'si geçiyor; {HT} saatlik çalışmada GPU takılması yok{TT}</span>'),
+    ('site/drivers.html', 'Vulkan CTS 1.4: {P} M of {N} M cases pass, no GPU hangs{TE}.'),
+    ('site/drivers.html', 'Vulkan CTS 1.4: {NT} M testin {PT} M\'si geçiyor, GPU takılması yok{TT}.'),
+    ('README.md', '| Vulkan CTS | {N} M cases, no GPU hangs: {P} M pass, {F} fail{TE} |'),
+    ('README.tr.md', '| Vulkan uyumluluk testi | {NT} milyon vaka, GPU hiç takılmadan: {PT} milyonu geçti, {FS} başarısız{TT} |'),
+    ('data/platforms.json', '"Mesa ANV over xemac; Vulkan CTS full run: {N} M cases, {P} M pass, {F} fail, no GPU hangs;'),
     ('data/platforms.json', '"{D}, data/cts/runs.json"'),
-    ('docs/PLATFORMS.md', 'Mesa ANV over xemac; Vulkan CTS full run: {N} M cases, {P} M pass, {F} fail, no hangs;'),
+    ('docs/PLATFORMS.md', 'Mesa ANV over xemac; Vulkan CTS full run: {N} M cases, {P} M pass, {F} fail, no GPU hangs;'),
     ('docs/PLATFORMS.md', '; {D}, data/cts/runs.json |'),
-    ('docs/parity/svg/platforms.svg', 'Mesa ANV over xemac; Vulkan CTS full run: {N} M cases, {P} M pass, {F} fail, no hangs;'),
-    ('docs/parity/svg/platforms.tr.svg', 'Mesa ANV over xemac; Vulkan CTS full run: {N} M cases, {P} M pass, {F} fail, no hangs;'),
+    ('docs/parity/svg/platforms.svg', 'Mesa ANV over xemac; Vulkan CTS full run: {N} M cases, {P} M pass, {F} fail, no GPU hangs;'),
+    ('docs/parity/svg/platforms.tr.svg', 'Mesa ANV over xemac; Vulkan CTS full run: {N} M cases, {P} M pass, {F} fail, no GPU hangs;'),
 ]
+TIMEOUTS_EN = '; the {} timeouts are a CPU-side shader compile limit'
+TIMEOUTS_TR = '; {} zaman aşımı GPU\'dan değil, işlemcideki gölgelendirici derlemesinin süre sınırından'
+TIMEOUT_CAUSES = ('cpu-compile',)
 FIELD_RE = {'P': r'\d+\.\d\d', 'N': r'\d+\.\d\d', 'H': r'\d+(?:\.\d)?', 'PT': r'\d+,\d\d', 'NT': r'\d+,\d\d',
-            'HT': r'\d+(?:,\d)?', 'F': r'\d+', 'FS': r"\d+'[a-zçğıöşü]+", 'D': r'\d{4}-\d\d-\d\d'}
+            'HT': r'\d+(?:,\d)?', 'F': r'\d+', 'FS': r"\d+'[a-zçğıöşü]+", 'D': r'\d{4}-\d\d-\d\d',
+            'TE': '(?:' + re.escape(TIMEOUTS_EN).replace(r'\{\}', r'\d+') + ')?',
+            'TT': '(?:' + re.escape(TIMEOUTS_TR).replace(r'\{\}', r'\d+') + ')?'}
 FAIL_STATUSES = ('Fail', 'Crash', 'DeviceLost', 'InternalError', 'ResourceError')
 
 # the Turkish reading of a number's last word decides the suffix (vowel harmony; -s- after a vowel)
@@ -100,8 +112,10 @@ def figures(run):
     h = '%.1f' % hours
     h = h[:-2] if h.endswith('.0') else h
     f = sum(st.get(k, 0) for k in FAIL_STATUSES)
+    t = st.get('Timeout', 0) if run.get('timeouts_cause') in TIMEOUT_CAUSES else 0
     return {'P': p, 'N': n, 'H': h, 'PT': p.replace('.', ','), 'NT': n.replace('.', ','), 'HT': h.replace('.', ','),
-            'F': str(f), 'FS': tr_possessive(f), 'D': run['date'][:10]}
+            'F': str(f), 'FS': tr_possessive(f), 'D': run['date'][:10],
+            'TE': TIMEOUTS_EN.format(t) if t else '', 'TT': TIMEOUTS_TR.format(t) if t else ''}
 
 
 def pick(runs, rid):
@@ -137,8 +151,12 @@ def main():
     print('run %s (%s): %d cases, Pass %d, fail %s, %.1f h -> %s M of %s M pass, %s fail, %s hours' % (
         run['id'], run['date'], run['cases'], st.get('Pass', 0), fig['F'], run_hours(run), fig['P'], fig['N'], fig['F'], fig['H']))
     odd = {k: v for k, v in st.items() if k in ('Timeout', 'Crash', 'DeviceLost') and v}
+    if odd.get('Timeout') and run.get('timeouts_cause') in TIMEOUT_CAUSES:
+        print('timeouts: %d, cause "%s" (runs.json): the pages name them as a CPU-side shader compile limit'
+              % (odd.pop('Timeout'), run['timeouts_cause']))
     if odd:
-        print('note: the pages say "no hangs"; this run has %s (partial groups: %s): check that the wording still holds'
+        print('note: the pages say "no GPU hangs"; this run has %s (partial groups: %s) and no known cause for them '
+              '("timeouts_cause" in runs.json covers timeouts only): check that the wording still holds'
               % (', '.join('%s %d' % kv for kv in sorted(odd.items())), ', '.join(run.get('partial_groups', [])) or 'none'))
     texts, changed = {}, 0
     for path, tpl in PLACES:

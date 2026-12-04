@@ -24,7 +24,7 @@ etmedik, ama bir kullanıcının bildirdiğine göre çalışıyor (issue #1, AM
 | Masaüstü | GPU'da çiziliyor; 180 Hz monitörde pencere sürüklerken 165 fps, VRR (0.1.7'ye kadar takılıyordu; 0.1.8'in düzeltmesi henüz doğrulanmadı: bilinen sorunlar), isteğe bağlı HiDPI modları |
 | Geekbench 7 | Metal **96,8k–99,5k** · OpenCL **87,1k–91,6k** (0.1.7, 16 Kasım; aynı kartın Windows'taki Vulkan / OpenCL skorlarının %87–90 / %80–84'ü) |
 | Video | H.264 / HEVC / AV1 / VP9 çözme bit bit doğru ve 4K'ya kadar Windows'tan hızlı; H.264 / HEVC / AV1 kodlama |
-| Vulkan uyumluluk testi | 3,15 milyon vaka, hiç takılmadan: 1,77 milyonu geçti, 84'ü başarısız |
+| Vulkan uyumluluk testi | 3,15 milyon vaka, GPU hiç takılmadan: 1,77 milyonu geçti, 84'ü başarısız; 50 zaman aşımı GPU'dan değil, işlemcideki gölgelendirici derlemesinin süre sınırından |
 
 > [!WARNING]
 > **Deneysel bir proje.** Yalnız B580 test edildi, tek bir makinede; bir kullanıcı B570'in bir AMD Ryzen anakartta çalıştığını bildirdi. Kurmak için sistem güvenliğinin

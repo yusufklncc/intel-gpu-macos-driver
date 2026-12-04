@@ -84,7 +84,7 @@
       <div class="stat"><b>180 Hz</b><span lang="en">desktop with VRR, 165 fps window dragging</span><span lang="tr">VRR'li masaüstü, pencere sürüklerken 165 fps</span></div>
       <div class="stat"><b>95.7k</b><span lang="en">Geekbench 7 Metal (OpenCL 85.5k)</span><span lang="tr">Geekbench 7 Metal (OpenCL 85,5k)</span></div>
       <div class="stat"><b>4K</b><span lang="en">H.264, HEVC, AV1, VP9 decode, bit-exact</span><span lang="tr">H.264, HEVC, AV1, VP9 kod çözme, bit düzeyinde aynı</span></div>
-      <div class="stat"><b>1.77 M</b><span lang="en">Vulkan CTS cases passed, no hangs</span><span lang="tr">Vulkan CTS testi geçiyor, takılma yok</span></div>
+      <div class="stat"><b>1.77 M</b><span lang="en">Vulkan CTS cases passed, no GPU hangs</span><span lang="tr">Vulkan CTS testi geçiyor, GPU takılması yok</span></div>
     </div>
   </div>
 </section>
@@ -232,7 +232,7 @@
           <tr><td>OBS · HandBrake</td><td>VideoToolbox</td><td class="ours"><span class="st ok">✓</span> <span lang="en">hardware H.264, HEVC and AV1 encoders</span><span lang="tr">donanım H.264, HEVC ve AV1 kodlayıcıları</span></td></tr>
           <tr><td><span lang="en">Screen recording</span><span lang="tr">Ekran kaydı</span></td><td>VideoToolbox</td><td class="ours"><span class="st ok">✓</span> <span lang="en">the first recording pauses about 5 s once (shader compile)</span><span lang="tr">ilk kayıtta bir kereliğine ~5 sn duraklama (gölgelendiriciler derleniyor)</span></td></tr>
           <tr><td>Wine</td><td>Vulkan</td><td class="ours"><span class="st part">~</span> <span lang="en">D3D11, D3D12 and Vulkan correct; 32-bit programs (WoW64) do not run</span><span lang="tr">D3D11, D3D12 ve Vulkan doğru; 32-bit programlar (WoW64) çalışmıyor</span></td></tr>
-          <tr><td>Vulkan CTS 1.4</td><td>Vulkan</td><td class="ours"><span class="st ok">✓</span> <span lang="en">1.77 M of 3.15 M cases pass, no hangs in 6.2 hours</span><span lang="tr">3,15 M testin 1,77 M'si geçiyor; 6,2 saatlik çalışmada takılma yok</span></td></tr>
+          <tr><td>Vulkan CTS 1.4</td><td>Vulkan</td><td class="ours"><span class="st ok">✓</span> <span lang="en">1.77 M of 3.15 M cases pass, no GPU hangs in 6.2 hours; the 50 timeouts are a CPU-side shader compile limit</span><span lang="tr">3,15 M testin 1,77 M'si geçiyor; 6,2 saatlik çalışmada GPU takılması yok; 50 zaman aşımı GPU'dan değil, işlemcideki gölgelendirici derlemesinin süre sınırından</span></td></tr>
         </tbody>
       </table>
     </div>

@@ -4,14 +4,18 @@ using System.Text.Json;
 
 namespace IntelXe.Core;
 
-/// A card the driver attaches to, from data/platforms.json "supported".
-public sealed record SupportedCard(ushort Device, string Name, string Model, bool Tested)
+/// A card the driver attaches to, from data/platforms.json "supported". Tested: run on hardware by the project.
+/// Reported: where a user reported it working (an issue), for a card the project has not run itself; "" for none.
+public sealed record SupportedCard(ushort Device, string Name, string Model, bool Tested, string Reported = "")
 {
     public string VendorDevice => $"8086:{Device:x4}";
+
+    /// Works by a user's report, not tested by the project.
+    public bool IsReported => !Tested && Reported.Length > 0;
 }
 
 /// What a GPU in this PC is to the driver.
-public enum CardSupport { Supported, SupportedUntested, OtherIntel, NotIntel }
+public enum CardSupport { Supported, SupportedReported, SupportedUntested, OtherIntel, NotIntel }
 
 /// The supported cards, read from data/platforms.json (embedded in this assembly at build time), the one list that every
 /// copy in the repository is checked against (tools/parity/devices.py).
@@ -37,7 +41,8 @@ public static class SupportedCards
         {
             var id = d.GetProperty("id").GetString() ?? "";
             list.Add(new SupportedCard(Convert.ToUInt16(id, 16), "Intel Arc " + d.GetProperty("name").GetString(),
-                d.GetProperty("model").GetString() ?? "", d.TryGetProperty("tested", out var t) && t.GetBoolean()));
+                d.GetProperty("model").GetString() ?? "", d.TryGetProperty("tested", out var t) && t.GetBoolean(),
+                d.TryGetProperty("reported", out var r) ? r.GetString() ?? "" : ""));
         }
         return list;
     }
@@ -50,6 +55,6 @@ public static class SupportedCards
         if (id is null || id.Vendor != PciId.Intel) return CardSupport.NotIntel;
         var card = Find(id);
         if (card is null) return CardSupport.OtherIntel;
-        return card.Tested ? CardSupport.Supported : CardSupport.SupportedUntested;
+        return card.Tested ? CardSupport.Supported : card.IsReported ? CardSupport.SupportedReported : CardSupport.SupportedUntested;
     }
 }

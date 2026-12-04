@@ -354,7 +354,12 @@ def _precheck(report, rules, policy):
         stops.append("no Arc B580 or B570 in the report (PCI 8086:{}): this builder makes an EFI for the driver's cards".format(
             "/".join(rules["cards"]["device_ids"])))
     if (report.get("CPU") or {}).get("Manufacturer") != "Intel":
-        stops.append("the driver is tested on Intel CPUs only; this report's CPU is {}".format(facts["cpu"] or "unknown"))
+        # OpCore Simplify makes AMD EFIs (the AMD Vanilla kernel patches, AMD quirks), but downloads.lock.json pins none of
+        # the AMD-only files, and nobody has checked such a build: AMD users make the EFI another way (a user runs the
+        # driver on a Ryzen 5 5600 + B550, issue #1)
+        stops.append("this builder makes EFIs for Intel CPUs only so far (an AMD EFI needs the AMD Vanilla kernel patches, "
+                     "which its pinned downloads do not hold yet: make it with OpCore Simplify or the Dortania guide and "
+                     "add the driver's part with the EFI page); this report's CPU is {}".format(facts["cpu"] or "unknown"))
     facts["hybridpm"] = rules_mod.needs_hybridpm(rules, facts["cpu"])
     return facts, stops
 

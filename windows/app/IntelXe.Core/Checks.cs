@@ -7,13 +7,17 @@ public enum CheckState { Good, Warning, Bad, Neutral }
 public sealed record Check(string Id, Text Title, Text Value, CheckState State, Text Help);
 
 /// How the Overview judges this PC. The limits and wording come from the guide (site/guide/hardware.html, windows.html)
-/// and release/README-INSTALL.md stage 1: an Intel CPU, a B580 (tested) or B570 (untested), the firmware in UEFI mode
-/// with CSM off, Above 4G decoding and Resizable BAR on; OpenCore does not start under Secure Boot unless signed.
+/// and release/README-INSTALL.md stage 1: a supported card (the B580 tested by the project, the B570 working by a user's
+/// report, the others untested), the firmware in UEFI mode with CSM off, Above 4G decoding and Resizable BAR on; OpenCore
+/// does not start under Secure Boot unless signed. An AMD CPU is a warning: one user runs the driver on a Ryzen 5000 with
+/// a B550 board, but the EFI builder makes EFIs for Intel CPUs only so far. A virtual machine is a warning of its own.
 public static class PcChecks
 {
     public static IReadOnlyList<Check> Evaluate(PcFacts f)
     {
         var list = new List<Check> { CardCheck(f), CpuCheck(f), HybridCheck(f) };
+        if (f.Hypervisor is { Length: > 0 } hv)
+            list.Insert(0, new Check("vm", Text.Of("Check_Vm"), Text.Raw(hv), CheckState.Warning, Text.Of("Vm_Help")));
         list.Add(new Check("board", Text.Of("Check_Board"),
             string.IsNullOrWhiteSpace(f.BoardModel) ? Text.Of("Value_NotReported") : Text.Raw($"{f.BoardMaker} {f.BoardModel}".Trim()),
             CheckState.Neutral, Text.Of("Board_Help")));
@@ -36,9 +40,10 @@ public static class PcChecks
         {
             var card = SupportedCards.Find(gpu.Id)!;
             var value = Text.Raw($"{card.Name} ({gpu.Id.VendorDevice})");
-            return card.Tested
-                ? new Check("card", title, value, CheckState.Good, Text.Empty)
-                : new Check("card", title, value, CheckState.Warning, Text.Of("Card_Help_Untested"));
+            if (card.Tested) return new Check("card", title, value, CheckState.Good, Text.Empty);
+            return card.IsReported
+                ? new Check("card", title, value, CheckState.Good, Text.Of("Card_Help_Reported", card.Name))
+                : new Check("card", title, value, CheckState.Warning, Text.Of("Card_Help_Untested", card.Name));
         }
         if (f.OtherIntelGpu is { Id: not null } other)
             return new Check("card", title, Text.Of("Card_None"), CheckState.Bad, Text.Of("Card_Help_Other", $"{other.Name} ({other.Id.VendorDevice})"));
@@ -53,6 +58,10 @@ public static class PcChecks
         Text help = family.Vendor == CpuVendor.Intel ? family.Describe() : Text.Empty;
         if (f.PerformanceCores is int p && f.EfficiencyCores is int e && e > 0)
             help = help.IsEmpty ? Text.Of("Cpu_Cores", p, e) : Text.Of("Cpu_FamilyCores", help, p, e);
+        // in a VM, the CPU Windows names is the one the VM gives it (the host's, or a model): it says nothing about the
+        // macOS VM's CPU
+        if (f.Hypervisor is { Length: > 0 })
+            return new Check("cpu", Text.Of("Check_Cpu"), Text.Raw(name), CheckState.Neutral, Text.Of("Cpu_Help_Vm"));
         return family.Vendor switch
         {
             CpuVendor.Intel => new Check("cpu", Text.Of("Check_Cpu"), Text.Raw(name), CheckState.Good, help),
@@ -126,11 +135,11 @@ public static class PcChecks
     /// Every string key the checks can use, for the tests that hold the string tables to them.
     public static IReadOnlyList<string> Keys { get; } =
     [
-        "Check_Card", "Check_Cpu", "Check_HybridPM", "Check_Board", "Check_Firmware", "Check_SecureBoot", "Check_Rebar",
+        "Check_Card", "Check_Cpu", "Check_HybridPM", "Check_Vm", "Vm_Help", "Check_Board", "Check_Firmware", "Check_SecureBoot", "Check_Rebar",
         "Check_Windows", "Check_BitLocker", "Check_Esp",
         "Value_Unknown", "Value_NotReported", "Value_CouldNotRead", "State_On", "State_Off",
-        "Card_None", "Card_Help_None", "Card_Help_Untested", "Card_Help_Other",
-        "Cpu_Help_Unknown", "Cpu_Help_Amd", "Cpu_Help_Other", "Cpu_Cores", "Cpu_FamilyCores", "Cpu_Gen", "Cpu_WithCodename",
+        "Card_None", "Card_Help_None", "Card_Help_Reported", "Card_Help_Untested", "Card_Help_Other",
+        "Cpu_Help_Unknown", "Cpu_Help_Amd", "Cpu_Help_Vm", "Cpu_Help_Other", "Cpu_Cores", "Cpu_FamilyCores", "Cpu_Gen", "Cpu_WithCodename",
         "HybridPM_Needed", "HybridPM_NotNeeded", "HybridPM_Help_Needed", "HybridPM_Help_NotNeeded",
         "Board_Help", "Firmware_Uefi", "Firmware_Legacy", "Firmware_Help_Legacy",
         "SecureBoot_Help_On", "SecureBoot_NotSupported",

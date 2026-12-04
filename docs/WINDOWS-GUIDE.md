@@ -40,12 +40,18 @@ prepares a PC to boot an operating system its maker never meant it to run. Read 
 
 ## What you need
 
-- **The card:** an Intel Arc **B580** (the card the driver is tested on) or **B570** (the same chip; supported, not yet
-  tested by anyone: please report how it goes). The Pro B60 and Pro B50 are matched too, untested. **One monitor, on
+- **The card:** an Intel Arc **B580** (the card the driver is tested on) or **B570** (the same chip; works by a user's
+  report, on a Ryzen 5 5600 + B550 board, issue #1; not tested by the project). The Pro B60 and Pro B50 are matched
+  too, untested: please report how it goes. **One monitor, on
   the card's DisplayPort.** An integrated GPU is not needed; macOS is installed on the Arc card alone.
-- **The CPU:** Intel, x86_64, one that macOS 26 Tahoe or 15 Sequoia runs on. The driver was tested on a 14th gen Core
-  (i7-14700K); 12th to 14th gen hybrid CPUs get `HybridPM.kext` in step 6. An AMD CPU is refused: the EFI builder makes
-  EFIs for Intel CPUs only, and the driver was never tried on AMD.
+- **The CPU:** x86_64, one that macOS 26 Tahoe or 15 Sequoia runs on. The driver was tested on a 14th gen Core
+  (i7-14700K); 12th to 14th gen hybrid CPUs get `HybridPM.kext` in step 6. **AMD:** a user runs the driver on a Ryzen 5
+  5600 with a B550 board (issue #1), but the EFI builder makes EFIs for Intel CPUs only so far (an AMD EFI needs the
+  AMD Vanilla kernel patches, which its pinned downloads do not hold yet). On AMD, make the EFI with OpCore Simplify or
+  the Dortania guide, mark step 3 of *Set up* as made another way, and add the driver's part on the EFI page.
+- **Not in a virtual machine:** run the app on the PC itself. In a Windows VM its facts are the VM's, and the builder
+  makes EFIs for real PCs only; for macOS in a VM with the card passed through, see the install guide's notes on
+  virtual machines (README-INSTALL.md).
 - **The board:** a desktop board that OpenCore boots macOS on. The tested one is an ASUS Z790; the EFI builder's checks
   also passed with reports of B660 and Z490 boards (built, not booted). macOS does not see disks behind Intel VMD,
   RST or RAID: AHCI (step 2); VMD left on stops the build.
@@ -125,8 +131,8 @@ The sidebar, top to bottom. This guide uses the English names; the Turkish ones 
 **Set up** is where to start. It lists *1. This PC*, *2. BIOS settings*, *3. Build the EFI*, *4. The installer USB
 stick* and *5. After macOS is installed*, marks each **Done**, **Next** or **Blocked**, and opens the page that does
 the work. It writes only its progress into the app's settings file; *Do this step again* and *Start over* change
-nothing on any disk. If the PC has no supported card, or the CPU is not Intel, step 1 says so and the rest stays
-blocked.
+nothing on any disk. If the PC has no supported card, or Windows runs in a virtual machine, step 1 says so and the
+rest stays blocked. With an AMD CPU only step 3 is blocked; *I made the EFI another way* marks it done.
 
 ## Step 1: Check this PC (Overview)
 

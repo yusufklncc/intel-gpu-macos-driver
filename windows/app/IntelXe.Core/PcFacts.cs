@@ -26,6 +26,8 @@ public sealed class PcFacts
     /// why the EFI partitions could not be listed; null when they were
     public string? EspError { get; set; }
     public bool IsAdministrator { get; set; }
+    /// the hypervisor's name when Windows runs in a virtual machine (VirtualMachine.Detect); null on a real PC or unknown
+    public string? Hypervisor { get; set; }
 
     // ---- for the BIOS page (BiosSteps), read-only like the rest ----
     /// the storage controllers' names (SCSI/RAID, NVMe and IDE/SATA classes); null when they could not be read

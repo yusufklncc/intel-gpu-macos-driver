@@ -85,10 +85,15 @@ passes; every other rule still applies. The probe stick section takes the same `
 driver (ideas only; its code is PolyForm Noncommercial and none of it is used). A step list shows each step as done,
 next or blocked (by an earlier step, or by its own reason), and each step has its section:
 
-1. *This PC*: the Overview's facts, what stops the install first (no B580/B570; a CPU that is not Intel, which the
-   builder refuses), then problems, warnings and the rest;
+1. *This PC*: the Overview's facts, what stops the install first (no supported card; Windows in a virtual machine,
+   whose facts are the VM's: the builder makes EFIs for real PCs only), then problems, warnings and the rest. An AMD
+   CPU does not stop it (a user runs the driver on a Ryzen 5 5600 + B550, issue #1);
 2. *BIOS settings*: opens the BIOS page; done when the user clicks *I did these*;
-3. *Build the EFI*: opens the Build the EFI page; done while the built EFI is still on disk;
+3. *Build the EFI*: opens the Build the EFI page; done while the built EFI is still on disk, or when the user says
+   they made the EFI another way. With an AMD CPU the step is blocked by its own reason: OpCore Simplify can make AMD
+   EFIs, but the builder's pinned downloads hold none of the AMD-only files (the AMD Vanilla patches) and its engine
+   stops for a CPU that is not Intel, so the EFI is made with OpCore Simplify or the Dortania guide and the driver's
+   part added on the EFI page;
 4. *The installer USB stick*: opens the USB installer page, which offers the built EFI (*Use the EFI built on this PC*,
    through `IEfiSource`); done when the stick page wrote a stick with that EFI, or when the user says they made the
    stick another way. Building a new EFI makes this step to do again;
@@ -123,9 +128,13 @@ made are deleted after a new one: each holds a generated serial number); the bui
 
 **Overview** (sidebar group Status), read with WMI/CIM, the registry and Windows APIs, without administrator rights:
 
-- the graphics card: the first supported one (`8086:e20b` B580, tested; `8086:e20c` B570, `8086:e211` Pro B60 and
-  `8086:e212` Pro B50, supported but untested), with its Windows driver version; another Intel GPU is named as "not supported yet";
-- the CPU (cleaned name, family, P- and E-cores by efficiency class) and whether HybridPM.kext applies;
+- the graphics card: the first supported one (`8086:e20b` B580, tested; `8086:e20c` B570, works by a user's report,
+  issue #1; `8086:e211` Pro B60 and `8086:e212` Pro B50, supported but untested, named in the warning), with its Windows
+  driver version; another Intel GPU is named as "not supported yet";
+- the CPU (cleaned name, family, P- and E-cores by efficiency class) and whether HybridPM.kext applies; an AMD CPU is
+  a warning (one user's report, and the builder makes no AMD EFI yet);
+- a virtual machine (the CPUID hypervisor bit and vendor, `Win32_ComputerSystem` Manufacturer/Model; Hyper-V's root
+  partition on a real PC is not one): a warning first in the list, the CPU then neutral (it is the VM's);
 - the motherboard (maker and model only);
 - the firmware mode (`GetFirmwareType`: UEFI or legacy) and Secure Boot (`SecureBoot\State`);
 - Resizable BAR and Above 4G decoding, from the card's `AllocConfig` (the same reading as `collect-windows.ps1`);

@@ -6,8 +6,8 @@ artık Metal sürücüsünde çökmüyor** ve **B550 ve diğer AMD anakartların
 Güncellerken EFI'deki `IntelXe.kext`'i değiştirin.
 
 > [!WARNING]
-> Deneysel. Tek bir makinede, tek bir kartla (Arc B580) test edildi; Arc B570, Pro B60 ve Pro B50 destekleniyor ama
-> test edilmedi. Apple imzası yok; SIP'in ve AMFI'nin gevşetilmesi ve OpenCore gerekir. Kurmadan önce çalışan bir
+> Deneysel. Tek bir makinede, tek bir kartla (Arc B580) test edildi; Arc B570 bir kullanıcının bildirdiğine göre
+> çalışıyor (issue #1); Pro B60 ve Pro B50 destekleniyor ama test edilmedi. Apple imzası yok; SIP'in ve AMFI'nin gevşetilmesi ve OpenCore gerekir. Kurmadan önce çalışan bir
 > EFI'yi USB bellekte hazır tutun.
 
 > [!NOTE]
@@ -245,7 +245,8 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
   `ocvalidate`, `ResizeAppleGpuBars = 10` için uyarıyor (10'da bırakın); açılış korumasının hızlandırmayı durdurduğu
   bir açılış firmware'in framebuffer'ıyla açılmalı (henüz donanımda denenmedi); Windows için IntelXe Manager henüz
   gerçek bir EFI bölümünü değiştirmedi ve henüz hiçbir bilgisayar onun yaptığı bir EFI, USB kurulum belleği ya da
-  tarama belleğiyle açılmadı; Windows uygulamasının kod imzası yok; B570, Pro B60 ve Pro B50 test edilmedi;
+  tarama belleğiyle açılmadı; Windows uygulamasının kod imzası yok; B570 bir kullanıcının bildirdiğine göre
+  çalışıyor (issue #1, Ryzen 5 5600 + B550), biz test etmedik; Pro B60 ve Pro B50 test edilmedi;
   DisplayPort'ta tek monitör; Safari, Intel GPU'larda WebGPU `timestamp-query` sunmuyor.
 
 ### Teşekkürler

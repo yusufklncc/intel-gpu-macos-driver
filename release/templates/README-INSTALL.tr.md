@@ -31,7 +31,8 @@ Bu sürücünün eski bir sürümünü kullanıyorsanız doğrudan [Yükseltme](
 
 ## Gerekenler
 
-- OpenCore ile macOS açabilen bir bilgisayar (Intel işlemci, x86_64).
+- OpenCore ile macOS açabilen bir bilgisayar (x86_64). Intel işlemciyle denendi; bir kullanıcının bildirdiğine göre
+  AMD Ryzen'de de çalışıyor ([AMD işlemciler](#amd-işlemciler-ve-sanal-makineler)).
 - İçinde bir Arc B580, B570, Pro B60 ya da Pro B50. Dahili GPU gerekmez.
 - **Kartın DisplayPort çıkışına bağlı tek monitör**.
 - USB belleği hazırlamak ve EFI'yi düzenlemek için Windows, Linux ya da macOS çalışan herhangi bir bilgisayar. Mac şart
@@ -73,8 +74,9 @@ Bu sürücünün eski bir sürümünü kullanıyorsanız doğrudan [Yükseltme](
 **Arka plan.** Bu tablo kartı, kurulum ekranını gösteren genel ekran sürücüsünden gizler. 3. aşamada sürücünün kendi
 ekran kext'i kurulana kadar da o sürücünün yerini tutacak bir şey yoktur.
 
-**Ne kadar denendi:** Test makinesinde macOS yalnızca B580 takılıyken kuruldu. B570, Pro B60 (8086:e211) ve Pro B50
-(8086:e212) destekleniyor ama bizim tarafımızdan denenmedi; nasıl çalıştığını lütfen bildirin. Test makinesi her
+**Ne kadar denendi:** Test makinesinde macOS yalnızca B580 takılıyken kuruldu. B570, bir kullanıcının bildirdiğine
+göre çalışıyor (#1, Ryzen 5 5600 + B550), bizim tarafımızdan denenmedi. Pro B60 (8086:e211) ve Pro B50 (8086:e212)
+destekleniyor ama denenmedi; nasıl çalıştığını lütfen bildirin. Test makinesi her
 aşamanın sonundaki durumda çalıştı. Ama dört aşama temiz bir kurulumda baştan sona hiç uygulanmadı. Takıldığınız yeri
 bildirirseniz rehberi düzeltiriz.
 
@@ -423,7 +425,9 @@ seçenekleri görmek için yalnızca `./efi.sh` yazın; `--settings-plan` / `--s
 kopyalar ve `config.plist`'teki kayıtlarını etkinleştirir. Kartınızın ACPI yolunu (2. madde) I/O Registry'den okur. Yol
 paketteki tablonunkinden farklıysa `SSDT-ARCOFF.aml`'in bir kopyasına sizin yolunuzu yazıp onu ekler; plan bunu
 "adapted to this card's port" diye belirtir. Kartın üst portunun ACPI adı yoksa kopya o portu da tanımlar ("adapted (3
-levels)", 2. madde). Böylece sizin düzenleyip derlemeniz gereken bir tablo kalmaz. 12.-14. nesil
+levels)", 2. madde). GPU'nun sanal makinenin kök portunun altında tek başına durduğu bir sanal makinede tabloyu buna
+uyarlar ("adapted (0 levels)" ya da "(1 level)", [sanal makineler](#amd-işlemciler-ve-sanal-makineler)). Böylece sizin
+düzenleyip derlemeniz gereken bir tablo kalmaz. 12.-14. nesil
 hibrit bir Intel işlemcide `HybridPM.kext`'i de ekler (aşağıda, "Hibrit Intel işlemciler").
 
 **Windows'ta** Windows için IntelXe Manager ya da `-efi.zip`'teki `IntelXe-EFI.ps1` 1. ve 3. maddeleri seçtiğiniz
@@ -553,6 +557,59 @@ denetleyin.
 **Kapatmak:** boot-args'a `-hpmoff` ekleyin ya da `Kernel > Add` kaydını `Enabled false` yapın. Bir sonraki yeniden başlatmaya
 kadar `sudo sysctl debug.hybridpm.hwp=0 debug.hybridpm.autonomous=0 debug.hybridpm.epp=-1 debug.hybridpm.eet_off=0`
 macOS'un kendi ayarlarını geri getirir.
+
+## AMD işlemciler ve sanal makineler
+
+**AMD işlemciler.** Sürücü işlemcinin üreticisine bağlı değil. Bir kullanıcı onu bir B570 ile Ryzen 5 5600 ve B550
+anakartta çalıştırıyor ([#1](https://github.com/yusufklncc/intel-gpu-macos-driver/issues/1)): macOS 26.7.3, SMBIOS
+MacPro7,1, EFI'nin geri kalanı her AMD hackintosh'taki gibi (AMD Vanilla çekirdek yamaları, Dortania'nın AMD
+ayarları). Bu anakartlarda yalnızca yuvanın kök portunun ACPI adı var; araçlar bunu karşılıyor (4. aşama, 2. adım:
+"adapted (3 levels)"). Windows için IntelXe Manager henüz AMD EFI'si oluşturmuyor: EFI'yi OpCore Simplify ya da
+Dortania rehberiyle hazırlayın, sonra 2. ve 4. aşamaları araçlarla her zamanki gibi yapın. HybridPM.kext yalnızca
+hibrit Intel işlemciler içindir.
+
+**Sanal makineler: macOS'a aktarılan bir kart.** Proje bunu denemedi; denerseniz lütfen bildirin. Sürücünün
+gerektirdikleri ve bir sanal makinenin bunları nasıl verebileceği, OVMF'li QEMU/KVM için (örneğin Proxmox VE):
+
+- **Ana makinenin işlemcisi önemli değil.** macOS, sanal makinenin verdiği işlemci modelini görür (örneğin
+  `Haswell-noTSX`), ana makineninkini değil. Kext'ler ve Metal sürücüsü, macOS 26'nın çalıştığı her işlemcide olandan
+  fazlasını istemez. AMD bir ana makine sorun değil.
+- **Kartın firmware'i monitörünü yakmalı.** IntelXeFB, kartın kendi UEFI firmware'inin (option ROM'undaki GOP)
+  açılışta kartın DisplayPort'unda kurduğu görüntüyü devralır. Sıfırdan bir mod kurmaz: o görüntü yoksa kartta ekran da,
+  hızlandırılmış masaüstü de olmaz. Sanal makinede: OVMF (UEFI), kart PCIe olarak (Proxmox: `pcie=1`) ROM'uyla
+  birlikte aktarılmış (`rombar=1`, varsayılan; ya da kartın ROM dökümüyle `romfile=`), monitör kartın DisplayPort'unda
+  ve sanal makinenin kendi sanal ekranı kapalı (Proxmox: `vga: none`); böylece OpenCore ve macOS kartta açılır. Önce
+  bunu denetleyin: OpenCore'un seçim ekranı o monitörde görünmeli.
+- **BAR2: en çok 1 GB.** macOS bir kartın bellek BAR'ının en çok 1 GB'ını eşler (2. aşama, `ResizeAppleGpuBars`).
+  Sanal makine, ana makinenin karta verdiği BAR boyutunu alır ve kartın sanal makinedeki kopyası yalnızca bu tek
+  boyutu sunar; bu yüzden sanal makinenin OpenCore'undaki `ResizeAppleGpuBars` bir şey değiştirmez. Ana makinenin
+  firmware'inde Resizable BAR açıksa BAR2 bütün VRAM'dir (Pro B50'de 16 GB). Sanal makine başlamadan önce ana makinede
+  1 GB yapın. Linux'ta: `echo 10 > /sys/bus/pci/devices/0000:BB:DD.F/resource2_resize` (10, 1 GB demek); o anda GPU'ya
+  bağlı bir sürücü olmamalı; ardından onu yeniden `vfio-pci`'ye bağlayın. Bir Proxmox hookscript'i bunu `pre-start`'ta
+  yapabilir. Resizable BAR'ı ana makinenin firmware'inde kapatmak 256 MB verir: çalışır, ama masaüstü tek başına
+  bunun çoğunu doldurur.
+- **Sanal makinenin yerleşimi için SSDT-ARCOFF.** Bir bilgisayarda tablo, kartın kendi PCIe anahtarını adlandırır.
+  Sanal makinede GPU, sanal makinenin kök portunun altında tek başına durur; anahtar ana makinede kalır. `efi.sh`'ı ya
+  da IntelXe Manager uygulamasının EFI sayfasını sanal makinenin içinde çalıştırın: bunu görüp tabloyu uyarlarlar.
+  - Sanal makinenin ACPI'si GPU'nun kendisini adlandırıyorsa tablo oraya yalnızca GPU'nun `_DSM`'sini ekler:
+    "adapted (0 levels)". QEMU 8.0 ve sonrası bir kök portun altındaki her aygıtı adlandırır; örneğin Proxmox'un ilk
+    aktarma portu (`00:1c.0`) için `\_SB.PCI0.SE0.S00`.
+  - Yalnızca kök portun adı varsa tablo GPU'yu onun altında tanımlar: "adapted (1 level)".
+  - **O sanal makinede QEMU'nun ACPI PCI hotplug'ını kapatın.** Açıkken (QEMU'nun 6.1'den beri q35 makineler için
+    varsayılanı) QEMU, bir kök portun altındaki her aygıta kendi `_DSM`'sini verir ve bir tablo ikincisini ekleyemez.
+    `efi.sh` bunu söyler ve tablo eklemez. Proxmox VE'de `/etc/pve/qemu-server/<vmid>.conf` dosyasına şu satırı
+    ekleyin: `args: -global ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off`.
+  - Elle: `SSDT-ARCOFF.dsl`'de `External` ve `Scope` satırlarına GPU'nun yolunu yazın ve `Device (BRG1)` ile
+    `Device (GFX0)`'ı çıkarın; `Scope`'un içinde yalnızca `Method (_DSM, ...)` kalsın.
+- **SMBIOS.** MacPro7,1, #1'deki AMD bilgisayarda çalışıyor ve sanal makinelerde de olağan seçim. iMacPro1,1 de yaygın.
+- **Gerisi sanal makinenin içinde 2.-4. aşamalar.** 2. aşamanın ayarları (`ResizeAppleGpuBars` orada bir şey yapmaz
+  ama zararı da yoktur), uygulamayla ya da `install.sh` ile 3. aşama, uygulamanın EFI sayfasıyla ya da `efi.sh` ile
+  4. aşama. Bir Windows sanal makinesindeki Windows için IntelXe Manager bunu macOS sanal makinesi için yapamaz:
+  okuduğu, Windows sanal makinesidir.
+- **Denetlenmemiş tahminler:** kartın GOP'unun OVMF altında çalışıp DisplayPort'u yakıp yakmadığı; GPU'nun sanal
+  makinenin içinden yeniden başlatmadan sonra temiz başlayıp başlamadığı (ekran karanlık kalırsa sanal makineyi tamamen
+  durdurup yeniden başlatın).
+- **Rapor:** sanal makinenin içindeki IntelXe Manager'dan bir tanılama raporu (Rapor sayfası, *Yönetici modu* açık).
 
 ## İsteğe bağlı: zink ile OpenGL
 

@@ -25,7 +25,7 @@
   }
  },
  "supported": {
-  "about": "The PCI devices (vendor 8086) this driver attaches to: the one list that every copy in the repository is checked against (tools/parity/devices.py; docs/design/DESIGN-platforms.md section 4). family: the kernel descriptor (kernel/IntelXe/xe_platform.cpp) that covers them, kernel_ids its id array. name: the card as messages name it; model: IntelXe.kext's 'model' property for it (the Metal device and the codecs take their names from it). tested: run on hardware by the project. gpu_test: what the app's GPU test (app/Sources/GPUTest.swift) expects of the card, generated into app/Sources/SupportedDevices.swift (python3 tools/parity/devices.py --write-swift): the FP32 compute rate in TFLOP/s and the VRAM copy bandwidth in GB/s it reaches (about), and the results at or above which the test says good / fair (below fair: bad); measured: false when the figures come from the specification, not from a run on the card; basis: where the figures come from.",
+  "about": "The PCI devices (vendor 8086) this driver attaches to: the one list that every copy in the repository is checked against (tools/parity/devices.py; docs/design/DESIGN-platforms.md section 4). family: the kernel descriptor (kernel/IntelXe/xe_platform.cpp) that covers them, kernel_ids its id array. name: the card as messages name it; model: IntelXe.kext's 'model' property for it (the Metal device and the codecs take their names from it). tested: run on hardware by the project. reported: for a card the project has not run, where a user reported it working (an issue, what ran, on what machine); the apps and docs call such a card 'works (reported by a user)', a card with neither 'untested'. gpu_test: what the app's GPU test (app/Sources/GPUTest.swift) expects of the card, generated into app/Sources/SupportedDevices.swift (python3 tools/parity/devices.py --write-swift): the FP32 compute rate in TFLOP/s and the VRAM copy bandwidth in GB/s it reaches (about), and the results at or above which the test says good / fair (below fair: bad); measured: false when the figures come from the specification, not from a run on the card; basis: where the figures come from.",
   "family": "BMG-G21",
   "kernel_ids": "kIdsBMGG21",
   "devices": [
@@ -46,6 +46,7 @@
     "name": "B570",
     "model": "Intel Arc B570 Graphics",
     "tested": false,
+    "reported": "issue #1 (2026-11): Metal 3, the desktop and a Metal compute test on 0.1.6 and 0.1.7, Ryzen 5 5600 + B550, MacPro7,1, macOS 26.7.3, one 2560x1440 DisplayPort monitor; diagnostics reports XR-F44C8E2D, XR-164F1A39",
     "gpu_test": {
      "measured": false,
      "basis": "From Intel's specification of the B570: 18 Xe2-cores x 8 vector engines x 16 FP32 lanes = 2304 lanes, x 2 FLOP per FMA x 2500 MHz graphics clock = 11.52 TFLOP/s; 10 GB GDDR6 at 19 Gbps on a 160-bit bus = 19 x 160 / 8 = 380 GB/s (peak; a copy reaches less). The good/fair limits are the B580's scaled by the ratio of the two cards' specifications: compute 11.52 / 13.67 (B580: 20 Xe2-cores, 2670 MHz), memory 380 / 456 (B580: 192-bit, 19 Gbps).",
@@ -91,7 +92,7 @@
    "id": "bmg",
    "short": "B570, other BMG",
    "title": "Xe2 dGPU: Battlemage B570, Pro B50/B60/B70 and the other BMG IDs",
-   "detail": "the other IDs of Linux INTEL_BMG_IDS (kernel/IntelXe/xe_probe_ids.inc kIdsBMG: E202-E223): B570 = 8086:E20C, Pro B60 = 8086:E211, Pro B50 = 8086:E212 (BMG-G21), Pro B70 = 8086:E223 (BMG-G31; Intel product pages). IntelXe.kext attaches to 8086:E20B, since 0.1.4 to 8086:E20C, and since 2026-11-13 to 8086:E211 and E212 (kernel/IntelXe/build.py IOPCIMatch; all three untested on hardware); to BMG-G31 only with the tester boot-arg -intelxe_allow_g31.",
+   "detail": "the other IDs of Linux INTEL_BMG_IDS (kernel/IntelXe/xe_probe_ids.inc kIdsBMG: E202-E223): B570 = 8086:E20C, Pro B60 = 8086:E211, Pro B50 = 8086:E212 (BMG-G21), Pro B70 = 8086:E223 (BMG-G31; Intel product pages). IntelXe.kext attaches to 8086:E20B, since 0.1.4 to 8086:E20C (reported working by a user, issue #1), and since 2026-11-13 to 8086:E211 and E212 (kernel/IntelXe/build.py IOPCIMatch; these two untested on hardware); to BMG-G31 only with the tester boot-arg -intelxe_allow_g31.",
    "caps": "bmg"
   },
   {
@@ -498,7 +499,7 @@
    ],
    "bmg": [
     "notyet",
-    "B570 (8086:E20C): matched since 0.1.4 (kernel/IntelXe/build.py IOPCIMatch, PR #2); Pro B60 (E211) and Pro B50 (E212): matched since 2026-11-13; none run on hardware; other BMG-G21 IDs: in the supported descriptor (kernel/IntelXe/xe_platform.cpp), not matched; BMG-G31 (E220-E223, Pro B70 = E223): matched, refused at start unless the tester boot-arg -intelxe_allow_g31 is set",
+    "B570 (8086:E20C): matched since 0.1.4 (kernel/IntelXe/build.py IOPCIMatch, PR #2), reported working by a user (issue #1: Metal 3 on 0.1.6/0.1.7, Ryzen 5 5600 + B550), not run by the project; Pro B60 (E211) and Pro B50 (E212): matched since 2026-11-13, not run on hardware; other BMG-G21 IDs: in the supported descriptor (kernel/IntelXe/xe_platform.cpp), not matched; BMG-G31 (E220-E223, Pro B70 = E223): matched, refused at start unless the tester boot-arg -intelxe_allow_g31 is set",
     ""
    ],
    "lnl": [

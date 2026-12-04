@@ -443,6 +443,20 @@ func selfTest() {
            "EFI page: a port without an ACPI name (AMD B550), three levels: \(three.cardText)")
     expect(EFIStatus(text: "card_acpi_path=none\n").cardText == "Neither the card's port nor the root port above it has an ACPI name",
            "EFI page: neither the port nor the root port named")
+    // a GPU passed through to a virtual machine (issue #15): no card switch, the GPU named by QEMU (0 levels) or only its
+    // root port (1 level); QEMU's ACPI PCI hotplug gives a named GPU a _DSM of its own
+    let vm0 = EFIStatus(text: "card_acpi_path=\\_SB.PCI0.SE0.S00#GPU\nssdt_package_names_card=adaptable\nssdt_levels=0\nvm_acpi_pcihp=no\n")
+    expect(vm0.vmGPU?.path == "\\_SB.PCI0.SE0.S00" && vm0.vmGPU?.address == nil && !vm0.threeLevels
+           && vm0.cardText == "GPU \\_SB.PCI0.SE0.S00 in a virtual machine (the table adds its _DSM there: the package's table adapted with 0 levels)",
+           "EFI page: a GPU in a VM named by its ACPI, zero levels: \(vm0.cardText)")
+    let vm1 = EFIStatus(text: "card_acpi_path=\\_SB.PCI0.SE0#GPU(0000)\nssdt_package_names_card=adaptable\nssdt_levels=1\n")
+    expect(vm1.vmGPU?.path == "\\_SB.PCI0.SE0" && vm1.vmGPU?.address == "00.0" && vm1.unnamedPort == nil
+           && vm1.cardText == "GPU 00.0 under \\_SB.PCI0.SE0 in a virtual machine (no ACPI name; the table declares it: the package's table adapted with 1 level)",
+           "EFI page: a GPU in a VM without an ACPI name, one level: \(vm1.cardText)")
+    let vmhp = EFIStatus(text: "card_acpi_path=\\_SB.PCI0.SE0.S00#GPU\nssdt_package_names_card=no\nssdt_levels=0\nvm_acpi_pcihp=yes\n")
+    expect(vmhp.cardText.hasPrefix("GPU \\_SB.PCI0.SE0.S00 in a virtual machine with ACPI PCI hotplug on"),
+           "EFI page: a GPU in a VM with QEMU's ACPI PCI hotplug: \(vmhp.cardText)")
+    expect(EFIStatus(text: "card_acpi_path=\\_SB.PC00.PEG1.PEGP\nssdt_levels=2\n").vmGPU == nil, "EFI page: a card on a real PC is not a VM's GPU")
 
     let facts = SystemFacts.probe()
     print("facts macOS \(facts.macOS), \(facts.architecture), card \(facts.hasCard), kext \(facts.kextLoaded), metal '\(facts.metalDevice)', sip '\(facts.sipText)', installed \(facts.installedVersion ?? "-"), zink \(facts.zinkInstalled)/\(facts.zinkGlobal)")

@@ -67,7 +67,7 @@ Güncellerken EFI'deki `IntelXe.kext`'i değiştirin.
 | Dosya | Ne için | Nerede açılmalı |
 |---|---|---|
 | `IntelXe-Manager-0.1.8.zip` | IntelXe Manager uygulaması (macOS 15 ve sonrası; EFI sayfası üç seviyeli SSDT-ARCOFF'u gösteriyor) | macOS |
-| `IntelXeManager-0.1.8-win-x64.zip` | Windows için IntelXe Manager: Windows'tan 2. ve 4. aşamalar, bilgisayarın denetimi, kurulum adımları, raporlar (artık üç seviyeli SSDT-ARCOFF ile) | Windows 10 ya da 11 (x64) |
+| `IntelXeManager-0.1.8-win-x64.zip` | Windows için IntelXe Manager: Windows'tan 2. ve 4. aşamalar, bilgisayarın denetimi, kurulum adımları, raporlar (artık üç seviyeli SSDT-ARCOFF, AMD işlemciler ve sanal makinelerle) | Windows 10 ya da 11 (x64) |
 | `intel-gpu-macos-driver-0.1.8-tahoe.zip` | macOS 26 Tahoe | macOS |
 | `intel-gpu-macos-driver-0.1.8-sequoia.zip` | macOS 15 Sequoia (aynı kaynaklar; Sequoia'da yeniden denenmedi) | macOS |
 | `intel-gpu-macos-driver-0.1.8-efi.zip` | OpenCore parçaları: `IntelXe.kext`, `SSDT-ARCOFF`, `HybridPM.kext` (isteğe bağlı), `IntelXe-EFI.ps1` ve `efi-rules.json` | herhangi bir sistem |
@@ -77,10 +77,11 @@ Güncellerken EFI'deki `IntelXe.kext`'i değiştirin.
 
 0.1.8 için yeniden derlenenler: `IntelXe.kext`, `IntelXeFB.kext`, Metal sürücüsü (iki kopyası da) ve shader çeviricisi
 (nullmoth 3.0/3.1, Spotlight düzeltmesi), Mesa'nın Vulkan sürücüsü (`0110` yaması, Chromium'un GPU sandbox'ı),
-`NMXAccel.kext` (yeni tanılamalar, isteğe bağlı bir sunum anahtarı), IntelXe Manager (macOS ve Windows: üç seviyeli SSDT-ARCOFF; macOS: rapor
-düzeltmeleri); `efi.sh` ve `IntelXe-EFI.ps1` de bununla değişti. Değişmeyen kaynaklardan yalnızca sürüm numarası için
-yeniden derlenen: `HybridPM.kext`. 0.1.7'dekilerle aynı dosyalar: `NMXAGDC.kext`, video eklentileri ve FFmpeg (her
-paketteki `SOURCES.md` bütün ikili dosyaları listeliyor).
+`NMXAccel.kext` (yeni tanılamalar, isteğe bağlı bir sunum anahtarı), `HybridPM.kext` (Lunar Lake, PR #13), IntelXe
+Manager (macOS ve Windows: üç seviyeli SSDT-ARCOFF ve Core Ultra 200S/200V için HybridPM; macOS: rapor düzeltmeleri;
+Windows: AMD işlemciler ve sanal makineler); `efi.sh` ve `IntelXe-EFI.ps1` de bununla değişti. 0.1.7'dekilerle aynı
+dosyalar: `NMXAGDC.kext`, video eklentileri, FFmpeg ve `SSDT-ARCOFF.aml` (her paketteki `SOURCES.md` bütün ikili
+dosyaları ve nereden geldiklerini listeliyor).
 
 Sağlama toplamları: `intel-gpu-macos-driver-0.1.8.sha256`, projenin anahtarıyla
 `intel-gpu-macos-driver-0.1.8.sha256.sig` içinde imzalı; Windows uygulamasının zip'ini ve tarama belleği görüntüsünü
@@ -142,6 +143,26 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
   Apple'ın kendi sürücüsünde çalıştı (`user/tests/metal/mtl4_e2e.m`); B580'de henüz çalışmadı.
 - `efi.sh`, `IntelXe-EFI.ps1` ve IntelXe Manager: kartın upstream portunun ACPI adı olmayan anakartlarda `SSDT-ARCOFF`
   yoktu (B550, issue #1, yukarıda). `efi.sh` ayrıca tablomuz yüklü olup yazdığı EFI'de olmadığında da onu tanıyor.
+
+### Diğer değişiklikler
+
+- **HybridPM: Lunar Lake.** `HybridPM.kext` artık Lunar Lake'i (Core Ultra 200V, model 0xBD) destekliyor: P
+  çekirdekleri 86,957 MHz'lik birimlerle sayıyor (Linux'un `HYBRID_SCALING_FACTOR_LNL`'i), MSR okumaları da
+  `_rdmsr_carefully` ile korunuyor. `@yuanshuai2017`'ye teşekkürler (PR #13, bir Core Ultra 5 228V'de denendi).
+- **EFI araçlarında HybridPM.** `efi.sh`, `IntelXe-EFI.ps1` ve IntelXe Manager (macOS ve Windows) `HybridPM.kext`'i hiçbir
+  Core Ultra'ya eklemiyordu. Artık Core Ultra 200S masaüstü (Arrow Lake) ve 200V (Lunar Lake) işlemcilere ekliyorlar:
+  işlemcinin gerçek modelini okuyabildikleri yerde ona bakarak (Windows'ta; macOS'ta OpenCore'un `Cpuid1Data`'sı onu
+  değiştirmiyorsa), yoksa adına bakarak (K, KF, F, T harfli ya da harfsiz Core Ultra 2xx ve 2xxV). Öteki Core Ultra
+  modellerine hâlâ dokunulmuyor.
+- **Windows uygulaması.** Kart denetimi bulduğu kartın adını söylüyor (bir Pro B50'ye B570'ten söz ediliyordu); B570
+  bir kullanıcının bildirdiğine göre çalışan kart olarak görünüyor. AMD işlemci artık EFI oluşturma dışındaki kurulum
+  adımlarını engellemiyor (EFI oluşturucu yalnızca Intel işlemciler için EFI yapıyor; başka yolla yapılmış bir EFI'yle
+  kalan adımlar sürüyor). Sanal makinede uygulama bunu söylüyor (CPUID'nin hipervizör biti, sistemin üreticisi ve
+  modeli) ve rehberin sanal makine notlarını gösteriyor.
+- **`efi.sh`: sanal makineler.** GPU bir sanal makineye geçirildiğinde `SSDT-ARCOFF` sanal makinenin düzenine
+  uyarlanıyor: GPU'nun kendisi QEMU tarafından adlandırılmışsa sıfır, yalnızca kök portu adlandırılmışsa bir seviye;
+  iasl'ın derlediğiyle bayt bayt aynı. QEMU'nun ACPI PCI hotplug'ı açıksa tablo eklemiyor ve onu kapatan ayarı
+  söylüyor. Kurulum rehberinde ve sitede yeni bir bölüm var: *AMD işlemciler ve sanal makineler* (issue #15).
 
 ### Geliştiriciler için
 
@@ -210,11 +231,17 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
 - Ölçülüp olduğu gibi bırakılanlar: GuC düşük gecikme ipucu varsayılan olarak kapalı kalıyor, `ANV_UFENCE` isteğe bağlı
   kalıyor (ikisi de 0.1.7'nin yığınında Geekbench 7 OpenCL'i değiştirmedi); Zink'in descriptor buffer'ları ile
   descriptor set'leri ANV'de artık aynı maliyette (`docs/design/DESIGN-zink-gpu-gap.md`, 7. bölüm).
+- GGTT yazmaları (Linux'la aynı, varsayılan olarak açık; B580'de henüz çalışmadı): BMG-G21'de (grafik 20.01)
+  Wa_22019338487, Linux'un `xe_ggtt.c`'si gibi: işlemcinin her 1100 GGTT girdisi yazmasından sonra `IntelXe.kext`
+  birincil GT'nin `GMD_ID`'sine boş bir yazma yapıyor; böylece GPU yenilerini almadan önce girdi yazmalarını
+  tamamlıyor. `IntelXeFB.kext`'in girdileri de aynı sayaçta sayılıyor. `debug.intelxe.ggtt_wa=0` (ya da
+  `-intelxe_noggttwa` boot-arg'ı) A/B testleri için kapatır; `debug.intelxe.stats` yazmaları sayar. Host testi
+  `kernel/IntelXe/tests/ggttwa_test.cpp`; ayrıntılar `kernel/README.md`'de.
 
 ### Bilinen sorunlar
 
-- **Bu sürüm B580'de paket olarak:** TODO (sürüm adayı koşusu). Kamera önizlemesi, Metal 4, gecikme, sunum yolu ve
-  ölçeklenmiş mod değişiklikleri B580'de henüz çalışmadı.
+- **Bu sürüm B580'de paket olarak:** TODO (sürüm adayı koşusu). Kamera önizlemesi, Metal 4, gecikme, sunum yolu,
+  ölçeklenmiş mod ve GGTT değişiklikleri B580'de henüz çalışmadı.
 - **Safari açıkken daha seyrek bir GPU hatası hâlâ açık:** 17 Kasım'da sürüm adayının çekirdek sürücüsü, Safari
   açıkken Geekbench 7 OpenCL sırasında başka bir uygulamanın işinde yine `MEMORY_CAT_ERROR`'lar aldı, bazıları bir GPU
   sıfırlamasıyla: yaklaşık 45 koşunun 4'ünde (0.1.7: 6 koşunun 5'i). Yukarıda düzeltilen hatanın örüntüsüne uymuyor
@@ -252,5 +279,6 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
 ### Teşekkürler
 
 - 0.1.7'yi test edip issue #8 ve #9 düzeltmelerini doğruladığı için `@mydogbro-beep`'e.
+- HybridPM'in Lunar Lake desteği için `@yuanshuai2017`'ye (PR #13).
 - Her sürümde olduğu gibi: nullmoth (NullMoth Systems), metal2vulkan (Anees Iqbal), Linux `xe` ve i915, Mesa, FFmpeg,
   Emil J. Tywoniak'ın Xe2 VDEnc çalışması ve Lilu (acidanthera); README'ye bakın.

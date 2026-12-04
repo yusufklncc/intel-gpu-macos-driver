@@ -63,7 +63,7 @@ update.
 | File | For | Unpack on |
 |---|---|---|
 | `IntelXe-Manager-0.1.8.zip` | the IntelXe Manager app (macOS 15 or later; its EFI page shows the three-level SSDT-ARCOFF) | macOS |
-| `IntelXeManager-0.1.8-win-x64.zip` | IntelXe Manager for Windows: stages 2 and 4 from Windows, a check of the PC, the setup steps, reports (now with the three-level SSDT-ARCOFF) | Windows 10 or 11 (x64) |
+| `IntelXeManager-0.1.8-win-x64.zip` | IntelXe Manager for Windows: stages 2 and 4 from Windows, a check of the PC, the setup steps, reports (now with the three-level SSDT-ARCOFF, AMD CPUs and virtual machines) | Windows 10 or 11 (x64) |
 | `intel-gpu-macos-driver-0.1.8-tahoe.zip` | macOS 26 Tahoe | macOS |
 | `intel-gpu-macos-driver-0.1.8-sequoia.zip` | macOS 15 Sequoia (same sources; not re-tested on Sequoia) | macOS |
 | `intel-gpu-macos-driver-0.1.8-efi.zip` | the OpenCore pieces: `IntelXe.kext`, `SSDT-ARCOFF`, `HybridPM.kext` (optional), `IntelXe-EFI.ps1` and `efi-rules.json` | any system |
@@ -73,9 +73,10 @@ update.
 
 Rebuilt for 0.1.8: `IntelXe.kext`, `IntelXeFB.kext`, the Metal driver (both copies) and the shader translator (nullmoth
 3.0/3.1, the Spotlight fix), Mesa's Vulkan driver (patch `0110`, Chromium's GPU sandbox), `NMXAccel.kext` (new
-diagnostics, an opt-in present switch), IntelXe Manager (macOS and Windows: the three-level SSDT-ARCOFF; macOS: the report fixes); `efi.sh` and
-`IntelXe-EFI.ps1` changed with it. Rebuilt from unchanged sources for its version: `HybridPM.kext`. The same files as in
-0.1.7: `NMXAGDC.kext`, the video plug-ins and FFmpeg (`SOURCES.md` in each package lists every binary).
+diagnostics, an opt-in present switch), `HybridPM.kext` (Lunar Lake, PR #13), IntelXe Manager (macOS and Windows: the
+three-level SSDT-ARCOFF and HybridPM for Core Ultra 200S/200V; macOS: the report fixes; Windows: AMD CPUs and virtual
+machines); `efi.sh` and `IntelXe-EFI.ps1` changed with it. The same files as in 0.1.7: `NMXAGDC.kext`, the video
+plug-ins, FFmpeg and `SSDT-ARCOFF.aml` (`SOURCES.md` in each package lists every binary and where it comes from).
 
 Checksums: `intel-gpu-macos-driver-0.1.8.sha256`, signed with the project's key in
 `intel-gpu-macos-driver-0.1.8.sha256.sig`; it lists the Windows app's zip and the probe stick's image too. Install
@@ -134,6 +135,25 @@ first.
   (`user/tests/plugin/m4_host.m`) and run on Apple's own driver (`user/tests/metal/mtl4_e2e.m`); not yet run on the B580.
 - `efi.sh`, `IntelXe-EFI.ps1` and IntelXe Manager: no `SSDT-ARCOFF` on boards whose card upstream port has no ACPI
   name (B550, issue #1, above). `efi.sh` also recognises our table when it is loaded but not in the EFI it writes to.
+
+### Other changes
+
+- **HybridPM: Lunar Lake.** `HybridPM.kext` now supports Lunar Lake (Core Ultra 200V, model 0xBD): its P-cores count
+  in 86.957 MHz units (Linux's `HYBRID_SCALING_FACTOR_LNL`), and its MSR reads are guarded with `_rdmsr_carefully`.
+  Thanks to `@yuanshuai2017` (PR #13, tested on a Core Ultra 5 228V).
+- **HybridPM in the EFI tools.** `efi.sh`, `IntelXe-EFI.ps1` and IntelXe Manager (macOS and Windows) left out
+  `HybridPM.kext` on every Core Ultra. They now add it on Core Ultra 200S desktop CPUs (Arrow Lake) and 200V (Lunar
+  Lake): by the CPU's model where they read the real one (Windows; macOS when OpenCore's `Cpuid1Data` does not replace
+  it), otherwise by its name (Core Ultra 2xx with K, KF, F, T or no letter, and 2xxV). Other Core Ultra models are still
+  left alone.
+- **The Windows app.** The card check names the card it found (a Pro B50 was told about the B570), and the B570 shows
+  as working by a user's report. An AMD CPU no longer blocks the setup steps other than building the EFI (the EFI
+  builder makes EFIs for Intel CPUs only; with an EFI made another way the rest goes on). In a virtual machine the app
+  says so (CPUID's hypervisor bit, the system's maker and model) and points to the guide's notes on virtual machines.
+- **`efi.sh`: virtual machines.** With the GPU passed through to a VM, `SSDT-ARCOFF` is adapted to the VM's layout:
+  the GPU named by QEMU (no level) or only its root port named (one level), byte for byte what iasl builds; with
+  QEMU's ACPI PCI hotplug on, it adds no table and says which setting turns it off. The install guide and the site
+  have a new section, *AMD CPUs and virtual machines* (issue #15).
 
 ### For developers
 
@@ -194,11 +214,17 @@ first.
 - Measured and left as they are: the GuC low-latency hint stays off by default and `ANV_UFENCE` stays opt-in (neither
   moved Geekbench 7 OpenCL on 0.1.7's stack); Zink's descriptor buffers and descriptor sets now cost the same on ANV
   (`docs/design/DESIGN-zink-gpu-gap.md`, section 7).
+- GGTT writes (Linux parity, on by default; not yet run on the B580): Wa_22019338487 on BMG-G21 (graphics 20.01), as
+  Linux's `xe_ggtt.c`: after every 1100 CPU writes of GGTT entries, `IntelXe.kext` makes a dummy write to the primary
+  GT's `GMD_ID`, so the GPU completes the entry writes before it takes more; `IntelXeFB.kext`'s entries count in the
+  same counter. `debug.intelxe.ggtt_wa=0` (or the boot-arg `-intelxe_noggttwa`) turns it off for A/B tests;
+  `debug.intelxe.stats` counts the writes. Host test `kernel/IntelXe/tests/ggttwa_test.cpp`; details in
+  `kernel/README.md`.
 
 ### Known issues
 
 - **This release on the B580 as a package:** TODO (release candidate run). The camera preview, Metal 4, latency,
-  present-path and scaled-mode changes have not yet run on the B580.
+  present-path, scaled-mode and GGTT changes have not yet run on the B580.
 - **A rarer GPU fault with Safari open is still open:** on 17 November the release candidate's kernel driver still met
   `MEMORY_CAT_ERROR`s during Geekbench 7 OpenCL with Safari open, in another app's work, some with a GPU reset: about 4
   of 45 runs (0.1.7: 5 of 6 runs). It does not follow the pattern of the fault fixed above (no invalidation in the
@@ -232,5 +258,6 @@ first.
 ### Credits
 
 - `@mydogbro-beep` for testing 0.1.7 and confirming the fixes for issues #8 and #9.
+- `@yuanshuai2017` for HybridPM's Lunar Lake support (PR #13).
 - As in every release: nullmoth (NullMoth Systems), metal2vulkan (Anees Iqbal), Linux `xe` and i915, Mesa, FFmpeg,
   Emil J. Tywoniak's Xe2 VDEnc work and Lilu (acidanthera); see the README.

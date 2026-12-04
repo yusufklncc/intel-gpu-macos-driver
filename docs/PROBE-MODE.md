@@ -142,7 +142,8 @@ the live USB of step 1. The boot-arg takes the id as it is, for example `xeprobe
   the watchdog (a panic naming the step) or the breadcrumb.
 - Two Lunar Lake workarounds are applied as in Linux:
   - Wa_15015404425: the dummy writes before reads, described above;
-  - Wa_22019338487: a GMD_ID write on the media GT after every 63 GGTT entry writes, in stages 3 and 9.
+  - Wa_22019338487: a GMD_ID write on the media GT after every 63 GGTT entry writes, in stages 3 and 9 (on BMG-G21,
+    graphics 20.01, the same on the primary GT every 1100 writes, as IntelXe does; `debug.intelxe.ggtt_wa=0` turns both off).
 
   Others are not:
   - the Xe2_LPG/LPM register workarounds and tunings (as on every family);

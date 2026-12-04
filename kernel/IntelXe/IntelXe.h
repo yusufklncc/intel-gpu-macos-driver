@@ -432,6 +432,9 @@ void xeIrqFilter();                            // dispatchlat: the MSI filter ro
 int xeWaitLatString(char *b, size_t len);     // dispatchlat: debug.intelxe.waitlat_stats
 extern int gIrqWake, gSyncSpinUs;             // dispatchlat: debug.intelxe.irq_wake, sync_spin_us (xe_waitlat.h)
 extern bool gIrqFilterOn;                     // dispatchlat: the filter interrupt source is installed (opt-in, irqInit)
+int xeGgttWaString(char *out, size_t len);    // ggttwa: the Wa_22019338487 line of debug.intelxe.stats (IntelXe.cpp)
+void xeGgttPteWriteFb(volatile uint8_t *regs, uint32_t ggtt, uint64_t pte);   // ggttwa: "intelxeGgttPteWriter"
+extern int gGgttWa;                           // ggttwa: debug.intelxe.ggtt_wa (1 default, -intelxe_noggttwa: 0)
 void xeShutdown();
 void intelxeCrumb(const char *stage);   // NVRAM "intelxe-shutdown" = stage, synced at once (IntelXe.cpp)
 void xeRequestGtReset();

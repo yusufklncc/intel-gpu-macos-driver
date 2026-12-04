@@ -343,7 +343,7 @@ B580 or B570 found" message.
   | `xe_wa.c:762` lrc_was Wa_14021490052 | `FF_MODE` mesh autostrip, `VFLSKPD` | `gFfMode`, render LRC |
   | `xe_tuning.c:176` lrc_tunings "vs hit max value" | `FF_MODE` `VS_HIT_MAX_VALUE` 0x3f | `gFfMode` |
   | `xe_wa_oob.rules:23,26` Wa_18024947630, Wa_16022287689 | GuC WA KLVs (`xe_guc_ads.c:331,334`) | `loadGuc` KLVs |
-  | `xe_wa_oob.rules:32` Wa_22019338487 | GGTT/MERT frequency caps during probe and L2 flush | not applied (as on G21) |
+  | `xe_wa_oob.rules:32` Wa_22019338487 | GMD_ID dummy write every 1100 GGTT entry writes (`xe_ggtt.c:184-215`); GGTT/MERT frequency caps during probe and L2 flush | the GGTT counter by GMD_ID, 20.01 only (`xe_ggttwa.h`, `debug.intelxe.ggtt_wa`); the caps not applied (as on G21) |
   | `xe_wa_oob.rules:34` Wa_16023588340 | 28 PAT entries (`xe_pat.c:638` `== 2001`), L2 for host VRAM, CLOS3, L2 flush, display flush | `patEntries` 28, `bringUp`, `l2Flush`, IntelXeFB |
 
   On a 20.02 part Linux would expose 32 PAT entries and skip the L2/CLOS3 setup. If the tester's GMD_ID (step 1 of the

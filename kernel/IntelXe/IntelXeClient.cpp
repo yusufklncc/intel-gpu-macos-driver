@@ -269,6 +269,11 @@ struct IntelXeDisplayIrq {
 //                       of its ranges itself, as now
 //   "intelxeGgttFree"      p1 = the range's GGTT address (uintptr_t)
 // Return kIOReturnNotReady before the GPU's first bring-up (no VRAM manager yet), kIOReturnNoSpace when full.
+//   "intelxeGgttPteWriter" p1 = IntelXeGgttPteWriter (ggttwa): `write` out, the function IntelXeFB writes each of its GGTT
+//                       entries with, through its own BAR0 mapping (regs = BAR0's virtual address). It writes the entry
+//                       and counts it with IntelXe's own for Wa_22019338487 (xe_ggttwa.h): one counter per GGTT, as
+//                       Linux's xe_ggtt access_count. Callable from any thread, with spinlocks held, not from a
+//                       primary interrupt. The function lives in IntelXe.kext, which IntelXeFB never outlives.
 struct IntelXeDispVram {
 	uint32_t version;   // 1
 	uint32_t flags;
@@ -281,6 +286,10 @@ struct IntelXeGgttRange {
 	uint32_t flags;
 	uint64_t size, align;
 	uint32_t ggtt;      // in with flags bit 0, else out
+};
+struct IntelXeGgttPteWriter {
+	uint32_t version;   // 1
+	void (*write)(volatile uint8_t *regs, uint32_t ggtt, uint64_t pte);   // out
 };
 
 // "intelxePowerEvent" p1 = IntelXePowerEvent: IntelXeFB's power-transition handler (handler nullptr unregisters; once that returns,
@@ -391,6 +400,12 @@ IOReturn IntelXe::callPlatformFunction(const OSSymbol *fn, bool wait, void *p1, 
 		if (!r || r->version != 1) return kIOReturnBadArgument;
 		const int err = xeDispGgttAlloc(r->size, r->align, r->flags & 1, &r->ggtt);
 		return !err ? kIOReturnSuccess : err == ENOSPC ? kIOReturnNoSpace : err == EBUSY ? kIOReturnBusy : kIOReturnBadArgument;
+	}
+	if (fn && fn->isEqualTo("intelxeGgttPteWriter")) {   // ggttwa
+		auto *r = static_cast<IntelXeGgttPteWriter *>(p1);
+		if (!r || r->version != 1) return kIOReturnBadArgument;
+		r->write = xeGgttPteWriteFb;
+		return kIOReturnSuccess;
 	}
 	if (fn && fn->isEqualTo("intelxeGgttFree"))
 		return xeDispGgttFree((uint32_t)(uintptr_t)p1) ? kIOReturnNotFound : kIOReturnSuccess;

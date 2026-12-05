@@ -112,6 +112,7 @@ typedef struct { void *rp; void *pipe; void *layout; int has_depth; uint32_t dfm
 void nvmtl_vk_pipeline_destroy(nvk_pipeline *p);
 typedef struct { void *pool; nvk_buffer stage; } nvk_queue;
 #include "nvmtl_sampler_desc.h"
+#include "nvmtl_isync_list.h"
 typedef struct { void *s; int linear, repeat; float lod_min, lod_max; nvmtl_sampler_desc desc; int full_state; } nvk_sampler;
 typedef struct { void *pool, *set; } nvk_setref;
 typedef struct {
@@ -183,7 +184,7 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                  /* implicit IOSurface sync (nvmtl_vk_isync): the surfaces this submission writes or reads, whose fences it
                     waits for on the GPU (imported) and to which its own fence is attached after the submit; and a call
                     made right after that attach, on the submitting thread (publication at submission) */
-                 uint32_t isync_sid[8]; uint8_t isync_write[8]; unsigned n_isync;
+                 nvmtl_isync_list isync;
                  void (*on_submit)(void *ctx); void *on_submit_ctx;
                  void *db;   /* descriptor-buffer model: this command buffer's descriptor ring and shadow (nvmtl_dbstate) */
                  /* vertex and index buffers last bound in VkCommandBuffer vbc_cb / ibc_cb (stage 1d): a draw whose binding did

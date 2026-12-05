@@ -8752,6 +8752,7 @@ static void nvmtl_vk_cmd_retire_asq(nvk_cmdbuf *c);
 static void nvmtl_cmd_retire(nvk_cmdbuf *c)
 {
     free(c->fo_chk); c->fo_chk = NULL;   /* NVMTL_FETCH_OVERLAP diagnostic */
+    nvmtl_isync_free(&c->isync);
     if (c->life_live) { c->life_live = 0; atomic_fetch_sub(&g_cb_live, 1); }
     if (c->sparse) { nvmtl_sparse_batch_free((nvmtl_sparse_batch *)c->sparse); c->sparse = NULL; }   /* never submitted */
     nvmtl_gpt_retire(c->cb);
@@ -9004,7 +9005,8 @@ void nvmtl_vk_fence_reset_spent(void)
    on every import) and waits for them in the kernel's job queue, then attaches its own fence. NVMTL_IMPLICIT_SYNC=0, an
    older kernel (no INTELXE_CAP_SURFACE_FENCES), or a Mesa without the entry points: the CPU-side ordering (fix19). */
 static VkSemaphore g_isync_sem;
-static _Atomic unsigned long long g_isync_attached, g_isync_waited, g_isync_waits_added, g_isync_notready, g_isync_fail;
+static _Atomic unsigned long long g_isync_attached, g_isync_waited, g_isync_waits_added, g_isync_notready, g_isync_fail, g_isync_dropped;
+static _Atomic unsigned g_isync_peak;
 int nvmtl_vk_isync(void)
 {
     static int on = -1;
@@ -9039,9 +9041,13 @@ int nvmtl_vk_isync(void)
 int nvmtl_vk_cmd_surface_use(nvk_cmdbuf *c, uint32_t sid, int write)
 {
     if (!c || !sid || !nvmtl_vk_isync()) return -1;
-    for (unsigned i = 0; i < c->n_isync; i++) if (c->isync_sid[i] == sid) { c->isync_write[i] |= write ? 1 : 0; return 0; }
-    if (c->n_isync >= 8) return -1;
-    c->isync_sid[c->n_isync] = sid; c->isync_write[c->n_isync++] = write ? 1 : 0;
+    if (nvmtl_isync_add(&c->isync, sid, write) != 0) {
+        if (atomic_fetch_add(&g_isync_dropped, 1) < 8)
+            nvlog("implicit sync: failed to record surface %u (n=%u) - fence dropped", sid, c->isync.n);
+        return -1;
+    }
+    unsigned prev = atomic_load_explicit(&g_isync_peak, memory_order_relaxed);
+    while (c->isync.n > prev && !atomic_compare_exchange_weak_explicit(&g_isync_peak, &prev, c->isync.n, memory_order_relaxed, memory_order_relaxed)) {}
     return 0;
 }
 int nvmtl_vk_surface_cpu_wait(uint32_t sid, int writer, unsigned timeout_ms)
@@ -9055,10 +9061,12 @@ int nvmtl_vk_surface_cpu_wait(uint32_t sid, int writer, unsigned timeout_ms)
 static uint64_t nvmtl_isync_import(nvk_cmdbuf *c)
 {
     uint64_t wait = 0;
-    for (unsigned i = 0; i < c->n_isync; i++) {
+    const uint32_t *sids = nvmtl_isync_sids(&c->isync);
+    const uint8_t *writes = nvmtl_isync_writes(&c->isync);
+    for (unsigned i = 0; i < c->isync.n; i++) {
         uint64_t w = 0; uint32_t n = 0;
-        const VkResult r = panv_surf_import(g_dev, g_isync_sem, c->isync_sid[i], c->isync_write[i] ? 2u : 1u, &w, &n);
-        if (r != VK_SUCCESS) { if (atomic_fetch_add(&g_isync_fail, 1) < 8) nvlog("implicit sync: import for surface %u -> %d - not waited for", c->isync_sid[i], r); continue; }
+        const VkResult r = panv_surf_import(g_dev, g_isync_sem, sids[i], writes[i] ? 2u : 1u, &w, &n);
+        if (r != VK_SUCCESS) { if (atomic_fetch_add(&g_isync_fail, 1) < 8) nvlog("implicit sync: import for surface %u -> %d - not waited for", sids[i], r); continue; }
         if (n) { atomic_fetch_add(&g_isync_waits_added, n); if (w > wait) wait = w; }
     }
     if (wait) atomic_fetch_add(&g_isync_waited, 1);
@@ -9067,21 +9075,24 @@ static uint64_t nvmtl_isync_import(nvk_cmdbuf *c)
 /* After the submit: c's fence becomes the newest writer (or a reader) of its surfaces. */
 static void nvmtl_isync_attach(nvk_cmdbuf *c, VkFence fence)
 {
-    for (unsigned i = 0; i < c->n_isync; i++) {
+    const uint32_t *sids = nvmtl_isync_sids(&c->isync);
+    const uint8_t *writes = nvmtl_isync_writes(&c->isync);
+    for (unsigned i = 0; i < c->isync.n; i++) {
         VkResult r;
         for (int tries = 0; ; tries++) {   /* the driver submits at once; VK_NOT_READY (no fence yet) would be a deferred submit */
-            r = panv_surf_attach(g_dev, fence, VK_NULL_HANDLE, 0, c->isync_sid[i], c->isync_write[i] ? 1u : 2u);
+            r = panv_surf_attach(g_dev, fence, VK_NULL_HANDLE, 0, sids[i], writes[i] ? 1u : 2u);
             if (r != VK_NOT_READY || tries >= 200) break;
             if (!tries) atomic_fetch_add(&g_isync_notready, 1);
             usleep(50);
         }
         if (r == VK_SUCCESS) atomic_fetch_add(&g_isync_attached, 1);
-        else if (atomic_fetch_add(&g_isync_fail, 1) < 8) nvlog("implicit sync: attach to surface %u -> %d - its readers will not wait for it", c->isync_sid[i], r);
+        else if (atomic_fetch_add(&g_isync_fail, 1) < 8) nvlog("implicit sync: attach to surface %u -> %d - its readers will not wait for it", sids[i], r);
     }
     const unsigned long long n = atomic_load(&g_isync_attached);
     if (n && (n == 1 || n % 20000 == 0))
-        nvlog("implicit sync: %llu fences attached, %llu submissions waited on the GPU for %llu imported fences, %llu not ready at once, %llu failures",
-              n, atomic_load(&g_isync_waited), atomic_load(&g_isync_waits_added), atomic_load(&g_isync_notready), atomic_load(&g_isync_fail));
+        nvlog("implicit sync: %llu fences attached (peak %u/cmd, dropped %llu), %llu submissions waited on the GPU for %llu imported fences, %llu not ready at once, %llu failures",
+              n, atomic_load_explicit(&g_isync_peak, memory_order_relaxed), atomic_load(&g_isync_dropped),
+              atomic_load(&g_isync_waited), atomic_load(&g_isync_waits_added), atomic_load(&g_isync_notready), atomic_load(&g_isync_fail));
 }
 int nvmtl_vk_submit_wait_at(nvk_cmdbuf *c, const char *who)
 {
@@ -9164,7 +9175,7 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
     }
     cbs[ncb++] = c->cb;
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, ncb, cbs, 0, NULL };
-    const int isync = c->n_isync && nvmtl_vk_isync();
+    const int isync = c->isync.n && nvmtl_vk_isync();
     uint64_t isync_wait = isync ? nvmtl_isync_import(c) : 0;
     /* NVMTL_SPARSE_TEXTURES: the tile binds this recording carries go first, ordered after every earlier submission, and
        it waits for them (as later submissions do until they are seen done): nvmtl_sparse_vk.c */

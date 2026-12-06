@@ -146,8 +146,13 @@ enum : uint32_t {
 	kXeCtxContextControl = 0x02 + 1, kXeCtxRingHead = 0x04 + 1, kXeCtxBbPerCtxPtr = 0x12 + 1, kXeCtxCsIndirectCtx = 0x14 + 1,
 	kXeCtxTimestamp = 0x22 + 1, kXeCtxTimestampUdw = 0x24 + 1,
 };
-// CTX_CTRL_INHIBIT_SYN_CTX_SWITCH (bit 0) enabled, CTX_CTRL_ENGINE_CTX_RESTORE_INHIBIT (bit 3) disabled (masked)
-static constexpr uint32_t kXeCtxCtrlFromDefault = (1u << 3 | 1u) << 16 | 1u;
+// CTX_CTRL_INHIBIT_SYN_CTX_SWITCH (bit 3) enabled, CTX_CTRL_ENGINE_CTX_RESTORE_INHIBIT (bit 0) disabled (masked).
+// regs/xe_engine_regs.h: CTX_CTRL_INHIBIT_SYN_CTX_SWITCH REG_BIT(3), CTX_CTRL_ENGINE_CTX_RESTORE_INHIBIT REG_BIT(0).
+// catnight fix: waaudit c8b906a had the two bit numbers swapped (value bit 0 = RESTORE_INHIBIT set, bit 3 cleared), so a
+// context copied from the golden image still skipped the restore at its first switch-in and ran without
+// INHIBIT_SYN_CTX_SWITCH, which Linux always sets (set_context_control; a default-LRC copy keeps the saved value).
+static constexpr uint32_t kXeCtxCtrlRestoreInhibit = 1u << 0, kXeCtxCtrlInhibitSyn = 1u << 3;
+static constexpr uint32_t kXeCtxCtrlFromDefault = (kXeCtxCtrlInhibitSyn | kXeCtxCtrlRestoreInhibit) << 16 | kXeCtxCtrlInhibitSyn;
 // set_context_control for an empty image (both enabled)
 static constexpr uint32_t kXeCtxCtrlEmpty = (1u << 3 | 1u) << 16 | (1u << 3 | 1u);
 static inline void xeLrcFromDefault(uint32_t *regs) {

@@ -256,8 +256,9 @@ default state, the whitelist, MOCS, PAT, the GuC KLVs and flags, and the OOB rul
 ## 10. Night test (hk)
 
 1. Boot with defaults:
-   - log "golden context class 0: recorded (Wa_14019789679: SVG state)" and the saved CONTEXT_CONTROL (expect bit 3
-     clear);
+   - log "golden context class 0: recorded (Wa_14019789679: SVG state)" and the saved CONTEXT_CONTROL (low half: bit 0
+     ENGINE_CTX_RESTORE_INHIBIT, bit 3 INHIBIT_SYN_CTX_SWITCH; informational, `default_lrc` writes its own value:
+     bit 3 set, bit 0 clear; catnight fixed the swapped bits of c8b906a);
    - IntelXeFB "display WA state:" values;
    - FUSE4 in `debug.intelxe.stats`.
 2. `sysctl debug.intelxe.default_lrc=1`, then start WindowServer clients (new contexts):

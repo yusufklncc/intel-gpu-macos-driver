@@ -8,7 +8,7 @@
 //      sub-opcode per instruction, xe_lrc.c's num_dw), walked as the command streamer parses it (3D length field + 2),
 //      the DRAWING_RECTANGLE -> _FAST replacement on graphics >= 20 only, zero payload, no write past room
 //   3. the default-LRC patch: exactly the listed dwords change, the masked CONTEXT_CONTROL enables INHIBIT_SYN_CTX_SWITCH
-//      and disables ENGINE_CTX_RESTORE_INHIBIT, the empty image's value enables both
+//      (bit 3) and disables ENGINE_CTX_RESTORE_INHIBIT (bit 0), the empty image's value enables both
 //   4. the wa_skip bits are distinct and kXeWaSkipAll covers them
 #include <stdio.h>
 #include <string.h>
@@ -138,11 +138,13 @@ static void testDefaultLrc() {
 	// regs/xe_lrc_layout.h indices (dword after the PPHWSP)
 	EQ(kXeCtxContextControl, 0x03u); EQ(kXeCtxRingHead, 0x05u); EQ(kXeCtxBbPerCtxPtr, 0x13u);
 	EQ(kXeCtxCsIndirectCtx, 0x15u); EQ(kXeCtxTimestamp, 0x23u); EQ(kXeCtxTimestampUdw, 0x25u);
-	// masked: mask 31:16, value 15:0. CTX_CTRL_INHIBIT_SYN_CTX_SWITCH bit 0, CTX_CTRL_ENGINE_CTX_RESTORE_INHIBIT bit 3
+	// masked: mask 31:16, value 15:0. regs/xe_engine_regs.h: CTX_CTRL_INHIBIT_SYN_CTX_SWITCH REG_BIT(3),
+	// CTX_CTRL_ENGINE_CTX_RESTORE_INHIBIT REG_BIT(0) (catnight: waaudit c8b906a had them swapped)
+	EQ(kXeCtxCtrlInhibitSyn, 8u); EQ(kXeCtxCtrlRestoreInhibit, 1u);
 	auto apply = [](uint32_t reg, uint32_t m) { return (reg & ~(m >> 16)) | (m & m >> 16 & 0xffff); };
-	for (uint32_t before : {0u, 0x9u, 0xffffu, 0x8u}) {
-		EQ(apply(before, kXeCtxCtrlFromDefault) & 9u, 1u);
-		EQ(apply(before, kXeCtxCtrlEmpty) & 9u, 9u);
+	for (uint32_t before : {0u, 0x9u, 0xffffu, 0x8u, 0x1u}) {
+		EQ(apply(before, kXeCtxCtrlFromDefault) & 9u, 8u);   // restore enabled, synchronous switch inhibited
+		EQ(apply(before, kXeCtxCtrlEmpty) & 9u, 9u);         // both, as Linux's empty LRC (set_context_control)
 	}
 }
 

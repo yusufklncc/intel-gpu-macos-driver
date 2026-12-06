@@ -174,6 +174,7 @@ SYSCTL_INT(_debug, OID_AUTO, nvaccel_igpu, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG
 // without flips/pipe gamma is never asked for them. Off, or with one head, nothing here runs.
 #include "nmx_heads.h"
 #include "nmx_vbldue.h"
+#include "nmx_vrr_txn.h"   // vrrpace: debug.nmxaccel_vrr_txn (the VRR words of a transaction completion)
 #include "nmx_present_stats.h"
 #include "nmx_finish_route.h"
 #include <sys/kauth.h>   // debug.nmxaccel_heads is root-only: it calls into every framebuffer
@@ -1756,15 +1757,23 @@ static bool nmxIopAsyncBusy(const void *pipe);
 static bool nmxIopAsyncQueued(const void *pipe);
 static int gNmxDepth = 0;   // nmx-tahoe2: debug.nmxaccel_depth, 0/1 = one frame per head (as before), 2 = one more queued
 #endif
-bool NVDisplayPipe::isTransactionComplete(IOAccelDisplayPipeTransaction2 *)
+#ifdef NMX_ACCEL
+static void nmxVrrTxnFill(NVDisplayPipe *pipe, IOAccelDisplayPipeTransaction2 *txn);
+#endif
+bool NVDisplayPipe::isTransactionComplete(IOAccelDisplayPipeTransaction2 *txn)
 {
 #ifdef NMX_ACCEL
     // stage 2/3: the frame in flight completes from the worker or the flip. nmx-tahoe2: with debug.nmxaccel_depth=2 a
     // second frame may be presented while one is in flight (it waits as the worker's queued frame), so WindowServer
     // composites frame N+1 while frame N waits for its GPU work and its vblank instead of after it.
     if (nmxIopAsyncBusy(this) && !(gNmxDepth >= 2 && !nmxIopAsyncQueued(this))) return false;
-#endif
+    const bool done = gNvIop != 0 && !nvAccelIopAsyncBusy(this);
+    if (done) nmxVrrTxnFill(this, txn);   // vrrpace: debug.nmxaccel_vrr_txn (off by default)
+    return done;
+#else
+    (void)txn;
     return gNvIop != 0 && !nvAccelIopAsyncBusy(this);
+#endif
 }
 
 #ifdef NMX_ACCEL
@@ -4579,13 +4588,31 @@ static void nmxIopAsyncRun(void *p0, void *)
 // with { frame start, earliest next frame, latest next frame, 0, 0 } in mach absolute time -- what Apple's Intel driver
 // hands IOAccelDisplayPipe::reportVRRStampInfo (a copy into the pipe's shared page plus an event, any context).
 extern "C" void _ZN18IOAccelDisplayPipe18reportVRRStampInfoEP34IOAccelDisplayPipeVRRTimeStampInfo(void *pipe, void *info);
-static SInt64 gCntNmxVrrStamps;
+static SInt64 gCntNmxVrrStamps, gCntNmxVrrTxn, gCntNmxVrrTxnStale;
 static bool gNmxStampReg[kNvMaxFB];
+// vrrpace: the last stamp per head (written on IntelXeFB's VBL thread, read when a transaction completes; a torn read
+// is caught by fill's ordering check or costs one frame's words), and debug.nmxaccel_vrr_txn
+static nmxvrr::Stamp gNmxLastStamp[kNvMaxFB];
+static int gNmxVrrTxn = 0;
+static uint64_t gNmx50ms;
+static void nmxVrrTxnFill(NVDisplayPipe *pipe, IOAccelDisplayPipeTransaction2 *txn)
+{
+    if (gNmxVrrTxn <= 0 || !txn) return;
+    NVAccel *a = NVAccel::gAccel;
+    unsigned head = 0;
+    if (!a || !a->pipeFramebuffer(pipe, &head) || head >= kNvMaxFB) return;
+    if (!gNmx50ms) nanoseconds_to_absolutetime(50000000ull, &gNmx50ms);
+    const nmxvrr::Stamp st = gNmxLastStamp[head];
+    if (nmxvrr::fill((uint8_t *)txn, st, gNmxVrrTxn, mach_absolute_time(), gNmx50ms)) OSAddAtomic64(1, &gCntNmxVrrTxn);
+    else if (st.start) OSAddAtomic64(1, &gCntNmxVrrTxnStale);
+}
 static void nmxVrrStampFn(void *ctx, const uint64_t *info, unsigned n)
 {
     NMXIopAsync *e = (NMXIopAsync *)ctx;
     NVDisplayPipe *pipe = e ? e->pipe : nullptr;
     if (!pipe || !info || n < 3) return;
+    if (e->head < kNvMaxFB) gNmxLastStamp[e->head] = { info[0], info[1], info[2] };
+    if (!nmxvrr::reportToPipe(info, n)) return;   // IntelXeFB debug.intelxefb_vrr_stamp 3: for the transactions only
     uint64_t buf[8] = {};   // the family reads five words
     for (unsigned i = 0; i < n && i < 8; i++) buf[i] = info[i];
     _ZN18IOAccelDisplayPipe18reportVRRStampInfoEP34IOAccelDisplayPipeVRRTimeStampInfo(pipe, buf);
@@ -4744,6 +4771,10 @@ NVACCEL_CNT(nmxaccel_vrr_tx,         gCntNmxVrrTx,       "transactions carrying 
 NVACCEL_CNT(nmxaccel_vrr_bad,        gCntNmxVrrBad,      "adaptive-sync windows ignored as implausible");
 NVACCEL_CNT(nmxaccel_pin_runs,       gCntNmxPinRuns,     "scan-out binds pinned as several DPA runs (intelxeScanoutPin v2)");
 NVACCEL_CNT(nmxaccel_vrr_stamps,     gCntNmxVrrStamps,   "adaptive-sync frame time stamps reported to the display pipe");
+NVACCEL_CNT(nmxaccel_vrr_txn_filled, gCntNmxVrrTxn,      "vrrpace: transaction completions given the frame's VRR words (debug.nmxaccel_vrr_txn)");
+NVACCEL_CNT(nmxaccel_vrr_txn_stale,  gCntNmxVrrTxnStale, "vrrpace: completions left alone: the last stamp was over 50 ms old");
+SYSCTL_INT(_debug, OID_AUTO, nmxaccel_vrr_txn, CTLFLAG_RW | CTLFLAG_LOCKED, &gNmxVrrTxn, 0,
+           "vrrpace: 0 = completions carry no VRR words (default), 1 = the last stamp's frame start / earliest / latest, 2 = also its frame start as the completion time");
 NVACCEL_CNT(nmxaccel_scanout_binds,  gCntNmxBinds,       "scan-out buffers bound (pinned + mapped at a GGTT slot)");
 NVACCEL_CNT(nmxaccel_scanout_unbinds, gCntNmxUnbinds,    "scan-out buffers released");
 NVACCEL_CNT(nmxaccel_scanout_refused, gCntNmxBindRefused, "scan-out binds refused (no slot, not pinnable, not mappable)");
@@ -4887,7 +4918,7 @@ static void nmxInstallSysctl()
     sysctl_register_oid(&sysctl__debug_nmxaccel_vbl_boost_fail);
     sysctl_register_oid(&sysctl__debug_nmxaccel_idle_boosts);    sysctl_register_oid(&sysctl__debug_nmxaccel_idle_boost_ms);
     sysctl_register_oid(&sysctl__debug_nmxaccel_vrr_tx);         sysctl_register_oid(&sysctl__debug_nmxaccel_vrr_bad);
-    sysctl_register_oid(&sysctl__debug_nmxaccel_vrr_stamps);      sysctl_register_oid(&sysctl__debug_nmxaccel_pin_runs);      sysctl_register_oid(&sysctl__debug_nmxaccel_scanout_binds);
+    sysctl_register_oid(&sysctl__debug_nmxaccel_vrr_stamps);      sysctl_register_oid(&sysctl__debug_nmxaccel_vrr_txn_filled); sysctl_register_oid(&sysctl__debug_nmxaccel_vrr_txn_stale); sysctl_register_oid(&sysctl__debug_nmxaccel_vrr_txn);      sysctl_register_oid(&sysctl__debug_nmxaccel_pin_runs);      sysctl_register_oid(&sysctl__debug_nmxaccel_scanout_binds);
     sysctl_register_oid(&sysctl__debug_nmxaccel_scanout_unbinds); sysctl_register_oid(&sysctl__debug_nmxaccel_scanout_refused);
 }
 // A setting for the boot-time arm: boot-arg <arg>=N, else NVRAM <nv> ("0"/"1"), else the default

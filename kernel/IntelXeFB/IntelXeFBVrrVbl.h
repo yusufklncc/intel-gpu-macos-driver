@@ -175,15 +175,20 @@ inline void reset(Clock &c, uint32_t now, uint32_t tick)
 //   0 none           no stamps: CoreDisplay keeps its VBL info from transaction completions and IOFramebuffer
 //   1 every frame    a stamp at each frame start, before the completion of the flip that latched there (until vrrpace)
 //   2 flip frames    a stamp only for a frame a flip landed on, after that flip's completion (one stamp per flip)
+//   3 accel only     as 1, but marked for NMXAccel only (6 words, word 5 bit 0): it keeps them for the transaction
+//                    completions (debug.nmxaccel_vrr_txn, nmx_vrr_txn.h) and reports none to the display pipe; an
+//                    NMXAccel without vrrpace ignores the mark and reports them (= mode 1)
 // debug.intelxefb_vrr_stamp_late=1 moves mode 1's stamp after the completion (it changed nothing on the B580, 7 Dec).
-enum StampMode : int { kStampNone = 0, kStampFrame = 1, kStampFlip = 2 };
+enum StampMode : int { kStampNone = 0, kStampFrame = 1, kStampFlip = 2, kStampAccelOnly = 3 };
 // Before the flip completion of this VBL run: send the stamp of a frame that just started now?
-inline bool stampEarly(int mode, int late, bool hw) { return mode == kStampFrame && hw && !late; }
+inline bool stampEarly(int mode, int late, bool hw) { return (mode == kStampFrame || mode == kStampAccelOnly) && hw && !late; }
+// Does the display pipe (CoreDisplay) see the stamp, or only NMXAccel?
+inline bool stampToPipe(int mode) { return mode != kStampAccelOnly; }
 // After it: send it now? landed = this run completed a flip (it latched at this frame start).
 inline bool stampAfter(int mode, int late, bool hw, bool landed)
 {
 	if (!hw) return false;
-	if (mode == kStampFrame) return late != 0;
+	if (mode == kStampFrame || mode == kStampAccelOnly) return late != 0;
 	return mode == kStampFlip && landed;
 }
 

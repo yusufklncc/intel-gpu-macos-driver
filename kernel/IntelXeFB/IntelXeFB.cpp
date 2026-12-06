@@ -1891,7 +1891,8 @@ SYSCTL_UINT(_debug, OID_AUTO, intelxefb_vrr_vbl, CTLFLAG_RW | CTLFLAG_LOCKED, &g
             "VRR: VBL callbacks 0 = per panel frame, 1 = fixed tick (default), 2 = per frame + tick when idle, "
             "3 = tick re-anchored at each frame start (vrrpace)");
 SYSCTL_INT(_debug, OID_AUTO, intelxefb_vrr_stamp, CTLFLAG_RW | CTLFLAG_LOCKED, &gVrrStamp, 0,
-            "VRR time stamps to the display pipe: 0 = none, 1 = every frame start (default), 2 = one per flip, after its completion (vrrpace)");
+            "VRR time stamps to the display pipe: 0 = none, 1 = every frame start (default), 2 = one per flip, after its completion, "
+            "3 = every frame start to NMXAccel only (debug.nmxaccel_vrr_txn; vrrpace)");
 SYSCTL_INT(_debug, OID_AUTO, intelxefb_vrr_stamp_late, CTLFLAG_RW | CTLFLAG_LOCKED, &gVrrStampLate, 0,
             "VRR: 0 = a frame's time stamp before its flip's completion (default), 1 = after it (vrrpace)");
 static int intelxefb_vrr_stats_reset SYSCTL_HANDLER_ARGS;
@@ -3055,9 +3056,11 @@ void IntelXeFramebuffer::vrrStamp(uint32_t stampUs)
 	uint64_t lo = 0, hi = 0;
 	nanoseconds_to_absolutetime(fVrrFl * lineNs, &lo);
 	nanoseconds_to_absolutetime(fVrrVm * lineNs, &hi);
-	const uint64_t info[5] = { start, start + lo, start + hi, 0, 0 };
+	// debug.intelxefb_vrr_stamp 3: a sixth word marks the stamp for NMXAccel's transaction completions only
+	const bool pipe = intelxevbl::stampToPipe(gVrrStamp);
+	const uint64_t info[6] = { start, start + lo, start + hi, 0, 0, pipe ? 0 : 1ull };
 	void (*fn)(void *, const uint64_t *, unsigned) = fStampFn;
-	if (fn) { fn(fStampCtx, info, 5); fStamps++; }
+	if (fn) { fn(fStampCtx, info, pipe ? 5u : 6u); fStamps++; }
 }
 
 // debug.intelxefb_pacing (IntelXeFBPacing.h): the counters now, and a baseline of them taken at start and at the end

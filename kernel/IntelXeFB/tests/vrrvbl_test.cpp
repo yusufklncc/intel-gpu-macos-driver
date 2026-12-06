@@ -238,6 +238,14 @@ static void testStampPolicy()
 				CHECK(!stampEarly(kStampFlip, late, h), "mode 2 early");
 				EQ(stampAfter(kStampFlip, late, h, l), h && l);
 			}
+	// mode 3 times its stamps as mode 1 and keeps them from the display pipe; the others reach it
+	for (int late = 0; late <= 1; late++)
+		for (int hw = 0; hw <= 1; hw++)
+			for (int landed = 0; landed <= 1; landed++) {
+				EQ(stampEarly(kStampAccelOnly, late, hw != 0), stampEarly(kStampFrame, late, hw != 0));
+				EQ(stampAfter(kStampAccelOnly, late, hw != 0, landed != 0), stampAfter(kStampFrame, late, hw != 0, landed != 0));
+			}
+	CHECK(!stampToPipe(kStampAccelOnly) && stampToPipe(kStampFrame) && stampToPipe(kStampFlip) && stampToPipe(kStampNone), "stampToPipe");
 	// an unknown value sends nothing
 	CHECK(!stampEarly(7, 0, true) && !stampAfter(7, 0, true, true), "mode 7");
 }

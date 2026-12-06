@@ -119,6 +119,14 @@ Note: `kexts/NVRM/accel/iofam/`, `kexts/NVRM/accel/re/` and `kexts/NVRMAGDC/Appl
   max): the gap between presents, the worker's start, the wait for the GPU work, the L2 write-back, armed -> on the
   panel, the worker's hop after it, and the whole; any write resets it (`nmx_present_stats.h`, new; host test
   `tests/nmx_present_stats_test.cpp`). It only measures: nothing changes how frames are paced.
+- **VRR words of a transaction completion (vrrpace, untested on hardware, off by default):** `debug.nmxaccel_vrr_txn=1`
+  writes the last VRR time stamp IntelXeFB gave for the head (frame start, earliest and latest next frame) into a
+  completing transaction's notification words 4, 6 and 7 (+0x178, +0x188, +0x190), the slots CoreDisplay's
+  TransactionPerformed handler reads like a stamp (`Display::SetVBLInfo`); left 0, every completion set its VBL info to
+  (0, 0). `=2` also gives word 3, the completion time WindowServer reports as the present time, the frame start instead
+  of the time of the completion. IntelXeFB's stamps marked for the accelerator only (sixth word bit 0,
+  `debug.intelxefb_vrr_stamp=3`) are kept and not reported to the display pipe. Counters `debug.nmxaccel_vrr_txn_filled`,
+  `_vrr_txn_stale` (`nmx_vrr_txn.h`, new; host test `tests/nmx_vrr_txn_test.cpp`).
 - **Present cost (presentcost, untested on hardware, off by default):** `debug.nmxaccel_finish_direct=1` (boot-arg
   `nmxfindirect=1`, NVRAM `nmx-finish-direct=1`) finishes a frame on IntelXeFB's VBL thread when its flip is on the
   panel and no frame is queued behind it, instead of waking the present worker for it (the "finish" stage of

@@ -570,12 +570,12 @@ static void nvmtl_fold_surface_out(NVMTLSubmissionPart *part, NVMTLTexture *t) {
         if (part->nVpub < NVMTL_PART_VPUB_MAX && part->commands.cb && !nvmtl_vk_cmd_surface_use(&part->commands, (uint32_t)IOSurfaceGetID(r->_surf), 1)) {
             part->vpub[part->nVpub++] = r; part->isyncPublish = YES;
         } else if (part->nVpub >= NVMTL_PART_VPUB_MAX) {
-            nvmtl_fold_missed(r, "vpub table full");
+            nvmtl_fold_missed(r, "vpub table full"); nvmtl_vk_isync_count_dropped();
         }
         return;   // not published here: the completion path publishes it as before
     }
     if (!r->_surf || r->_vramOn || !nvmtl_surfout_fold()) return;
-    if (part->nFold >= NVMTL_PART_FOLD_MAX) { nvmtl_fold_missed(r, "fold table full"); return; }
+    if (part->nFold >= NVMTL_PART_FOLD_MAX) { nvmtl_fold_missed(r, "fold table full"); nvmtl_vk_isync_count_dropped(); return; }
     if (!part->commands.cb || part->commands.in_rp) { nvmtl_fold_missed(r, part->commands.cb ? "inside a render pass" : "no commands"); return; }
     if (![r nvmtlSurfaceCopyable]) { nvmtl_fold_missed(r, "format not copyable"); return; }
     void *base = IOSurfaceGetBaseAddressOfPlane(r->_surf, (uint32_t)r->_plane);

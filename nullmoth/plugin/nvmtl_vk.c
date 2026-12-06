@@ -9049,11 +9049,14 @@ int nvmtl_vk_isync(void)
     pthread_mutex_unlock(&m);
     return on;
 }
+void nvmtl_vk_isync_count_dropped(void) { atomic_fetch_add(&g_isync_dropped, 1); }
 int nvmtl_vk_cmd_surface_use(nvk_cmdbuf *c, uint32_t sid, int write)
 {
     if (!c || !sid || !nvmtl_vk_isync()) return -1;
     if (nvmtl_isync_add(&c->isync, sid, write) != 0) {
-        if (atomic_fetch_add(&g_isync_dropped, 1) < 8)
+        static _Atomic unsigned said;   /* its own count: g_isync_dropped also counts the parts' full tables */
+        atomic_fetch_add(&g_isync_dropped, 1);
+        if (atomic_fetch_add(&said, 1) < 8)
             nvlog("implicit sync: failed to record surface %u (n=%u) - fence dropped", sid, c->isync.n);
         return -1;
     }

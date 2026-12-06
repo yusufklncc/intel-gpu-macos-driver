@@ -50,6 +50,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 /* ======================================================================================================================
    SPIR-V: does the module write memory (buffers, texel buffers, images) */
@@ -687,93 +690,266 @@ out:
 /* No fused multiply-add in these functions (the pragma at the top of each body, so it stays there): "on the line" is s == 0
    exactly, which a*d - b*c gives for a vertex against its own edge only when both products are rounded alike (an FMA rounds
    one of them away; the arm64 host check showed it) */
-static inline int fo_same(const float *a, const float *b) { return !memcmp(a, b, 2 * sizeof(float)); }
+static inline uint64_t fo_ptbits(const float *p) { uint64_t v; memcpy(&v, p, sizeof v); return v; }
+static inline int fo_same(const float *a, const float *b) { return fo_ptbits(a) == fo_ptbits(b); }
+static inline float fo_minf(float a, float b) { return a < b ? a : b; }
+static inline float fo_maxf(float a, float b) { return a > b ? a : b; }
 static inline float fo_cross(float ux, float uy, float vx, float vy)
 {
 #pragma clang fp contract(off)
     return ux * vy - uy * vx;
 }
 
-/* T, U: 3 vertices (x, y) each. 1 = robustly disjoint interiors (see the header), 0 = may overlap. */
-static int nvmtl_fo_disjoint(const float *T, const float *U, float m)
+static inline int fo_sep_edges(const float *E, const float *T, const float *U, float m, int skip_axis)
 {
 #pragma clang fp contract(off)
-    int tsh[3] = { -1, -1, -1 }, nsh = 0;
-    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) if (fo_same(T + 2 * i, U + 2 * j)) { if (tsh[i] < 0) { tsh[i] = j; nsh++; } }
-    if (nsh >= 3) return 0;
-    if (nsh == 2) {                                               /* a shared edge P Q; R and S the third vertices */
-        int ti = 0, uj = 0; while (tsh[ti] >= 0) ti++;
-        int used[3] = { 0, 0, 0 }; for (int i = 0; i < 3; i++) if (tsh[i] >= 0) used[tsh[i]] = 1;
-        while (used[uj]) uj++;
-        const float *P = NULL, *Q = NULL;
-        for (int i = 0; i < 3; i++) if (tsh[i] >= 0) { if (!P) P = T + 2 * i; else Q = T + 2 * i; }
-        const float ux = Q[0] - P[0], uy = Q[1] - P[1], len = fabsf(ux) + fabsf(uy);   /* >= the length: |s| / len <= the distance */
-        if (!(len > 0)) return 0;
-        const float *R = T + 2 * ti, *S = U + 2 * uj;
-        const float sr = fo_cross(ux, uy, R[0] - P[0], R[1] - P[1]), ss = fo_cross(ux, uy, S[0] - P[0], S[1] - P[1]);
-        return (sr > m * len && ss < -m * len) || (sr < -m * len && ss > m * len);
+    const float tx0 = T[0], ty0 = T[1], tx1 = T[2], ty1 = T[3], tx2 = T[4], ty2 = T[5];
+    const float ux0 = U[0], uy0 = U[1], ux1 = U[2], uy1 = U[3], ux2 = U[4], uy2 = U[5];
+    const float ex[3] = { E[0], E[2], E[4] };
+    const float ey[3] = { E[1], E[3], E[5] };
+    static const uint8_t nxt[3] = { 1, 2, 0 };
+    for (int e = 0; e < 3; e++) {
+        const int ne = nxt[e];
+        const float nx = -(ey[ne] - ey[e]), ny = ex[ne] - ex[e];
+        if (skip_axis && (nx == 0.0f || ny == 0.0f)) continue;
+        const float len = fabsf(nx) + fabsf(ny);
+        if (!(len > 0.0f)) continue;
+        const float pt0 = tx0 * nx + ty0 * ny, pt1 = tx1 * nx + ty1 * ny, pt2 = tx2 * nx + ty2 * ny;
+        const float pu0 = ux0 * nx + uy0 * ny, pu1 = ux1 * nx + uy1 * ny, pu2 = ux2 * nx + uy2 * ny;
+        const float t0 = fo_minf(fo_minf(pt0, pt1), pt2), t1 = fo_maxf(fo_maxf(pt0, pt1), pt2);
+        const float u0 = fo_minf(fo_minf(pu0, pu1), pu2), u1 = fo_maxf(fo_maxf(pu0, pu1), pu2);
+        const float ml = m * len;
+        if (t1 + ml < u0 || u1 + ml < t0) return 1;
     }
+    return 0;
+}
+
+/* Out-of-line slow path for nsh==1 and nsh==0 so the SIMD scan loop in nvmtl_fo_partition stays compact without register spills. */
+static __attribute__((noinline)) int nvmtl_fo_disjoint_slow(const float *T, const float *U,
+                                                            int tsh0, int tsh1, int tsh2, int nsh,
+                                                            float m, int skip_axis)
+{
+#pragma clang fp contract(off)
     if (nsh == 1) {                                               /* one shared vertex V: a separating line through V */
-        /* Candidate lines: through V along each of the four edges at V. Vertices exactly on the line (s == 0) are allowed
-           on one ray per triangle, opposite rays for the two. Every other vertex X must be strictly on its triangle's side
-           with distance d_X > m from the line, and, when the other triangle has an edge on the line along X's ray (to E),
-           d_X > m (1 + |X - V| / |E - V|): snapping turns the edge V-X by up to m / |X - V| and the edge V-E by up to
-           m / |E - V|, and the angle between them is d_X / |X - V|. */
-        int vi = 0; while (tsh[vi] < 0) vi++;
+        const int vi = (tsh0 >= 0) ? 0 : (tsh1 >= 0) ? 1 : 2;
+        const int uvi = (vi == 0) ? tsh0 : (vi == 1) ? tsh1 : tsh2;
         const float *V = T + 2 * vi;
-        const float *pts[4]; int np = 0;
-        for (int i = 0; i < 3; i++) if (i != vi) pts[np++] = T + 2 * i;
-        for (int j = 0; j < 3; j++) if (j != tsh[vi]) pts[np++] = U + 2 * j;
+        const float *p0 = T + 2 * (vi == 0 ? 1 : 0);
+        const float *p1 = T + 2 * (vi == 2 ? 1 : 2);
+        const float *p2 = U + 2 * (uvi == 0 ? 1 : 0);
+        const float *p3 = U + 2 * (uvi == 2 ? 1 : 2);
+        const float vx[4] = { p0[0] - V[0], p1[0] - V[0], p2[0] - V[0], p3[0] - V[0] };
+        const float vy[4] = { p0[1] - V[1], p1[1] - V[1], p2[1] - V[1], p3[1] - V[1] };
+        const float ax[4] = { fabsf(vx[0]), fabsf(vx[1]), fabsf(vx[2]), fabsf(vx[3]) };
+        const float ay[4] = { fabsf(vy[0]), fabsf(vy[1]), fabsf(vy[2]), fabsf(vy[3]) };
+        const float dl[4] = { ax[0] + ay[0], ax[1] + ay[1], ax[2] + ay[2], ax[3] + ay[3] };
+        if (!(dl[0] > 0.0f) || !(dl[1] > 0.0f) || !(dl[2] > 0.0f) || !(dl[3] > 0.0f)) return 0;
         for (int dd = 0; dd < 4; dd++) {
-            const float ux = pts[dd][0] - V[0], uy = pts[dd][1] - V[1], len = fabsf(ux) + fabsf(uy);
-            if (!(len > 0)) continue;
-            /* no square roots: lengths are bounded by the L1 norm above and the max norm below, each used on the side that
-               makes the test stricter (dist from the L1 length is a lower bound, dl over el an upper bound) */
-            int side[4], ray[4]; float dist[4], dl[4], el[4]; int bad = 0;
-            for (int k = 0; k < 4; k++) {
-                const float vx = pts[k][0] - V[0], vy = pts[k][1] - V[1];
-                const float sv = fo_cross(ux, uy, vx, vy), t = ux * vx + uy * vy;
-                dl[k] = fabsf(vx) + fabsf(vy); el[k] = fmaxf(fabsf(vx), fabsf(vy)); dist[k] = fabsf(sv) / len;
-                side[k] = sv > 0 ? 1 : sv < 0 ? -1 : 0; ray[k] = t > 0 ? 1 : t < 0 ? -1 : 0;
-                if (!(dl[k] > 0) || (!side[k] && !ray[k])) bad = 1;
+            const float ux = vx[dd], uy = vy[dd];
+            const int ot = dd ^ 1;                                /* other vertex of dd's own triangle */
+            const int oa = dd < 2 ? 2 : 0;                        /* first vertex of the other triangle */
+            const float sv_ot = fo_cross(ux, uy, vx[ot], vy[ot]);
+            if (sv_ot == 0.0f) continue;                          /* dd's triangle has both vertices on the line */
+            const float sv_o0 = fo_cross(ux, uy, vx[oa], vy[oa]);
+            const float sv_o1 = fo_cross(ux, uy, vx[oa + 1], vy[oa + 1]);
+            if (sv_ot > 0.0f) {
+                if (sv_o0 > 0.0f || sv_o1 > 0.0f || (sv_o0 == 0.0f && sv_o1 == 0.0f)) continue;
+            } else {
+                if (sv_o0 < 0.0f || sv_o1 < 0.0f || (sv_o0 == 0.0f && sv_o1 == 0.0f)) continue;
             }
-            if (bad) continue;
-            /* T's two (k 0, 1) on the closed sg side or on the line, U's (k 2, 3) on the other side or on the line */
-            for (int sg = -1; sg <= 1; sg += 2) {
-                int okk = 1, rT = 0, rU = 0;
-                for (int k = 0; k < 4 && okk; k++) {
-                    const int want = k < 2 ? sg : -sg;
-                    if (side[k] == -want) okk = 0;
-                    if (!side[k]) { int *r = k < 2 ? &rT : &rU; if (*r && *r != ray[k]) okk = 0; *r = ray[k]; }
+            if (!(ux * ux + uy * uy > 0.0f)) continue;            /* subnormal underflow on dd's ray */
+            const int on_o0 = (sv_o0 == 0.0f), on_o1 = (sv_o1 == 0.0f);
+            if (on_o0 && !(ux * vx[oa] + uy * vy[oa] < 0.0f)) continue;
+            if (on_o1 && !(ux * vx[oa + 1] + uy * vy[oa + 1] < 0.0f)) continue;
+            /* Division-free margin checks: |sv| > m * len, and when same-ray as an on-line vertex e,
+               |sv| * el[e] > m * len * (el[e] + dl[k])  <=>  |sv|/len > m * (1 + dl[k]/el[e]). */
+            const float ml = m * dl[dd];
+            const float a_ot = fabsf(sv_ot);
+            if (!(a_ot > ml)) continue;
+            if (on_o0 || on_o1) {
+                if (ux * vx[ot] + uy * vy[ot] < 0.0f) {
+                    if (on_o0) {
+                        const float el0 = fo_maxf(ax[oa], ay[oa]);
+                        if (!(a_ot * el0 > ml * (el0 + dl[ot]))) continue;
+                    }
+                    if (on_o1) {
+                        const float el1 = fo_maxf(ax[oa + 1], ay[oa + 1]);
+                        if (!(a_ot * el1 > ml * (el1 + dl[ot]))) continue;
+                    }
                 }
-                if (!okk || (rT && rU && rT == rU)) continue;
-                if ((!side[0] && !side[1]) || (!side[2] && !side[3])) continue;   /* a triangle along the line: no area */
-                for (int k = 0; k < 4 && okk; k++) {
-                    if (!side[k]) continue;
-                    if (!(dist[k] > m)) { okk = 0; break; }
-                    for (int e = (k < 2 ? 2 : 0); e < (k < 2 ? 4 : 2); e++)   /* the other triangle's on-line vertices */
-                        if (!side[e] && ray[e] == ray[k] && !(dist[k] > m * (1.0f + dl[k] / el[e]))) okk = 0;
-                }
-                if (okk) return 1;
             }
+            const float el_dd = fo_maxf(ax[dd], ay[dd]);
+            if (!on_o0) {
+                const float a0 = fabsf(sv_o0);
+                if (!(a0 > ml)) continue;
+                if (ux * vx[oa] + uy * vy[oa] > 0.0f && !(a0 * el_dd > ml * (el_dd + dl[oa]))) continue;
+            }
+            if (!on_o1) {
+                const float a1 = fabsf(sv_o1);
+                if (!(a1 > ml)) continue;
+                if (ux * vx[oa + 1] + uy * vy[oa + 1] > 0.0f && !(a1 * el_dd > ml * (el_dd + dl[oa + 1]))) continue;
+            }
+            return 1;
         }
         return 0;
     }
     /* no shared vertex: an edge normal (or an axis) that separates them by more than m */
-    const float *tri[2] = { T, U };
-    for (int a = 0; a < 2; a++) for (int e = 0; e < 3; e++) {
-        const float *P = tri[a] + 2 * e, *Q = tri[a] + 2 * ((e + 1) % 3);
-        const float nx = -(Q[1] - P[1]), ny = Q[0] - P[0], len = fabsf(nx) + fabsf(ny);   /* >= |n|: a stricter margin */
-        if (!(len > 0)) continue;
-        float t0 = INFINITY, t1 = -INFINITY, u0 = INFINITY, u1 = -INFINITY;
-        for (int k = 0; k < 3; k++) {
-            const float pt = T[2 * k] * nx + T[2 * k + 1] * ny, pu = U[2 * k] * nx + U[2 * k + 1] * ny;
-            t0 = fminf(t0, pt); t1 = fmaxf(t1, pt); u0 = fminf(u0, pu); u1 = fmaxf(u1, pu);
-        }
-        if (t1 + m * len < u0 || u1 + m * len < t0) return 1;
-    }
-    return 0;
+    return fo_sep_edges(T, T, U, m, skip_axis) || fo_sep_edges(U, T, U, m, skip_axis);
 }
+
+/* Core disjointness test with preloaded vertex bit patterns. Inline fast path handles nsh==2 (shared edge). */
+static inline int nvmtl_fo_disjoint_core(const float *T, uint64_t t0b, uint64_t t1b, uint64_t t2b,
+                                         const float *U, uint64_t u0b, uint64_t u1b, uint64_t u2b,
+                                         float m, int skip_axis)
+{
+#pragma clang fp contract(off)
+    const int tsh0 = (t0b == u0b) ? 0 : (t0b == u1b) ? 1 : (t0b == u2b) ? 2 : -1;
+    const int tsh1 = (t1b == u0b) ? 0 : (t1b == u1b) ? 1 : (t1b == u2b) ? 2 : -1;
+    const int tsh2 = (t2b == u0b) ? 0 : (t2b == u1b) ? 1 : (t2b == u2b) ? 2 : -1;
+    const int nsh = (tsh0 >= 0) + (tsh1 >= 0) + (tsh2 >= 0);
+    if (nsh >= 3) return 0;
+    if (nsh == 2) {                                               /* a shared edge P Q; R and S the third vertices */
+        const int ti = (tsh0 < 0) ? 0 : (tsh1 < 0) ? 1 : 2;
+        const int sh_a = (ti == 0) ? 1 : 0;
+        const int sh_b = (ti == 2) ? 1 : 2;
+        const int ua = (sh_a == 0) ? tsh0 : tsh1;
+        const int ub = (sh_b == 1) ? tsh1 : tsh2;
+        /* Guard against degenerate U with duplicate matched vertex (keep exact original semantics: first unused uj) */
+        const int uj = (ua == ub) ? (ua == 0 ? 1 : 0) : (3 - ua - ub);
+        const float *P = T + 2 * sh_a, *Q = T + 2 * sh_b;
+        const float ux = Q[0] - P[0], uy = Q[1] - P[1], len = fabsf(ux) + fabsf(uy);   /* >= the length: |s| / len <= the distance */
+        if (!(len > 0.0f)) return 0;
+        const float *R = T + 2 * ti, *S = U + 2 * uj;
+        const float sr = fo_cross(ux, uy, R[0] - P[0], R[1] - P[1]), ss = fo_cross(ux, uy, S[0] - P[0], S[1] - P[1]);
+        const float lim = m * len;
+        return (sr > lim && ss < -lim) || (sr < -lim && ss > lim);
+    }
+    return nvmtl_fo_disjoint_slow(T, U, tsh0, tsh1, tsh2, nsh, m, skip_axis);
+}
+
+/* T, U: 3 vertices (x, y) each. 1 = robustly disjoint interiors (see the header), 0 = may overlap. */
+static inline int nvmtl_fo_disjoint(const float *T, const float *U, float m)
+{
+    return nvmtl_fo_disjoint_core(T, fo_ptbits(T), fo_ptbits(T + 2), fo_ptbits(T + 4),
+                                  U, fo_ptbits(U), fo_ptbits(U + 2), fo_ptbits(U + 4), m, 0);
+}
+
+/* Fast path for CoreAnimation emit_quad_indices batches (axis-aligned quad grids, 9-slice, glyphs, blur tiles):
+   verifies every consecutive pair (2q, 2q+1) partitions an axis-aligned rectangle [x0,x1]x[y0,y1] with W > 4m,
+   H > 4m, consistent diagonal orientation, and that every pair of rectangles is either separated by >m or meets
+   strictly at an exact shared edge or exact shared corner (which algebraically guarantees all 4 triangle pairs
+   satisfy nvmtl_fo_disjoint for all aspect ratios). Returns 1 if proven single-run disjoint, 0 to fall back. */
+static int nvmtl_fo_try_aa_quads(const float *xy, uint32_t nt, float m)
+{
+#pragma clang fp contract(off)
+    if (nt < 4 || (nt & 1u)) return 0;
+    const uint32_t nq = nt >> 1;
+    const float min_side = 4.0f * m;
+    float qx0[128] __attribute__((aligned(16)));
+    float qy0[128] __attribute__((aligned(16)));
+    float qx1m[128] __attribute__((aligned(16)));
+    float qy1m[128] __attribute__((aligned(16)));
+    float qx1[128], qy1[128];
+    float gx0[8] __attribute__((aligned(16)));
+    float gy0[8] __attribute__((aligned(16)));
+    float gx1m[8] __attribute__((aligned(16)));
+    float gy1m[8] __attribute__((aligned(16)));
+    int diag_dir = 0; /* +1 = TL-BR (0x9), -1 = TR-BL (0x6) */
+    for (uint32_t q = 0; q < nq; q++) {
+        const float *A = xy + 12 * q, *B = A + 6;
+        const float x0 = fo_minf(fo_minf(A[0], A[2]), A[4]);
+        const float x1 = fo_maxf(fo_maxf(A[0], A[2]), A[4]);
+        const float y0 = fo_minf(fo_minf(A[1], A[3]), A[5]);
+        const float y1 = fo_maxf(fo_maxf(A[1], A[3]), A[5]);
+        if (!(x1 - x0 > min_side) || !(y1 - y0 > min_side)) return 0;
+        uint32_t mA = 0, mB = 0;
+        uint32_t bx0, bx1, by0, by1;
+        memcpy(&bx0, &x0, 4); memcpy(&bx1, &x1, 4); memcpy(&by0, &y0, 4); memcpy(&by1, &y1, 4);
+        for (int v = 0; v < 3; v++) {
+            uint32_t vx, vy; memcpy(&vx, A + 2 * v, 4); memcpy(&vy, A + 2 * v + 1, 4);
+            const int cx = (vx == bx0) ? 0 : (vx == bx1) ? 1 : -1;
+            const int cy = (vy == by0) ? 0 : (vy == by1) ? 2 : -1;
+            if (cx < 0 || cy < 0) return 0;
+            mA |= 1u << (cx | cy);
+        }
+        for (int v = 0; v < 3; v++) {
+            uint32_t vx, vy; memcpy(&vx, B + 2 * v, 4); memcpy(&vy, B + 2 * v + 1, 4);
+            const int cx = (vx == bx0) ? 0 : (vx == bx1) ? 1 : -1;
+            const int cy = (vy == by0) ? 0 : (vy == by1) ? 2 : -1;
+            if (cx < 0 || cy < 0) return 0;
+            mB |= 1u << (cx | cy);
+        }
+        const uint32_t sh = mA & mB;
+        if ((mA | mB) != 0xFu || (sh != 0x9u && sh != 0x6u)) return 0;
+        const int d = (sh == 0x9u) ? 1 : -1;
+        if (!diag_dir) diag_dir = d;
+        else if (diag_dir != d) return 0;
+
+        const float x1m = x1 + m, y1m = y1 + m;
+        if (q > 0) {
+            const uint32_t ng = (q + 15u) >> 4;
+#if defined(__SSE2__)
+            const __m128 vx0 = _mm_set1_ps(x0), vy0 = _mm_set1_ps(y0);
+            const __m128 vx1m = _mm_set1_ps(x1m), vy1m = _mm_set1_ps(y1m);
+            for (uint32_t g0 = 0; g0 < ng; g0 += 4) {
+                const __m128 gsep = _mm_or_ps(
+                    _mm_or_ps(_mm_cmplt_ps(_mm_load_ps(gx1m + g0), vx0), _mm_cmplt_ps(vx1m, _mm_load_ps(gx0 + g0))),
+                    _mm_or_ps(_mm_cmplt_ps(_mm_load_ps(gy1m + g0), vy0), _mm_cmplt_ps(vy1m, _mm_load_ps(gy0 + g0))));
+                int gmask = (~_mm_movemask_ps(gsep)) & 0xF;
+                if (g0 + 4 > ng) gmask &= (1 << (ng - g0)) - 1;
+                while (gmask) {
+                    const uint32_t g = g0 + (uint32_t)__builtin_ctz(gmask);
+                    gmask &= gmask - 1;
+                    const uint32_t k0 = g << 4, k1 = (k0 + 16 < q) ? k0 + 16 : q;
+                    for (uint32_t k = k0; k < k1; k += 4) {
+                        const __m128 sep = _mm_or_ps(
+                            _mm_or_ps(_mm_cmplt_ps(_mm_load_ps(qx1m + k), vx0), _mm_cmplt_ps(vx1m, _mm_load_ps(qx0 + k))),
+                            _mm_or_ps(_mm_cmplt_ps(_mm_load_ps(qy1m + k), vy0), _mm_cmplt_ps(vy1m, _mm_load_ps(qy0 + k))));
+                        int mask = (~_mm_movemask_ps(sep)) & 0xF;
+                        if (k + 4 > k1) mask &= (1 << (k1 - k)) - 1;
+                        while (mask) {
+                            const uint32_t i = k + (uint32_t)__builtin_ctz(mask);
+                            mask &= mask - 1;
+                            uint32_t ix0, ix1, iy0, iy1;
+                            memcpy(&ix0, &qx0[i], 4); memcpy(&ix1, &qx1[i], 4);
+                            memcpy(&iy0, &qy0[i], 4); memcpy(&iy1, &qy1[i], 4);
+                            const int touch_x = (ix1 == bx0) || (bx1 == ix0);
+                            const int touch_y = (iy1 == by0) || (by1 == iy0);
+                            const int exact_edge_v = touch_x && (iy0 == by0) && (iy1 == by1);
+                            const int exact_edge_h = touch_y && (ix0 == bx0) && (ix1 == bx1);
+                            const int exact_corner = touch_x && touch_y;
+                            if (!(exact_edge_v || exact_edge_h || exact_corner)) return 0;
+                        }
+                    }
+                }
+            }
+#else
+            for (uint32_t g = 0; g < ng; g++) {
+                if (gx1m[g] < x0 || x1m < gx0[g] || gy1m[g] < y0 || y1m < gy0[g]) continue;
+                const uint32_t k0 = g << 4, k1 = (k0 + 16 < q) ? k0 + 16 : q;
+                for (uint32_t i = k0; i < k1; i++) {
+                    if (qx1m[i] < x0 || x1m < qx0[i] || qy1m[i] < y0 || y1m < qy0[i]) continue;
+                    uint32_t ix0, ix1, iy0, iy1;
+                    memcpy(&ix0, &qx0[i], 4); memcpy(&ix1, &qx1[i], 4);
+                    memcpy(&iy0, &qy0[i], 4); memcpy(&iy1, &qy1[i], 4);
+                    const int touch_x = (ix1 == bx0) || (bx1 == ix0);
+                    const int touch_y = (iy1 == by0) || (by1 == iy0);
+                    const int exact_edge_v = touch_x && (iy0 == by0) && (iy1 == by1);
+                    const int exact_edge_h = touch_y && (ix0 == bx0) && (ix1 == bx1);
+                    const int exact_corner = touch_x && touch_y;
+                    if (!(exact_edge_v || exact_edge_h || exact_corner)) return 0;
+                }
+            }
+#endif
+        }
+        qx0[q] = x0; qy0[q] = y0; qx1[q] = x1; qy1[q] = y1; qx1m[q] = x1m; qy1m[q] = y1m;
+        const uint32_t g = q >> 4;
+        if ((q & 15u) == 0) { gx0[g] = x0; gy0[g] = y0; gx1m[g] = x1m; gy1m[g] = y1m; }
+        else { gx0[g] = fo_minf(gx0[g], x0); gy0[g] = fo_minf(gy0[g], y0); gx1m[g] = fo_maxf(gx1m[g], x1m); gy1m[g] = fo_maxf(gy1m[g], y1m); }
+    }
+    return 1;
+}
+
 /* xy: 6 floats per triangle; nt <= 256. run_start[r] = first triangle of run r. Returns the number of runs (>= 1), 0 = not
    finite / out of range (the caller draws as before). *pairs: pair tests made (cost). At most FO_PAIR_BUDGET pair tests a
    draw (a fan of 256 triangles round one vertex would need 32k): past it every further triangle starts a run of its own,
@@ -783,31 +959,111 @@ static unsigned nvmtl_fo_partition(const float *xy, uint32_t nt, uint16_t *run_s
 {
 #pragma clang fp contract(off)
     if (!nt || nt > 256) return 0;
-    float lo[2] = { INFINITY, INFINITY }, hi[2] = { -INFINITY, -INFINITY }, amax = 0;
-    for (uint32_t k = 0; k < nt * 6; k++) {
-        const float v = xy[k];
-        if (!isfinite(v) || fabsf(v) > 1e30f) return 0;
-        lo[k & 1] = fminf(lo[k & 1], v); hi[k & 1] = fmaxf(hi[k & 1], v); amax = fmaxf(amax, fabsf(v));
+    float lox = INFINITY, loy = INFINITY, hix = -INFINITY, hiy = -INFINITY, amax = 0;
+    for (uint32_t k = 0; k < nt * 6; k += 2) {
+        const float vx = xy[k], vy = xy[k + 1];
+        if (!isfinite(vx) || !isfinite(vy) || fabsf(vx) > 1e30f || fabsf(vy) > 1e30f) return 0;
+        lox = fo_minf(lox, vx); hix = fo_maxf(hix, vx);
+        loy = fo_minf(loy, vy); hiy = fo_maxf(hiy, vy);
+        amax = fo_maxf(amax, fo_maxf(fabsf(vx), fabsf(vy)));
     }
-    const float ext = fmaxf(hi[0] - lo[0], hi[1] - lo[1]);
-    const float m = fmaxf(ext * (1.0f / 16384.0f), amax * (1.0f / 262144.0f));
-    float bb[256][4]; uint8_t cov[256];
-    for (uint32_t t = 0; t < nt; t++) {
-        const float *T = xy + 6 * t;
-        bb[t][0] = fminf(fminf(T[0], T[2]), T[4]); bb[t][1] = fminf(fminf(T[1], T[3]), T[5]);
-        bb[t][2] = fmaxf(fmaxf(T[0], T[2]), T[4]); bb[t][3] = fmaxf(fmaxf(T[1], T[3]), T[5]);
-        cov[t] = !(fo_same(T, T + 2) || fo_same(T, T + 4) || fo_same(T + 2, T + 4));   /* two equal vertices: no area, ever */
+    const float ext = fo_maxf(hix - lox, hiy - loy);
+    const float m = fo_maxf(ext * (1.0f / 16384.0f), amax * (1.0f / 262144.0f));
+
+    if (nvmtl_fo_try_aa_quads(xy, nt, m)) {
+        run_start[0] = 0;
+        if (pairs) *pairs = 0;
+        return 1;
     }
-    unsigned runs = 1; uint32_t s = 0, np = 0; run_start[0] = 0;
-    for (uint32_t j = 1; j < nt; j++) {
-        if (!cov[j]) continue;
-        if (np >= FO_PAIR_BUDGET) { run_start[runs++] = (uint16_t)j; s = j; continue; }
-        for (uint32_t i = s; i < j; i++) {
-            if (!cov[i]) continue;
-            if (bb[i][2] + m < bb[j][0] || bb[j][2] + m < bb[i][0] || bb[i][3] + m < bb[j][1] || bb[j][3] + m < bb[i][1]) continue;
-            if (++np > FO_PAIR_BUDGET) { run_start[runs++] = (uint16_t)j; s = j; break; }
-            if (!nvmtl_fo_disjoint(xy + 6 * i, xy + 6 * j, m)) { run_start[runs++] = (uint16_t)j; s = j; break; }
+
+    /* 16-byte aligned SoA bounding boxes (+m pre-added to max edges), 16-triangle super-boxes, and cached packed
+       vertex bits for the current run, plus an aggregate run bounding box for O(1) rejection of disjoint strips. */
+    float r_x0[260] __attribute__((aligned(16)));
+    float r_y0[260] __attribute__((aligned(16)));
+    float r_x1m[260] __attribute__((aligned(16)));
+    float r_y1m[260] __attribute__((aligned(16)));
+    float g_x0[16] __attribute__((aligned(16)));
+    float g_y0[16] __attribute__((aligned(16)));
+    float g_x1m[16] __attribute__((aligned(16)));
+    float g_y1m[16] __attribute__((aligned(16)));
+    uint64_t r_b0[256], r_b1[256], r_b2[256];
+    uint16_t r_tri[256];
+    uint32_t rn = 0;
+    float run_x0 = INFINITY, run_y0 = INFINITY, run_x1m = -INFINITY, run_y1m = -INFINITY;
+
+    unsigned runs = 1; uint32_t np = 0; run_start[0] = 0;
+    for (uint32_t j = 0; j < nt; j++) {
+        const float *T = xy + 6 * j;
+        const uint64_t b0 = fo_ptbits(T), b1 = fo_ptbits(T + 2), b2 = fo_ptbits(T + 4);
+        if (b0 == b1 || b0 == b2 || b1 == b2) continue;   /* two equal vertices: no area, ever */
+        const float jx0 = fo_minf(fo_minf(T[0], T[2]), T[4]);
+        const float jy0 = fo_minf(fo_minf(T[1], T[3]), T[5]);
+        const float jx1m = fo_maxf(fo_maxf(T[0], T[2]), T[4]) + m;
+        const float jy1m = fo_maxf(fo_maxf(T[1], T[3]), T[5]) + m;
+        if (j > 0 && rn > 0) {
+            if (np >= FO_PAIR_BUDGET) {
+                run_start[runs++] = (uint16_t)j;
+                rn = 0; run_x0 = INFINITY; run_y0 = INFINITY; run_x1m = -INFINITY; run_y1m = -INFINITY;
+            } else if (!(run_x1m < jx0 || jx1m < run_x0 || run_y1m < jy0 || jy1m < run_y0)) {
+                int split = 0;
+                const uint32_t ng = (rn + 15u) >> 4;
+#if defined(__SSE2__)
+                const __m128 vjx0 = _mm_set1_ps(jx0), vjy0 = _mm_set1_ps(jy0);
+                const __m128 vjx1m = _mm_set1_ps(jx1m), vjy1m = _mm_set1_ps(jy1m);
+                for (uint32_t g0 = 0; g0 < ng; g0 += 4) {
+                    const __m128 gsep = _mm_or_ps(
+                        _mm_or_ps(_mm_cmplt_ps(_mm_load_ps(g_x1m + g0), vjx0), _mm_cmplt_ps(vjx1m, _mm_load_ps(g_x0 + g0))),
+                        _mm_or_ps(_mm_cmplt_ps(_mm_load_ps(g_y1m + g0), vjy0), _mm_cmplt_ps(vjy1m, _mm_load_ps(g_y0 + g0))));
+                    int gmask = (~_mm_movemask_ps(gsep)) & 0xF;
+                    if (g0 + 4 > ng) gmask &= (1 << (ng - g0)) - 1;
+                    while (gmask) {
+                        const uint32_t g = g0 + (uint32_t)__builtin_ctz(gmask);
+                        gmask &= gmask - 1;
+                        const uint32_t k0 = g << 4, k1 = (k0 + 16 < rn) ? k0 + 16 : rn;
+                        for (uint32_t k = k0; k < k1; k += 4) {
+                            const __m128 sep = _mm_or_ps(
+                                _mm_or_ps(_mm_cmplt_ps(_mm_load_ps(r_x1m + k), vjx0), _mm_cmplt_ps(vjx1m, _mm_load_ps(r_x0 + k))),
+                                _mm_or_ps(_mm_cmplt_ps(_mm_load_ps(r_y1m + k), vjy0), _mm_cmplt_ps(vjy1m, _mm_load_ps(r_y0 + k))));
+                            int mask = (~_mm_movemask_ps(sep)) & 0xF;
+                            if (k + 4 > k1) mask &= (1 << (k1 - k)) - 1;
+                            while (mask) {
+                                const uint32_t idx = k + (uint32_t)__builtin_ctz(mask);
+                                mask &= mask - 1;
+                                if (++np > FO_PAIR_BUDGET) { split = 1; goto fo_done_k; }
+                                if (!nvmtl_fo_disjoint_core(xy + 6 * r_tri[idx], r_b0[idx], r_b1[idx], r_b2[idx],
+                                                            T, b0, b1, b2, m, 1)) { split = 1; goto fo_done_k; }
+                            }
+                        }
+                    }
+                }
+            fo_done_k:
+#else
+                for (uint32_t g = 0; g < ng && !split; g++) {
+                    if (g_x1m[g] < jx0 || jx1m < g_x0[g] || g_y1m[g] < jy0 || jy1m < g_y0[g]) continue;
+                    const uint32_t k0 = g << 4, k1 = (k0 + 16 < rn) ? k0 + 16 : rn;
+                    for (uint32_t k = k0; k < k1; k++) {
+                        if (r_x1m[k] < jx0 || jx1m < r_x0[k] || r_y1m[k] < jy0 || jy1m < r_y0[k]) continue;
+                        if (++np > FO_PAIR_BUDGET) { split = 1; break; }
+                        if (!nvmtl_fo_disjoint_core(xy + 6 * r_tri[k], r_b0[k], r_b1[k], r_b2[k],
+                                                    T, b0, b1, b2, m, 1)) { split = 1; break; }
+                    }
+                }
+#endif
+                if (split) {
+                    run_start[runs++] = (uint16_t)j;
+                    rn = 0; run_x0 = INFINITY; run_y0 = INFINITY; run_x1m = -INFINITY; run_y1m = -INFINITY;
+                }
+            }
         }
+        r_x0[rn] = jx0; r_y0[rn] = jy0; r_x1m[rn] = jx1m; r_y1m[rn] = jy1m;
+        r_b0[rn] = b0; r_b1[rn] = b1; r_b2[rn] = b2;
+        r_tri[rn] = (uint16_t)j;
+        const uint32_t g = rn >> 4;
+        if ((rn & 15u) == 0) { g_x0[g] = jx0; g_y0[g] = jy0; g_x1m[g] = jx1m; g_y1m[g] = jy1m; }
+        else { g_x0[g] = fo_minf(g_x0[g], jx0); g_y0[g] = fo_minf(g_y0[g], jy0); g_x1m[g] = fo_maxf(g_x1m[g], jx1m); g_y1m[g] = fo_maxf(g_y1m[g], jy1m); }
+        rn++;
+        run_x0 = fo_minf(run_x0, jx0); run_y0 = fo_minf(run_y0, jy0);
+        run_x1m = fo_maxf(run_x1m, jx1m); run_y1m = fo_maxf(run_y1m, jy1m);
     }
     if (pairs) *pairs = np;
     return runs;

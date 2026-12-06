@@ -243,7 +243,7 @@ qsys() {
 INTELXE_SYSCTLS="state stats sensors vram surfvram_stats display_irqs step irq video hugepages range_inval unbind_async rc6 gucrc
 fw_hold slpc_min slpc_max slpc_strategy slpc_profile slpc_ignore_eff media_slpc ctx_policies rc_yield job_timeout_ms
 surfvram surfvram_mb freq freq_manual gt_reset dumpexec l2flush_fw l2flush_us
-irq_wake sync_spin_us waitlat_stats ggtt_wa"
+irq_wake sync_spin_us waitlat_stats ggtt_wa wa_skip default_lrc ds_wmb gpgpu_preempt direct build"
 INTELXEFB_SYSCTLS="intelxefb_dpms intelxefb_hwcursor intelxefb_vbl_precise intelxefb_vrr_lfc intelxefb_vrr_vbl intelxefb_vrr_tick_us
 intelxefb_vrr_floor_hz intelxefb_vrr_pace_lo_pct intelxefb_vrr_pace_hi_pct intelxefb_vrrlog_on intelxefb_pacing
 intelxefb_vrr_window intelxefb_flip_first intelxefb_gpuscale intelxefb_scaler_late_detach intelxefb_wa_skip"

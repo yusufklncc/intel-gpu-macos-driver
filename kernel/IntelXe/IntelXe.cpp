@@ -298,6 +298,29 @@ SYSCTL_INT(_debug_intelxe, OID_AUTO, defer_jobs, CTLFLAG_RW, &gDeferJobs, 0, "rb
 SYSCTL_INT(_debug_intelxe, OID_AUTO, tlb_inring, CTLFLAG_RW, &gTlbInring, 0, "tlbinring: 0 = an EXEC whose only pending in-fences are TLB invalidations waits in the FIFO (default); 1 = waits in the ring (MI_SEMAPHORE_WAIT) when its queue is armed, which stays armed; 2 = on the normal ring path too (DESIGN-rb8-cost.md)");
 SYSCTL_INT(_debug_intelxe, OID_AUTO, ggtt_inval_wait, CTLFLAG_RW, &gGgttInvalWait, 0, "rb8cost: 1 = GGTT invalidations through the GuC are waited for (rb8d, default); 0 = issued only (DESIGN-rb8-cost.md)");
 SYSCTL_INT(_debug_intelxe, OID_AUTO, tlb_every_batch, CTLFLAG_RW, &gTlbEveryBatch, 0, "rb7k: 1 = every batch on a scratch VM invalidates the TLB first (Linux xe batch_invalidate_tlb); 0 = only after page-table changes (default)");
+// catpatch: the GPGPU preemption level of render contexts (xe_preempt.h; Linux's debugfs gpgpu_preemption_level)
+static int gpgpuPreemptHandler SYSCTL_HANDLER_ARGS {
+	int v = gGpgpuPreempt, err = sysctl_handle_int(oidp, &v, 0, req);
+	if (err || !req->newptr) return err;
+	return xeGpgpuPreemptSet(v);
+}
+extern int gDsWmb;   // catpatch (xe_core.cpp dsMboxSet)
+SYSCTL_INT(_debug_intelxe, OID_AUTO, ds_wmb, CTLFLAG_RW, &gDsWmb, 0,
+	"dswmb/catpatch: 1 = direct submission runs xe_device_wmb (sfence + posted MMIO write) before the mailbox releases a job (Linux, default since rc018b); 2 = that and an MMIO read (posted BAR writes completed; not Linux); 0 = clflush + mfence of the mailbox only (0.1.7 and earlier, A/B only)");
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, gpgpu_preempt, CTLTYPE_INT | CTLFLAG_RW, &gGpgpuPreempt, 0, gpgpuPreemptHandler, "I",
+	"catpatch: GPGPU preemption level of render contexts, set in the ring before every render batch: 0 = unchanged (default), 1 = mid-thread (refused if WMTP is fused off), 2 = thread-group, 3 = command (Linux debugfs gpgpu_preemption_level)");
+static int ctxPreemptHandler SYSCTL_HANDLER_ARGS {
+	if (req->p && proc_suser(req->p)) return EPERM;   // process names, as debug.intelxe.g2h
+	static constexpr size_t kLen = 4096;
+	char *buf = static_cast<char *>(IOMalloc(kLen));
+	if (!buf) return ENOMEM;
+	const int n = gDev ? xeCtxPreemptString(buf, kLen) : snprintf(buf, kLen, "no device\n");
+	int err = SYSCTL_OUT(req, buf, (size_t)(n > 0 ? (n < (int)kLen - 1 ? n : (int)kLen - 1) : 0) + 1);
+	IOFree(buf, kLen);
+	return err;
+}
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, ctxpreempt, CTLTYPE_STRING | CTLFLAG_RD, nullptr, 0, ctxPreemptHandler, "A",
+	"catpatch: the knob, the WMTP fuse, CAT/reset counters and each render context's saved CS_CHICKEN1 and CONTEXT_CONTROL (root)");
 static int gtResetHandler SYSCTL_HANDLER_ARGS {
 	int v = 0, err = sysctl_handle_int(oidp, &v, 0, req);
 	if (err || !req->newptr) return err;
@@ -354,7 +377,7 @@ static int g2hHandler SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, g2h, CTLTYPE_STRING | CTLFLAG_RD, nullptr, 0, g2hHandler, "A", "unusual G2H messages (root)");
 // catdiag: a diagnostic build. The kext's bundle version is VERSION's (build.py takes no suffix, and a kext version must
 // parse as one), so this says which build is loaded: `sysctl debug.intelxe.build`.
-static char gBuildTag[] = "catdiag: 0.1.8 kernel (2f62533) + the CAT dump's event timeline";
+static char gBuildTag[] = "catnight: rc018c (4443568) + waaudit (c8b906a: wa_skip, default_lrc) + the CAT dump's event timeline (catdiag 3e29e55) + catpatch (35c0400: ds_wmb knob, default 1 as rc018c; gpgpu_preempt; ctxpreempt; direct-submission timeline)";
 SYSCTL_STRING(_debug_intelxe, OID_AUTO, build, CTLFLAG_RD | CTLFLAG_ANYBODY, gBuildTag, 0, "diagnostic build tag");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY, nullptr, 0, statsHandler, "A", "interrupt, scheduler and TLB counters");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, dispcheck, CTLTYPE_STRING | CTLFLAG_RD, nullptr, 0, dispCheckHandler, "A",
@@ -917,7 +940,7 @@ static int dumpHandler SYSCTL_HANDLER_ARGS {
 		&sysctl__debug_intelxe_range_inval, &sysctl__debug_intelxe_tlb_op, &sysctl__debug_intelxe_ctx_policies, &sysctl__debug_intelxe_rc_yield, &sysctl__debug_intelxe_lrc_vram, &sysctl__debug_intelxe_usm,
 		&sysctl__debug_intelxe_job_timeout_ms, &sysctl__debug_intelxe_video, &sysctl__debug_intelxe_media_slpc, &sysctl__debug_intelxe_vcs_single,
 		&sysctl__debug_intelxe_nonpriv, &sysctl__debug_intelxe_direct_idle_us, &sysctl__debug_intelxe_irq_wake, &sysctl__debug_intelxe_sync_spin_us, &sysctl__debug_intelxe_ggtt_wa,
-		&sysctl__debug_intelxe_wa_skip, &sysctl__debug_intelxe_default_lrc,
+		&sysctl__debug_intelxe_wa_skip, &sysctl__debug_intelxe_default_lrc, &sysctl__debug_intelxe_ds_wmb, &sysctl__debug_intelxe_gpgpu_preempt,
 		&sysctl__debug_intelxe_surfvram, &sysctl__debug_intelxe_surfvram_mb, &sysctl__debug_intelxe_surfvram_wsfull, &sysctl__debug_intelxe_display_irqs,
 		&sysctl__debug_intelxe_freq, &sysctl__debug_intelxe_freq_manual, &sysctl__debug_intelxe_slpc_min,
 		&sysctl__debug_intelxe_slpc_max, &sysctl__debug_intelxe_slpc_ignore_eff, &sysctl__debug_intelxe_slpc_strategy,
@@ -1135,6 +1158,9 @@ bool IntelXe::start(IOService *provider) {
 	sysctl_register_oid(&sysctl__debug_intelxe_range_inval);
 	sysctl_register_oid(&sysctl__debug_intelxe_tlb_op);   // tlblite
 	sysctl_register_oid(&sysctl__debug_intelxe_tlb_every_batch);
+	sysctl_register_oid(&sysctl__debug_intelxe_gpgpu_preempt);   // catpatch
+	sysctl_register_oid(&sysctl__debug_intelxe_ds_wmb);          // catpatch
+	sysctl_register_oid(&sysctl__debug_intelxe_ctxpreempt);      // catpatch
 	sysctl_register_oid(&sysctl__debug_intelxe_bind_async);
 	// rb8cost knobs (DESIGN-rb8-cost.md); WAS defined but never registered, so `sysctl debug.intelxe.exec_tlb_dep` etc.
 	// were unknown and the night's phase_rb8cost skipped itself
@@ -1318,6 +1344,9 @@ void IntelXe::stop(IOService *provider) {
 	sysctl_unregister_oid(&sysctl__debug_intelxe_stats);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_unbind_async);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_tlb_every_batch);
+	sysctl_unregister_oid(&sysctl__debug_intelxe_gpgpu_preempt);   // catpatch
+	sysctl_unregister_oid(&sysctl__debug_intelxe_ds_wmb);          // catpatch
+	sysctl_unregister_oid(&sysctl__debug_intelxe_ctxpreempt);      // catpatch
 	sysctl_unregister_oid(&sysctl__debug_intelxe_bind_async);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_bind_tlb_fence);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_exec_tlb_dep);

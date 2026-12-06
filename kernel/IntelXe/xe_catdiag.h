@@ -113,7 +113,7 @@ template <typename M> static inline uint32_t xeDiagLastN(const XeDiagRing &r, ui
 }
 
 // A merge of up to kXeDiagMaxRings rings over [from[k], to[k]) each, in time order (ties: the lower ring first).
-static constexpr uint32_t kXeDiagMaxRings = 4;
+static constexpr uint32_t kXeDiagMaxRings = 5;   // catpatch: 5 (direct-submission ring); WAS 4
 struct XeDiagMerge {
 	const XeDiagRing *r[kXeDiagMaxRings];
 	uint32_t i[kXeDiagMaxRings], to[kXeDiagMaxRings];

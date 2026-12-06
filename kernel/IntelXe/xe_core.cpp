@@ -55,6 +55,7 @@
 #include "xe_barrevoke.h"   // bar_revoke: CPU-mapped BOs leave the BAR window, their mappings redirected
 #include "xe_waitlat.h"     // dispatchlat: sync_spin_us, irq_wake
 #include "xe_catdiag.h"     // catdiag: the CAT dump's event timeline (diagnostic build)
+#include "xe_preempt.h"     // catpatch: debug.intelxe.gpgpu_preempt, the saved CS_CHICKEN1 of render contexts
 
 static IOLock *gResLock, *gSchedLock, *gClientsLock, *gTlbLock, *gWaitLock;
 static IOLock *gFaultLock;   // rb7j: gFaultVms, every XeVm::faults, gFaultRing (taken alone, never with another lock)
@@ -160,6 +161,10 @@ static volatile uint32_t gBanReq[2][kMaxGucIds / 32];
 // GT resets for a job that never started within Linux's 5 s (xeNotStartedLimitMs)
 static uint64_t gDomResetNs[16];
 static struct { uint32_t catErrors, domResets, stuckResets, stuckOff, notStartedResets; } gRecSt;
+// catpatch (xe_preempt.h; debug.intelxe.gpgpu_preempt and ctxpreempt, next to gTlbEveryBatch below)
+static bool gWmtpFused;
+static uint64_t gGpgpuLris;   // LRIs built into render jobs (a job rebuilt after a full ring counts twice)
+static uint32_t gGoldenCc1Reg, gGoldenCc1;   // the recorded render golden image's CS_CHICKEN1 pair (CONTEXT_CONTROL: gGoldenCtxCtl)
 static inline uint32_t gtIdx(uint32_t gt) { return gt ? 1 : 0; }
 
 // ─── device-wide state ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -242,11 +247,19 @@ enum : uint16_t {
 	kDgClrBack,     // that VRAM back to the buddy (the deferred entry's clear landed): a DPA
 	kDgH2g,         // a scheduling H2G: c action, d guc_id, e runnable (SCHED_CONTEXT_MODE_SET); flags: the GT
 	kDgG2h,         // a scheduling / error G2H: c action, d first dword (guc_id), e second; flags: the GT
+	// catpatch, ring gDgDs: direct submission (debug.intelxe.direct). c guc_id, d seqno, e the entry (dsEntry), a the
+	// mailbox value written (or 0), b the batch VA; flags bit 0 TLB flush in the stub, bit 1 deviceWmb before the mailbox
+	// (debug.intelxe.ds_wmb)
+	kDgDsArm,       // dsEnter: the queue armed behind job d (mailbox a = d: the slot for d + 1 waits)
+	kDgDsSubmit,    // dsSubmit: job d released through the armed slot (mailbox a = d)
+	kDgDsExit,      // dsExit: the slot's no-op d (mailbox a = d); x the exit reason (0 idle, 1 contention, 2 other, 3 ban)
 };
 enum : uint32_t { kDgSlpcRaw = 0, kDgSlpcParams, kDgSlpcBoost, kDgSlpcKnob, kDgSlpcStep17 };
 static XeDiagEv gDgTlbEv[512], gDgMiscEv[256], gDgClrEv[256], gDgGucEv[256];
 static XeDiagRing gDgTlb = {0, 511, gDgTlbEv, 0}, gDgMisc = {0, 255, gDgMiscEv, 0}, gDgClr = {0, 255, gDgClrEv, 0},
 	gDgGuc = {0, 255, gDgGucEv, 0};
+static XeDiagEv gDgDsEv[512];   // catpatch: direct submission (one record per armed job: its own ring, so it cannot
+static XeDiagRing gDgDs = {0, 511, gDgDsEv, 0};   // push the scheduling and TLB records out)
 static constexpr uint32_t kDgTlbDoneN = 1024;
 static XeDiagTlbDone gDgTlbDone[kDgTlbDoneN];   // the primary GuC's TLB_INVALIDATION_DONE times (G2H reader)
 static uint64_t gDgErrNs[kMaxGucIds];           // primary GT: when the last CAT / CONTEXT_RESET of a guc_id arrived
@@ -2018,6 +2031,7 @@ int IntelXe::bringUp() {
 	if (!bar2) bar2 = pci->mapDeviceMemoryWithRegister(0x18, kIOMapWriteCombineCache);
 	if (!bar2) return ENXIO;
 	if (!forcewake(true)) return ETIMEDOUT;
+	gWmtpFused = rd(kXeFuse4) & kXeCfegWmtpDisable;   // catpatch (xe_gt.c has_wmtp_disabled)
 	vramEnd = vramUsableEnd();
 	// rb7j: the GuC's UM queues at the top stay out of the BO allocator (set here too, in case no full GuC load came
 	// first; the GuC loads that follow use the same range)
@@ -2350,6 +2364,18 @@ int gRangeInval = 1;
 // does for a VM with scratch pages (xe_vm.c: vm->batch_invalidate_tlb for XE_VM_FLAG_SCRATCH_PAGE; xe_sched_job_arm hands it
 // to the ring ops). 0 (default): only the first batch of a queue after the VM's page tables changed (rb7j and before).
 int gTlbEveryBatch = 0;
+// catpatch: debug.intelxe.gpgpu_preempt (xe_preempt.h): 0 (default) writes nothing; 1-3 set CS_CHICKEN1's GPGPU
+// preemption level (mid-thread, thread-group, command) by an LRI in the ring before every batch of a user render queue
+// (jobPre). gWmtpFused: XEHP_FUSE4 CFEG_WMTP_DISABLE, read at bring-up (xe_gt.c has_wmtp_disabled).
+int gGpgpuPreempt = 0;
+int xeGpgpuPreemptSet(int v) {
+	if (!xeGpgpuKnobOk(v, gWmtpFused)) return EINVAL;
+	IOLockLock(gSchedLock);
+	gGpgpuPreempt = v;
+	IOLockUnlock(gSchedLock);
+	g2hLog("catpatch: gpgpu_preempt = %d (%s)%s\n", v, xeGpgpuName(v), v ? ", from the next render batch on" : ": nothing written from now on");
+	return 0;
+}
 static uint32_t tlbInvalidateRange(uint32_t asid, uint64_t start, uint64_t end, bool lite = false) {
 	uint32_t lg = 0;
 	if (!gRangeInval || !xeTlbInvalRange(start, end, &start, &lg)) return tlbInvalidateIssue(lite);   // xe_tlbinval.h
@@ -3823,8 +3849,10 @@ static uint32_t dsTlbWordG();
 // preparser-disabled part before the invalidating PIPE_CONTROL / MI_FLUSH_DW, so nothing after it (the TLB flush, the
 // start seqno, the batch and its prefetch, the post-job part) runs before those invalidations have completed. 5 dwords:
 // render/compute with job timing and a batch is then 32 dwords, a direct-submission stub's size (kDsStubBytes).
+// catpatch: preemptLri false (a direct-submission stub, which has room for 32 dwords only): no CS_CHICKEN1 write
+// (debug.intelxe.gpgpu_preempt then applies from the queue's next normal-path job).
 static uint32_t jobPre(const XeQueue *q, uint64_t batch, uint32_t seq, bool flush, uint32_t jt, uint32_t *dw, uint32_t n,
-	uint32_t tlbWait = 0) {
+	uint32_t tlbWait = 0, bool preemptLri = true) {
 	const uint32_t seqAddr = seqnoG + q->slot * kSlotBytes;
 	const bool rc = q->eng->drmClass == 0 || q->eng->drmClass == 4, compute = q->eng->drmClass == 4;
 	if (jt) jtSrm(dw, n, jt);
@@ -3835,6 +3863,11 @@ static uint32_t jobPre(const XeQueue *q, uint64_t batch, uint32_t seq, bool flus
 			PC_STORE_INDEX | PC_CS_STALL | (flush ? PC_TLB_INV : 0);
 		if (compute) f1 &= ~PC_3D_ENGINE;
 		n = pipeControl(dw, n, f1 & PC_VF_INV ? PC0_L3_RO_INV : 0, f1, 0x34 * 4, 0);
+		// catpatch: the GPGPU preemption level, with the command streamer stalled by the PIPE_CONTROL above (3 dwords)
+		if (preemptLri && gGpgpuPreempt && !compute && !q->kernel) {
+			n = xeGpgpuLri(dw, n, gGpgpuPreempt);
+			gGpgpuLris++;
+		}
 		dw[n++] = MI_INSTR(0x5) | 1u << 8;       // preparser enable
 	} else if (flush || tlbWait) {
 		dw[n++] = MI_INSTR(0x5) | 1u << 8 | 1;
@@ -4111,13 +4144,27 @@ void xeTlbWordPublish() {
 		}
 }
 
-// The mailbox, out of the CPU cache (the semaphore polls memory) after everything written before it. dswmb: first
-// xe_device_wmb (sfence + posted MMIO write), so that writes into VRAM through the BAR (the job's batch and descriptors,
-// write-combined) reach the device before the mailbox releases the job, as Linux orders the ring contents its migration
-// ULLS semaphore releases (xe_lrc.c: the xe_device_wmb at the end of xe_lrc_write_ring, then the semaphore write and
-// another xe_device_wmb). WAS clflush + mfence of the mailbox only: ordered for system memory, not for posted BAR writes.
+// The mailbox, out of the CPU cache (the semaphore polls memory) after everything written before it.
+// dswmb (f05c175, in rc018b/rc018c always) and catpatch's knob, debug.intelxe.ds_wmb: 1 (default, rc018c's behaviour)
+// first runs xe_device_wmb (sfence + a posted MMIO write, IntelXe::deviceWmb), so writes into VRAM through the
+// write-combined BAR made before the job was released (its batch and descriptors) reach the device before the mailbox
+// does, as Linux orders what its migration ULLS semaphore releases (xe_lrc.c xe_lrc_write_ring ends with xe_device_wmb;
+// the semaphore write is followed by another xe_device_wmb; xe_device.c xe_device_wmb: wmb() + a VF_CAP_REG write on
+// dGFX). 0 (A/B only, the behaviour before dswmb, 0.1.7 and earlier): clflush + mfence of the system-memory mailbox only.
+// 2 (not Linux): deviceWmb, then a read of the same register. The mailbox is in system memory, which the GPU reads by
+// DMA, so a posted MMIO write orders nothing against that read (Linux's ULLS semaphore lives in the LRC); a non-posted
+// read completes only after the earlier posted BAR writes have reached the device (PCIe: a completion does not pass
+// posted writes), so the mailbox is written after the batch is in VRAM. About a microsecond per direct job. Linux uses
+// the same read as a barrier before a GGTT invalidation (xe_ggtt.c xe_ggtt_invalidate: "blindly do a mmio read").
+// Read at every mailbox write, so it acts at once.
+int gDsWmb = 1;
+static uint64_t gDsWmbN;   // mailbox writes that ran it
 static void dsMboxSet(const XeQueue *q, uint32_t v) {
-	gDev->deviceWmb();
+	if (gDsWmb) {
+		gDev->deviceWmb();
+		if (gDsWmb >= 2) (void)gDev->mmio(0x1901f8);   // VF_CAP_REG, the register deviceWmb writes
+		gDsWmbN++;
+	}
 	volatile uint32_t *m = dsCpu(dsMboxG(q));
 	*m = v;
 	flushRange(const_cast<uint32_t *>(m), 4);
@@ -4131,7 +4178,7 @@ static void dsStubWrite(const XeQueue *q, uint32_t s, uint64_t batch, bool flush
 	uint32_t tlbWait = 0) {
 	uint32_t *p = dsCpu(dsStubG(q, s));
 	uint32_t n = 0;
-	if (!noop) n = jobPre(q, batch, s, flush, jobTimeAddr(q), p, 0, tlbWait);
+	if (!noop) n = jobPre(q, batch, s, flush, jobTimeAddr(q), p, 0, tlbWait, false);   // catpatch: no LRI in a stub
 	if (noop || !batch) p[n++] = MI_BATCH_BUFFER_END;
 	flushRange(p, n * 4);
 	uint32_t *pp = dsCpu(dsPostG(q, s));
@@ -4200,12 +4247,15 @@ static void dsExit(XeQueue *q, uint32_t *why) {
 		// the fences right whatever seqno the slot stores)
 		dsStubWrite(q, q->submitted + 1, 0, false, true);
 		dsMboxSet(q, q->submitted + 1);
+		dgPut(gDgDs, kDgDsExit, 0, q->submitted + 1, 0, 3, q->gucId, q->submitted + 1, q->dsEntry);   // catpatch
 		queueBan(q);
 		return;
 	}
 	const uint32_t s = q->submitted + 1;
 	dsStubWrite(q, s, 0, false, true);
 	dsMboxSet(q, s);
+	dgPut(gDgDs, kDgDsExit, 0, s, 0, why == &gStats.dsIdleExits ? 0 : why == &gStats.dsContendExits ? 1 : 2, q->gucId, s,
+		q->dsEntry);   // catpatch
 	q->submitted = q->seqno = s;
 	if (gJobTimeoutMs > 0) watchArm();
 	dsDisarm(q);
@@ -4233,6 +4283,7 @@ static bool dsSubmit(XeQueue *q, uint64_t batch, uint32_t seq, const XeUfence *u
 	}
 	jtSubmit(q, seq);
 	dsMboxSet(q, seq);   // the job starts: the latency path ends here
+	dgPut(gDgDs, kDgDsSubmit, (uint16_t)((flush ? 1 : 0) | (gDsWmb ? 2 : 0)), seq, batch, 0, q->gucId, seq, q->dsEntry);   // catpatch
 	q->submitted = seq;
 	if (gJobTimeoutMs > 0) watchArm();
 	gStats.dsSubmits++;
@@ -4246,6 +4297,7 @@ static bool dsSubmit(XeQueue *q, uint64_t batch, uint32_t seq, const XeUfence *u
 		!dsRoom(q, m, done)) {
 		dsDisarm(q);
 		gStats.dsOtherExits++;
+		dgPut(gDgDs, kDgDsExit, 0, 0, 0, 4, q->gucId, seq, q->dsEntry);   // catpatch: left with job seq (no slot after it)
 		return true;
 	}
 	ringCopy(q, sdw, m);
@@ -4293,6 +4345,7 @@ static bool dsEnter(XeQueue *q, const uint32_t *dw, uint32_t n, uint32_t seq, ui
 	q->dsArmed = true;
 	gDsQ = q;
 	gStats.dsArms++;
+	dgPut(gDgDs, kDgDsArm, (uint16_t)(gDsWmb ? 2 : 0), seq, 0, 0, q->gucId, seq, q->dsEntry);   // catpatch
 	uint64_t deadline;
 	nanoseconds_to_absolutetime(now + idle, &deadline);
 	thread_call_enter_delayed(gDsCall, deadline);
@@ -4391,7 +4444,8 @@ static bool queueEmitEx(XeQueue *q, uint64_t batch, const uint32_t *inl, uint32_
 }
 
 static bool queueEmit(XeQueue *q, uint64_t batch, uint32_t seq, const XeUfence *uf = nullptr, uint32_t tlbWait = 0) {
-	uint32_t dw[64];   // jobDwords: at most 55 (render with job timing and a user fence), 60 with a TLB wait (tlbinring)
+	uint32_t dw[64];   // jobDwords: at most 55 (render with job timing and a user fence), 60 with a TLB wait (tlbinring),
+	                   // 62 with catpatch's CS_CHICKEN1 LRI (35 + 27, user render queues only)
 	return queueEmitEx(q, batch, nullptr, 0, seq, dw, uf, tlbWait);
 }
 
@@ -4982,6 +5036,20 @@ static void dgPrint(const XeDiagEv &e, uint32_t ring, uint64_t ref, DgAsidCache 
 					(e.e ? "SCHED_CONTEXT_MODE_DONE enable" : "SCHED_CONTEXT_MODE_DONE disable") : e.c == 0x4600 ?
 					"DEREGISTER_CONTEXT_DONE" : e.c == 0x1008 ? "CONTEXT_RESET" : "?", e.d, dgQueueName(e.flags, e.d));
 			break;
+		case kDgDsArm: case kDgDsSubmit: case kDgDsExit: {   // catpatch
+			static const char *const why[5] = {"idle", "another queue on the class", "other", "ban", "left with this job"};
+			if (e.kind == kDgDsArm)
+				g2hLog("  tl %+lldus direct: guc_id %u (%s) armed behind job %u, entry %u, mailbox %u\n", rel, e.c,
+					dgQueueName(0, e.c), e.d, e.e, (uint32_t)e.a);
+			else if (e.kind == kDgDsSubmit)
+				g2hLog("  tl %+lldus direct: guc_id %u (%s) job %u released, batch 0x%llx, entry %u, mailbox %u%s%s\n", rel, e.c,
+					dgQueueName(0, e.c), e.d, e.b, e.e, (uint32_t)e.a, (e.flags & 1) ? ", TLB flush" : "",
+					(e.flags & 2) ? ", deviceWmb first" : ", no deviceWmb");
+			else
+				g2hLog("  tl %+lldus direct: guc_id %u (%s) left direct mode at seqno %u (%s), entry %u\n", rel, e.c,
+					dgQueueName(0, e.c), e.d, e.x < 5 ? why[e.x] : "?", e.e);
+			break;
+		}
 		default:
 			g2hLog("  tl %+lldus ring %u kind %u ?\n", rel, ring, e.kind);
 	}
@@ -5017,9 +5085,9 @@ static void diagTimeline(const XeQueue *fq, const char *why, bool gucOnly = fals
 	else
 		g2hLog("  timeline (%s) vs now (no CAT / context reset in the last 30 s): -50 ms; tlb issued %u done %u\n", why,
 			gTlbSeq, gDev ? gDev->tlbDone : 0);
-	if (const uint32_t dr = gDgTlb.dropped + gDgMisc.dropped + gDgClr.dropped + gDgGuc.dropped)
-		g2hLog("  tl records dropped (slot busy): %u (tlb %u, misc %u, clear %u, guc %u)\n", dr, gDgTlb.dropped, gDgMisc.dropped,
-			gDgClr.dropped, gDgGuc.dropped);
+	if (const uint32_t dr = gDgTlb.dropped + gDgMisc.dropped + gDgClr.dropped + gDgGuc.dropped + gDgDs.dropped)
+		g2hLog("  tl records dropped (slot busy): %u (tlb %u, misc %u, clear %u, guc %u, direct %u)\n", dr, gDgTlb.dropped,
+			gDgMisc.dropped, gDgClr.dropped, gDgGuc.dropped, gDgDs.dropped);
 	// the last invalidations before the reference, whatever their age (the morning's event: 641 ms)
 	if (!gucOnly) {
 		uint64_t lastPp = 0;
@@ -5047,9 +5115,9 @@ static void diagTimeline(const XeQueue *fq, const char *why, bool gucOnly = fals
 			gDgGgttSeq, in5, clr);
 	}
 	// the rings' ranges: from the window's start (the scheduling ring: also its last 8, and fq's last 6) to now
-	const XeDiagRing *rings[4] = {&gDgTlb, &gDgMisc, &gDgClr, &gDgGuc};
-	uint32_t from[4], to[4];
-	for (uint32_t k = 0; k < 4; k++) {
+	const XeDiagRing *rings[5] = {&gDgTlb, &gDgMisc, &gDgClr, &gDgGuc, &gDgDs};   // catpatch: + direct submission
+	uint32_t from[5], to[5];
+	for (uint32_t k = 0; k < 5; k++) {
 		to[k] = xeDiagHead(*rings[k]);
 		from[k] = gucOnly && k != 3 ? to[k] : xeDiagFrom(*rings[k], to[k], lo);
 	}
@@ -5065,19 +5133,22 @@ static void diagTimeline(const XeQueue *fq, const char *why, bool gucOnly = fals
 		}
 		if (e.ns < lo || e.ns > hi) return false;
 		if (e.kind == kDgClrSub) return (e.flags & 2) != 0;   // only clears of BOs freed before they landed
+		// catpatch: direct-submission releases of the faulting queue only (arms and exits of every queue), within 10 ms
+		// before the error, so they cannot push the other records out of the 64 lines
+		if (e.kind == kDgDsSubmit) return e.c == id && !g && e.ns + 10000000ull >= ref;
 		return true;
 	};
 	XeDiagMerge m;
 	XeDiagEv e;
 	uint32_t k, total = 0;
-	xeDiagMergeInit(m, rings, from, to, 4);
+	xeDiagMergeInit(m, rings, from, to, 5);
 	while (xeDiagMergeNext(m, &e, &k))
 		if (keep(e, k)) total++;
 	uint32_t skip = total > kDgMaxLines ? total - kDgMaxLines : 0;
 	if (skip) g2hLog("  tl ... %u earlier records not shown (at most %u)\n", skip, kDgMaxLines);
 	DgAsidCache ac = {};
 	uint64_t newest = 0;
-	xeDiagMergeInit(m, rings, from, to, 4);
+	xeDiagMergeInit(m, rings, from, to, 5);
 	while (xeDiagMergeNext(m, &e, &k)) {
 		if (!keep(e, k)) continue;
 		if (skip) {
@@ -5091,6 +5162,58 @@ static void diagTimeline(const XeQueue *fq, const char *why, bool gucOnly = fals
 		if (newest > gDgPrintedNs) gDgPrintedNs = newest;
 		gDgPrintedAt = now;
 	}
+}
+
+// catpatch: whether q is in direct submission: armed (its ring ends in a slot polling the mailbox), its entry, the
+// mailbox value (the last job released through it), the last seqno of its last stretch, the age of its last direct
+// job; and the device's switches (the q line of the dump has its seqnos). gSchedLock.
+static int dsStateLine(const XeQueue *q, char *b, size_t len) {
+	const uint32_t mbox = gDsMem && q->dsEntry ? *dsCpu(dsMboxG(q)) : 0;
+	return snprintf(b, len, "  direct: on %d, ds_wmb %d (%llu), armed q %d; this q: %s, entry %u, mbox %u, stretch end %u, "
+		"last direct job %lldus ago\n", gDirect, gDsWmb, (unsigned long long)gDsWmbN,
+		gDsQ ? (int)gDsQ->gucId : -1, q->dsArmed ? "ARMED" : "not armed", q->dsEntry, mbox, q->dsEndSeq,
+		q->dsLastNs ? (long long)((nowNs() - q->dsLastNs) / 1000) : -1ll);
+}
+
+// catpatch: one render queue's saved CONTEXT_CONTROL and CS_CHICKEN1 (xe_preempt.h) into b; the image as the context
+// last saved it (a running context's is from its previous switch-out; a queue that never ran has the empty LRC's zeros).
+// A VRAM LRC is read through BAR2: the caller writes the GPU's L2 back first (ctxPreemptL2).
+static int ctxPreemptLine(XeQueue *q, char *b, size_t len, const char *tag) {
+	if (!q->lrcCpu) return snprintf(b, len, "  %s guc %u %s: no LRC mapping\n", tag, q->gucId, q->name);
+	const uint32_t *regs = lrcRegs(q);
+	lrcReadPrep(q, regs, (kXeCtxCsChicken1 + 1) * 4);
+	const uint32_t ctl = regs[kXeCtxContextControl], reg = regs[kXeCtxCsChicken1 - 1], v = regs[kXeCtxCsChicken1];
+	return snprintf(b, len, "  %s guc %u %s seqno %u: CONTEXT_CONTROL 0x%08x%s, CS_CHICKEN1 [0x%x] = 0x%08x: %s\n", tag,
+		q->gucId, q->kernel ? "kernel" : q->name, q->submitted, ctl, ctl & 1 ? " (RESTORE_INHIBIT set)" : "", reg, v,
+		(reg & 0x3ffffu) == kXeCsChicken1Rcs ? xeGpgpuName(xeCtxGpgpuLevel(regs)) : "slot not CS_CHICKEN1 (never saved?)");
+}
+// Whether any user render queue has its LRC in VRAM; then the GPU's L2 is written back (XE2_GLOBAL_INVAL, 1 ms at most)
+// so the BAR reads see the context saves. gSchedLock (the flush polls for up to 1 ms with it held: diagnostics only).
+static void ctxPreemptL2() {
+	bool vram = false;
+	for (uint32_t k = 0; k < kMaxGucIds && !vram; k++) {
+		const XeQueue *q = gQueueByGuc[0][k];
+		vram = q && !isBindQ(q) && q->cls == DRM_XE_ENGINE_CLASS_RENDER && q->lrcBlk;
+	}
+	if (vram) gDev->l2Flush();
+}
+int xeCtxPreemptString(char *b, size_t len) {
+	IOLockLock(gSchedLock);
+	ctxPreemptL2();
+	int k = snprintf(b, len, "gpgpu_preempt %d (%s); WMTP fuse (XEHP_FUSE4 CFEG_WMTP_DISABLE) %u%s; CS_CHICKEN1 LRIs %llu\n"
+		"golden render image: CONTEXT_CONTROL 0x%08x, CS_CHICKEN1 [0x%x] = 0x%08x\n"
+		"MEMORY_CAT_ERRORs %u, GuC context resets %u, GT resets %u\n"
+		"direct %d, ds_wmb %d (deviceWmb before %llu mailbox writes), armed queue %d; tlb_every_batch %d\n", gGpgpuPreempt, xeGpgpuName(gGpgpuPreempt),
+		gWmtpFused ? 1u : 0u, gWmtpFused ? " (Linux: thread-group on render and compute, DISABLE_WMTP_ON_UNSUPPORTED_HW)" : "",
+		(unsigned long long)gGpgpuLris, gGoldenCtxCtl, gGoldenCc1Reg, gGoldenCc1, gRecSt.catErrors, gStats.gucCtxResets,
+		gStats.gtResets, gDirect, gDsWmb, (unsigned long long)gDsWmbN, gDsQ ? (int)gDsQ->gucId : -1, gTlbEveryBatch);
+	for (uint32_t g = 0; g < kMaxGucIds && k > 0 && (size_t)k < len; g++) {
+		XeQueue *q = gQueueByGuc[0][g];
+		if (!q || isBindQ(q) || q->closed || q->cls != DRM_XE_ENGINE_CLASS_RENDER) continue;
+		k += ctxPreemptLine(q, b + k, len - (size_t)k, "rcs ctx");
+	}
+	IOLockUnlock(gSchedLock);
+	return k;
 }
 
 static void engineDumpBody(const char *why, const XeQueue *fq);
@@ -5158,6 +5281,34 @@ static void engineDumpBody(const char *why, const XeQueue *fq) {
 		const uint64_t pdp = (uint64_t)regs[CTX_PDP0_UDW] << 32 | regs[CTX_PDP0_LDW];
 		g2hLog("  ctx pdp0 0x%llx (vm root 0x%llx: %s), asid %u (vm %u)\n", pdp, pdeOf(fq->vm->root),
 			pdp == pdeOf(fq->vm->root) ? "same" : "DIFFERENT", regs[CTX_ASID], fq->vm->asid);
+	}
+	// catpatch: the GPGPU preemption level the faulting context and the other render contexts were saved with
+	// (xe_preempt.h; debug.intelxe.gpgpu_preempt), the faulting one first, at most 8 others
+	{
+		ctxPreemptL2();
+		char line[200];
+		dsStateLine(fq, line, sizeof line);   // catpatch: whether the faulting queue was in direct submission
+		g2hLog("%s", line);
+		if (walked && gDsMem) {   // the engine inside a direct-submission stub or post-stub (GGTT, first level)?
+			const uint64_t dsLo = gDsG, dsHi = gDsG + 0x1000ull + kDsEntries * (uint64_t)(kDsEntryBytes + kDsPostEntryBytes);
+			g2hLog("  direct: acthd 0x%llx %s, bbaddr 0x%llx %s (stubs 0x%llx-0x%llx)\n", acthdVa,
+				acthdVa >= dsLo && acthdVa < dsHi ? "IN THE STUBS" : "not in the stubs", bbVa,
+				bbVa >= dsLo && bbVa < dsHi ? "IN THE STUBS" : "not in the stubs", dsLo, dsHi);
+		}
+		g2hLog("  preemption: gpgpu_preempt %d, WMTP fuse %u, LRIs %llu; golden CS_CHICKEN1 0x%08x\n", gGpgpuPreempt,
+			gWmtpFused ? 1u : 0u, (unsigned long long)gGpgpuLris, gGoldenCc1);
+		if (fq->cls == DRM_XE_ENGINE_CLASS_RENDER) {
+			ctxPreemptLine(q, line, sizeof line, "faulting");
+			g2hLog("%s", line);
+		}
+		uint32_t others = 0;
+		for (uint32_t g = 0; g < kMaxGucIds && others < 8; g++) {
+			XeQueue *o = gQueueByGuc[0][g];
+			if (!o || isBindQ(o) || o == fq || o->closed || o->cls != DRM_XE_ENGINE_CLASS_RENDER) continue;
+			others++;
+			ctxPreemptLine(o, line, sizeof line, "other");
+			g2hLog("%s", line);
+		}
 	}
 	if (walked) {
 		ptWalkDump(fq->vm, bbVa & ~0xfffull, "bb");
@@ -7288,12 +7439,20 @@ static int recordGolden() {
 			memcpy(dst, src, e.lrcSize);
 			flushRange(dst, e.lrcSize);
 			gGoldenOk[e.gucClass] = true;
-			if (e.gucClass == 0) gGoldenCtxCtl = reinterpret_cast<const uint32_t *>(dst + 0x1000)[CTX_CONTEXT_CONTROL];
+			if (e.gucClass == 0) {   // waaudit + catpatch: what a context saved from the engine's power-on state holds
+				const auto *r = reinterpret_cast<const uint32_t *>(dst + 0x1000);
+				gGoldenCtxCtl = r[CTX_CONTEXT_CONTROL];
+				gGoldenCc1Reg = r[kXeCtxCsChicken1 - 1];
+				gGoldenCc1 = r[kXeCtxCsChicken1];
+			}
 		}
 		say("golden context class %u: %s%s\n", e.drmClass, err ? "FAILED" : "recorded",
 			!nSvg ? "" : " (Wa_14019789679: SVG state)");
 		if (!err && e.gucClass == 0)
-			say("golden render context: saved CONTEXT_CONTROL 0x%08x; debug.intelxe.default_lrc %d\n", gGoldenCtxCtl, gDefaultLrc);
+			say("golden render context: saved CONTEXT_CONTROL 0x%08x, CS_CHICKEN1 slot [0x%x] = 0x%08x (%s); "
+				"debug.intelxe.default_lrc %d\n", gGoldenCtxCtl, gGoldenCc1Reg, gGoldenCc1,
+				xeGpgpuName(xeCtxGpgpuLevel(reinterpret_cast<const uint32_t *>(gDev->miscBytes() + goldenRcsOff + 0x1000))),
+				gDefaultLrc);
 		if (b) queueTeardown(b);
 		if (a) queueTeardown(a);
 	}

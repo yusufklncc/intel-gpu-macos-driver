@@ -346,6 +346,9 @@ extern uint32_t gFuse4;      // waaudit: XEHP_FUSE4 (0x9114) as the last engine 
 extern int gBindAsync;       // rb8f: debug.intelxe.bind_async (xe_core.cpp)
 extern int gBindTlbFence, gExecTlbDep, gDeferJobs, gGgttInvalWait;   // rb8cost: DESIGN-rb8-cost.md (xe_core.cpp)
 extern int gTlbInring;        // tlbinring: debug.intelxe.tlb_inring (xe_core.cpp, xe_tlbinring.h)
+extern int gGpgpuPreempt;     // catpatch: debug.intelxe.gpgpu_preempt (xe_core.cpp, xe_preempt.h)
+int xeGpgpuPreemptSet(int v);   // catpatch: EINVAL for a value the knob refuses
+int xeCtxPreemptString(char *b, size_t len);   // catpatch: debug.intelxe.ctxpreempt
 extern int gJobTime;         // debug.intelxe.jobtime (xe_core.cpp)
 int xeJobTimeSet(int on);
 int xeJobTimeString(char *b, size_t len, int fwHold);

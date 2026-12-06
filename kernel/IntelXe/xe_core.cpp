@@ -54,6 +54,7 @@
 #include "xe_engact.h"      // engact: the GuC's engine activity statistics (sensors_raw v2)
 #include "xe_barrevoke.h"   // bar_revoke: CPU-mapped BOs leave the BAR window, their mappings redirected
 #include "xe_waitlat.h"     // dispatchlat: sync_spin_us, irq_wake
+#include "xe_catdiag.h"     // catdiag: the CAT dump's event timeline (diagnostic build)
 
 static IOLock *gResLock, *gSchedLock, *gClientsLock, *gTlbLock, *gWaitLock;
 static IOLock *gFaultLock;   // rb7j: gFaultVms, every XeVm::faults, gFaultRing (taken alone, never with another lock)
@@ -211,7 +212,9 @@ static uint64_t gL3Mask;
 static IOBufferMemoryDescriptor *gSeqnoMem;
 static constexpr uint32_t kSlotBytes = 16;
 static volatile uint32_t gTlbSeq;
-char gG2hLog[4096];
+// catdiag: 64 KB (was 4 KB, wrapped at 3500): one CAT dump with its timeline (diagTimeline) is 5-10 KB, and the first
+// one of a burst is the one that matters
+char gG2hLog[65536];
 uint32_t gG2hLen;
 
 static uint64_t nowNs() {
@@ -219,6 +222,74 @@ static uint64_t nowNs() {
 	clock_get_uptime(&abs);
 	absolutetime_to_nanoseconds(abs, &ns);
 	return ns;
+}
+
+// ─── catdiag (diagnostic build; xe_catdiag.h): what the driver did around a GuC MEMORY_CAT_ERROR ───────────────────
+// Fixed-size records in four rings, put with one atomic increment and plain stores from wherever the event happens (the
+// G2H reader and the H2G writer included); diagTimeline prints the ones around the error in the CAT dump. Rings: TLB
+// invalidations (gTlbLock order, so by seqno), other driver events (SLPC requests, GGTT MMIO invalidations), VRAM clears,
+// GuC scheduling H2Gs and their G2Hs. Default behaviour is unchanged: nothing here is read outside the dump.
+enum : uint16_t {
+	kDgTlb = 1,     // a TLB invalidation to the GuC: a start, b length (0: full), c seqno, d ASID, e the op dword;
+	                // flags bit 0 sent to the primary GuC (not during a GT reset), bit 1 to the media GuC too
+	kDgGgttMmio,    // a GGTT invalidation by MMIO (no GuC): c the GT
+	kDgSlpc,        // an SLPC parameter: c the id (6 min, 7 max), d MHz, e the cause (kDgSlpc*), a askedMhz << 32 |
+	                // disp lease mhz, b dispadapt mhz << 32 | step, x dispadapt steps
+	kDgClrSub,      // a fresh-VRAM clear (MEM_SET) queued: a DPA, b bytes, c fence slot, d seqno, e gen; flags bit 1: the
+	                // BO was freed before it landed (vramFree)
+	kDgClrFree,     // a BO freed with its clear pending: a DPA, b bytes, x when the clear was queued (0: not in the ring),
+	                // c/d/e the clear's fence; flags bit 0: its VRAM deferred (else leaked)
+	kDgClrBack,     // that VRAM back to the buddy (the deferred entry's clear landed): a DPA
+	kDgH2g,         // a scheduling H2G: c action, d guc_id, e runnable (SCHED_CONTEXT_MODE_SET); flags: the GT
+	kDgG2h,         // a scheduling / error G2H: c action, d first dword (guc_id), e second; flags: the GT
+};
+enum : uint32_t { kDgSlpcRaw = 0, kDgSlpcParams, kDgSlpcBoost, kDgSlpcKnob, kDgSlpcStep17 };
+static XeDiagEv gDgTlbEv[512], gDgMiscEv[256], gDgClrEv[256], gDgGucEv[256];
+static XeDiagRing gDgTlb = {0, 511, gDgTlbEv, 0}, gDgMisc = {0, 255, gDgMiscEv, 0}, gDgClr = {0, 255, gDgClrEv, 0},
+	gDgGuc = {0, 255, gDgGucEv, 0};
+static constexpr uint32_t kDgTlbDoneN = 1024;
+static XeDiagTlbDone gDgTlbDone[kDgTlbDoneN];   // the primary GuC's TLB_INVALIDATION_DONE times (G2H reader)
+static uint64_t gDgErrNs[kMaxGucIds];           // primary GT: when the last CAT / CONTEXT_RESET of a guc_id arrived
+static uint32_t gDgErrAct[kMaxGucIds], gDgErrType[kMaxGucIds];   // its action (0x6000 / 0x1008) and CAT type
+static volatile uint64_t gDgLastErrNs;          // the last one of any guc_id
+static volatile uint32_t gDgLastErrGuc;
+static volatile uint64_t gDgHeavyNs, gDgGgttNs;   // the last HEAVY PPGTT and the last GGTT invalidation issued (gTlbLock)
+static volatile uint32_t gDgHeavySeq, gDgGgttSeq;
+// What the next SLPC min/max is sent for (kDgSlpc*; gDevLock, as every caller of slpcSet): set before, cleared after
+static struct { uint32_t cause; uint64_t a, b, x; } gDgSlpcWhy;
+static void dgPut(XeDiagRing &r, uint16_t kind, uint16_t flags, uint64_t a, uint64_t b, uint64_t x, uint32_t c,
+	uint32_t d, uint32_t e, uint64_t ns = 0) {
+	const XeDiagEv v = {ns ? ns : nowNs(), a, b, x, c, d, e, proc_selfpid(), kind, flags, 0};
+	xeDiagPut(r, v);
+}
+// A TLB invalidation as it goes to the GuC(s) (gTlbLock: records and seqnos in the same order)
+static void dgTlb(uint32_t seq, uint32_t op, uint32_t asid, uint64_t start, uint64_t len, bool sent, bool media) {
+	const uint64_t ns = nowNs();
+	dgPut(gDgTlb, kDgTlb, (uint16_t)((sent ? 1 : 0) | (media ? 2 : 0)), start, len, 0, seq, asid, op, ns);
+	if ((op & 0xff) == 3) {
+		gDgGgttNs = ns;
+		gDgGgttSeq = seq;
+	} else if (!(op >> 8 & 0xf)) {
+		gDgHeavyNs = ns;
+		gDgHeavySeq = seq;
+	}
+}
+// catdiag: the H2Gs of a context's scheduling (IntelXe::ctSend, with that GuC's H2G lock held; returns at once for the
+// others, SCHED_CONTEXT of every submission included)
+void xeDiagH2g(uint32_t gt, const uint32_t *a, uint32_t len) {
+	const uint32_t act = a[0] & 0xffff;
+	uint32_t id;
+	switch (act) {
+		case 0x1001: case 0x4503: case 0x100b:   // SCHED_CONTEXT_MODE_SET, DEREGISTER_CONTEXT, UPDATE_CONTEXT_POLICIES
+			id = len > 1 ? a[1] : ~0u;
+			break;
+		case 0x4502: case 0x4601:   // REGISTER_CONTEXT(_MULTI_LRC) {flags, guc_id, ...}
+			id = len > 2 ? a[2] : ~0u;
+			break;
+		default:
+			return;
+	}
+	dgPut(gDgGuc, kDgH2g, (uint16_t)(gt ? 1 : 0), 0, 0, 0, act, id, act == 0x1001 && len > 2 ? a[2] : 0);
 }
 
 // Every waiter sleeps on one generation counter; anything that may complete a wait bumps it (interrupt, G2H, syncobj
@@ -248,7 +319,7 @@ static void g2hLog(const char *fmt, ...) {
 	vsnprintf(line, sizeof(line), fmt, ap);
 	va_end(ap);
 	IOLockLock(gSayLock);
-	if (gG2hLen >= 3500) gG2hLen = 0;
+	if (gG2hLen >= sizeof(gG2hLog) - 600) gG2hLen = 0;   // catdiag: 64 KB (was 4 KB, wrapped at 3500)
 	gG2hLen += (uint32_t)snprintf(gG2hLog + gG2hLen, sizeof(gG2hLog) - gG2hLen, "%s", line);
 	IOLockUnlock(gSayLock);
 	LOG("%s", line);
@@ -700,6 +771,21 @@ static bool vramAllocBo(XeBo *bo, uint64_t size, bool visible, bool contiguous =
 }
 
 static bool vramDeferUntil(VBlock *blocks, bool hi, const XeFence &f);   // after deferAdd
+// catdiag: a BO freed with its clear pending: its clear's record is marked (the timeline prints it) and the free
+// recorded with the time the clear was queued
+static void dgClrFreed(const XeBo *bo, uint64_t dpa, bool deferred) {
+	const XeFence &f = bo->clear;
+	const uint32_t head = xeDiagHead(gDgClr), old = xeDiagOldest(gDgClr, head);
+	uint64_t subNs = 0;
+	XeDiagEv e;
+	for (uint32_t i = head; i > old; i--)
+		if (xeDiagGet(gDgClr, i - 1, &e) && e.kind == kDgClrSub && e.c == f.slot && e.d == f.seqno && e.e == f.gen) {
+			subNs = e.ns;
+			__atomic_fetch_or(&gDgClr.ev[(i - 1) & gDgClr.mask].flags, (uint16_t)2, __ATOMIC_RELAXED);
+			break;
+		}
+	dgPut(gDgClr, kDgClrFree, deferred ? 1 : 0, dpa, bo->size, subNs, f.slot, f.seqno, f.gen);
+}
 static uint32_t gVramClearHeld;   // BOs whose VRAM was kept until its clear landed (gResLock)
 // tlblite: a BO's blocks go back to the buddy only once the copy-engine clear of its fresh VRAM (bo->clear, queued at
 // GEM_CREATE on the migrate queue) has landed: until then they become a deferred kDefVram entry that waits for that
@@ -711,7 +797,9 @@ static uint32_t gVramClearHeld;   // BOs whose VRAM was kept until its clear lan
 static void vramFree(XeBo *bo) {
 	uint64_t total = 0;
 	if (bo->blocks && !fenceSignaled(bo->clear)) {
+		const uint64_t dpa = bo->blocks->off;   // catdiag
 		const bool deferred = vramDeferUntil(bo->blocks, bo->hi, bo->clear);
+		dgClrFreed(bo, dpa, deferred);   // catdiag
 		IOLockLock(gResLock);
 		const uint32_t n = ++gVramClearHeld;
 		IOLockUnlock(gResLock);
@@ -1198,6 +1286,8 @@ static uint32_t mhzOf(uint32_t raw) { return (raw * 50 + 1) / 3; }
 void IntelXe::slpcSet(uint32_t id, uint32_t value) {
 	uint32_t set[4] = {0x3003, 6u << 8 | 2, id, value};   // SLPC_EVENT(PARAMETER_SET, 2)
 	ctSend(set, 4);
+	if (id == 6 || id == 7)   // catdiag: GLOBAL_MIN / GLOBAL_MAX_GT_UNSLICE_FREQ_MHZ, and what asked for it
+		dgPut(gDgMisc, kDgSlpc, 0, gDgSlpcWhy.a, gDgSlpcWhy.b, gDgSlpcWhy.x, id, value, gDgSlpcWhy.cause);
 }
 
 // slpcboost (xe_slpcboost.h): the lease, the GT's limits as slpcParams last read them (MHz) and the timer. gDevLock.
@@ -1251,8 +1341,10 @@ void IntelXe::slpcParams() {
 	gSlpcRpe = rpe;
 	const XeSlpcBounds b = slpcBounds();
 	const uint32_t max = xeSlpcCeiling(b), min = xeBoostEffectiveMin(gBoost, b, nowNs());
+	gDgSlpcWhy = {kDgSlpcParams, 0, 0, 0};   // catdiag
 	slpcSet(7, max);
 	const uint32_t ignoreEff = slpcMinSet(min, rpe);
+	gDgSlpcWhy = {};
 	gBoost.sentMhz = min;
 	gBoost.sentMaxMhz = max;
 	slpcSet(26, (uint32_t)gSlpcStrategy);
@@ -1273,7 +1365,11 @@ static void boostSync(uint64_t now) {
 	const XeSlpcBounds b = slpcBounds();
 	if (const uint32_t m = xeBoostToSend(gBoost, b, now)) {
 		if (boostReady()) {
+			// catdiag: the leases behind it (slpc_boost's, the display's plain one, dispadapt's step)
+			gDgSlpcWhy = {kDgSlpcBoost, (uint64_t)gBoost.askedMhz << 32 | gBoost.disp.mhz,
+				(uint64_t)gBoost.disp.a.mhz << 32 | gBoost.disp.a.step, gBoost.disp.a.cfg.nSteps};
 			gDev->slpcMinSet(m, gSlpcRpe);
+			gDgSlpcWhy = {};
 			gBoost.sentMhz = m;
 			gBoost.sends++;
 		} else if (!gDev || !gDev->up || gWedged || !gSlpcUp) {
@@ -1335,7 +1431,9 @@ int xeSlpcKnobWrite(bool isMax, int mhz) {
 		xeBoostExpire(gBoost, now);
 		if (boostReady()) {
 			if (const uint32_t max = xeSlpcMaxToSend(gBoost, slpcBounds())) {
+				gDgSlpcWhy = {kDgSlpcKnob, 0, 0, 0};   // catdiag
 				gDev->slpcSet(7, max);   // SLPC_PARAM_GLOBAL_MAX_GT_UNSLICE_FREQ_MHZ (pc_set_max_freq)
+				gDgSlpcWhy = {};
 				gBoost.sentMaxMhz = max;
 				gBoost.maxSends++;
 			}
@@ -1764,7 +1862,9 @@ int IntelXe::slpcStep() {
 			ctSend(unset, 3);
 			say("SLPC param %d unset\n", gSlpcParamId);
 		} else {
+			gDgSlpcWhy = {kDgSlpcStep17, 0, 0, 0};   // catdiag
 			slpcSet((uint32_t)gSlpcParamId, (uint32_t)gSlpcParamVal);
+			gDgSlpcWhy = {};
 			say("SLPC param %d = %d\n", gSlpcParamId, gSlpcParamVal);
 		}
 	}
@@ -2047,12 +2147,14 @@ void IntelXe::gucPollGt(uint32_t gt) {
 				case 0x7001:   // TLB_INVALIDATION_DONE {seqno}: completions arrive in order (xe_tlb_inval_done_handler)
 					if ((int32_t)(d0 - (gt ? mTlbDone : tlbDone)) > 0) {
 						if (!gt) costTlbDone(d0);   // rb8cost: issue to TLB_INVALIDATION_DONE
+						if (!gt) xeDiagTlbDoneMark(gDgTlbDone, kDgTlbDoneN, tlbDone, d0, nowNs());   // catdiag
 						(gt ? mTlbDone : tlbDone) = d0;
 						xeTlbWordPublish();   // tlbinring: jobs waiting in the ring go on without the worker
 					}
 					wake = kick = true;
 					break;
 				case 0x1002:   // SCHED_CONTEXT_MODE_DONE {guc_id, runnable}: only a disable is waited for
+					dgPut(gDgGuc, kDgG2h, (uint16_t)g, 0, 0, 0, action, d0, d1);   // catdiag
 					if (d0 < kMaxGucIds && !d1) {
 						gGucState[g][d0] |= kSchedOff;
 						if (gTdrWait[g][d0]) watch = true;   // the job watchdog waits for it
@@ -2061,12 +2163,25 @@ void IntelXe::gucPollGt(uint32_t gt) {
 					wake = true;
 					break;
 				case 0x4600:   // DEREGISTER_CONTEXT_DONE {guc_id}
+					dgPut(gDgGuc, kDgG2h, (uint16_t)g, 0, 0, 0, action, d0, d1);   // catdiag
 					if (d0 < kMaxGucIds) gGucState[g][d0] |= kDeregDone;
 					wake = true;
 					break;
 				case 0x1008:   // CONTEXT_RESET_NOTIFICATION {guc_id}
 				case 0x6000:   // NOTIFY_MEMORY_CAT_ERROR {guc_id, type}
 					if (action == 0x6000) gRecSt.catErrors++;
+					{   // catdiag: when it arrived, for the dump's timeline (diagTimeline)
+						const uint64_t now = nowNs();
+						const uint32_t catType = action == 0x6000 && len > 3 ? d1 : 0xdeadbeefu;
+						dgPut(gDgGuc, kDgG2h, (uint16_t)g, 0, 0, 0, action, d0, catType, now);
+						if (!gt && d0 < kMaxGucIds) {
+							gDgErrAct[d0] = action;
+							gDgErrType[d0] = catType;
+							gDgErrNs[d0] = now;
+							gDgLastErrGuc = d0;
+							gDgLastErrNs = now;
+						}
+					}
 					// The GuC stopped that context: as xe_guc_exec_queue_reset_trigger_cleanup, the submit worker takes
 					// the queue off the engine and the watchdog bans it once the GuC confirms (queueKickOff): what it had
 					// pending completes, waiters return and Mesa reads the ban as a lost device.
@@ -2091,6 +2206,7 @@ void IntelXe::gucPollGt(uint32_t gt) {
 					}
 					break;
 				case 0x1009:   // ENGINE_FAILURE_NOTIFICATION {guc_class, instance, reason}
+					dgPut(gDgGuc, kDgG2h, (uint16_t)g, 0, 0, 0, action, d0, d1);   // catdiag
 					// xe_guc_exec_queue_reset_failure_handler: the GuC could not reset the engine -> xe_gt_reset_async
 					g2hLog("G2H%s ENGINE_FAILURE class %u instance %u reason 0x%x\n", gt ? " media" : "", d0, d1,
 						len > 4 ? cmds[(head + 4) % size] : 0);
@@ -2220,6 +2336,7 @@ static uint32_t tlbInvalidateIssue(bool lite = false) {
 	// reset with it, so its TLBs are still invalidated.
 	if (!gResetting) gDev->guc(a, 3);
 	if (gDev->mediaOn()) gDev->guc(a, 3, MEDIA_GT_GSI_OFFSET);
+	dgTlb(seq, a[2], 0, 0, 0, !gResetting, gDev->mediaOn());   // catdiag
 	IOLockUnlock(gTlbLock);
 	gStats.tlbInvals++;
 	return seq;
@@ -2245,6 +2362,7 @@ static uint32_t tlbInvalidateRange(uint32_t asid, uint64_t start, uint64_t end, 
 	uint32_t a[7] = {0x7000, seq, 1u | tlbOpBits(lite), asid, (uint32_t)start, (uint32_t)(start >> 32), lg - 12};
 	if (!gResetting) gDev->guc(a, 7);   // as tlbInvalidateIssue
 	if (gDev->mediaOn()) gDev->guc(a, 7, MEDIA_GT_GSI_OFFSET);
+	dgTlb(seq, a[2], asid, start, 1ull << lg, !gResetting, gDev->mediaOn());   // catdiag
 	IOLockUnlock(gTlbLock);
 	gStats.tlbInvals++;
 	gStats.tlbRanged++;
@@ -2311,10 +2429,14 @@ uint32_t xeGgttInvalidate(uint32_t gt) {
 	if (!viaGuc) {
 		gDev->ggttInvalidateMmio(gt);
 		gGgttSt.mmio++;
+		dgPut(gDgMisc, kDgGgttMmio, 0, 0, 0, 0, gt, 0, 0);   // catdiag
 		return 0;
 	}
 	const bool media = gDev->mediaOn();
-	if (gt && !media) gDev->ggttInvalidateMmio(gt);   // a media GT whose GuC is being loaded: its MMIO path
+	if (gt && !media) {
+		gDev->ggttInvalidateMmio(gt);   // a media GT whose GuC is being loaded: its MMIO path
+		dgPut(gDgMisc, kDgGgttMmio, 0, 0, 0, 0, gt, 0, 0);   // catdiag
+	}
 	gTlbIssueNs = nowNs();
 	IOLockLock(gTlbLock);
 	const uint32_t seq = ++gTlbSeq;
@@ -2323,10 +2445,12 @@ uint32_t xeGgttInvalidate(uint32_t gt) {
 	uint32_t a[3] = {0x7000, seq, xeTlbInvalOp(kXeTlbInvalGuc)};   // XE_GUC_ACTION_TLB_INVALIDATION, the GGTT
 	const int err = gDev->guc(a, 3);
 	if (media) gDev->guc(a, 3, MEDIA_GT_GSI_OFFSET);
+	dgTlb(seq, a[2], 0, 0, 0, !err, media);   // catdiag
 	IOLockUnlock(gTlbLock);
 	if (err) {   // the H2G did not go out: the MMIO path for this one; a later completion covers the seqno
 		gDev->ggttInvalidateMmio(0);
 		gGgttSt.mmio++;
+		dgPut(gDgMisc, kDgGgttMmio, 0, 0, 0, 0, 0, 0, 0);   // catdiag
 		return 0;
 	}
 	gGgttSt.guc++;
@@ -2673,7 +2797,11 @@ static void deferReap() {
 		for (uint32_t i = 0; i < n; i++) {
 			if (ready[i].kind == kDefVm) vmFreeNow(static_cast<XeVm *>(ready[i].obj));
 			else if (ready[i].kind == kDefPt) ptTreeFree(static_cast<PtNode *>(ready[i].obj));
-			else if (ready[i].kind == kDefVram) vramListFree(static_cast<VramList *>(ready[i].obj));
+			else if (ready[i].kind == kDefVram) {
+				auto *l = static_cast<VramList *>(ready[i].obj);
+				if (ready[i].noTlb) dgPut(gDgClr, kDgClrBack, 0, l->blocks ? l->blocks->off : 0, 0, 0, 0, 0, 0);   // catdiag
+				vramListFree(l);
+			}
 			else if (ready[i].kind == kDefSys) sysListFree(static_cast<SysList *>(ready[i].obj));
 			else boPut(static_cast<XeBo *>(ready[i].obj));
 		}
@@ -4733,7 +4861,246 @@ static void ptVerifyDump(const XeVm *vm) {
 	g2hLog("  tables: %u checked%s, %u entries differ from the shadow\n", pages, pages >= 256 ? " (limit)" : "", diffs);
 }
 
+// ─── catdiag: the timeline around the error (the rings near gG2hLog; xe_catdiag.h) ───────────────────────────────────
+// The reference: when the CAT / CONTEXT_RESET G2H of fq's guc_id arrived (primary GT), else the last one of any guc_id,
+// either if less than 30 s ago; else now. Printed: the records from 50 ms before it to 50 ms after it (the dump runs a
+// little after the error), and of the scheduling H2Gs/G2Hs the last 8 and fq's last 6 whenever they were; clears only
+// for BOs freed before theirs landed (the others are counted). At most kDgMaxLines records, the newest kept. A dump
+// within 2 s of the last one prints only records newer than those it printed (a burst of errors: the first dump's
+// context stays in the 64 KB log). Lines are "  tl <time relative to the reference> <event>". Reads only: no wait, no
+// fault, no allocation (the queue names: gSchedLock, as the dump's callers hold it).
+static constexpr uint64_t kDgBeforeNs = 50000000ull, kDgAfterNs = 50000000ull, kDgRecentNs = 30000000000ull;
+static constexpr uint32_t kDgMaxLines = 64;
+static uint64_t gDgPrintedNs, gDgPrintedAt;   // the newest record the last timeline printed, and when it ran (gSchedLock)
+
+static const char *dgQueueName(uint32_t g, uint32_t id) {
+	if (g > 1 || id >= kMaxGucIds) return "?";
+	const XeQueue *q = gQueueByGuc[g][id];
+	if (!q) return "-";
+	if (isBindQ(q)) return "bind";
+	return q->kernel ? "kernel" : q->name;
+}
+// The process of a queue on a VM with that ASID (the first found; 8 cached per dump)
+struct DgAsidCache { uint32_t asid[8]; const char *name[8]; uint32_t n; };
+static const char *dgAsidName(DgAsidCache &c, uint32_t asid) {
+	for (uint32_t i = 0; i < c.n; i++)
+		if (c.asid[i] == asid) return c.name[i];
+	const char *who = "no queue";
+	for (uint32_t k = 0; k < kMaxGucIds; k++) {
+		const XeQueue *q = gQueueByGuc[0][k];
+		if (q && !isBindQ(q) && q->vm && q->vm->asid == asid) {
+			who = q->kernel ? "kernel" : q->name;
+			break;
+		}
+	}
+	c.asid[c.n % 8] = asid;
+	c.name[c.n % 8] = who;
+	c.n++;
+	return who;
+}
+static const char *dgRel(uint64_t t, uint64_t ref, char *b, size_t n) {
+	if (!t) snprintf(b, n, "never");
+	else snprintf(b, n, "%+lldus", (long long)xeDiagRelUs(t, ref));
+	return b;
+}
+static const char *dgH2gName(uint32_t act, uint32_t runnable) {
+	switch (act) {
+		case 0x1001: return runnable ? "schedule enable" : "schedule disable";
+		case 0x4502: return "register context";
+		case 0x4601: return "register context (multi-LRC)";
+		case 0x4503: return "deregister context";
+		case 0x100b: return "context policies";
+		default: return "?";
+	}
+}
+static void dgPrint(const XeDiagEv &e, uint32_t ring, uint64_t ref, DgAsidCache &ac) {
+	char t[24], u[24];
+	const long long rel = (long long)xeDiagRelUs(e.ns, ref);
+	switch (e.kind) {
+		case kDgTlb: {
+			const uint32_t type = e.e & 0xff;
+			const uint64_t done = xeDiagTlbDoneAt(gDgTlbDone, kDgTlbDoneN, e.c);
+			const char *dn = done ? dgRel(done, ref, u, sizeof(u)) : tlbSeqDone(e.c) ? "yes(no time)" : "PENDING";
+			const char *ns = (e.flags & 1) ? "" : " NOT SENT (GT reset or H2G error)";
+			if (type == 1)
+				g2hLog("  tl %+lldus tlb %u PPGTT %s asid %u (%s) 0x%llx+0x%llx issued %+lldus done %s pid %d%s\n", rel, e.c,
+					xeDiagTlbMode(e.e), e.d, dgAsidName(ac, e.d), e.a, e.b, rel, dn, e.pid, ns);
+			else
+				g2hLog("  tl %+lldus tlb %u %s %s issued %+lldus done %s pid %d%s\n", rel, e.c, xeDiagTlbType(e.e),
+					xeDiagTlbMode(e.e), rel, dn, e.pid, ns);
+			break;
+		}
+		case kDgGgttMmio:
+			g2hLog("  tl %+lldus ggtt invalidation by MMIO, gt %u, pid %d\n", rel, e.c, e.pid);
+			break;
+		case kDgSlpc: {
+			const uint32_t asked = (uint32_t)(e.a >> 32), disp = (uint32_t)e.a, amhz = (uint32_t)(e.b >> 32), step = (uint32_t)e.b;
+			char why[64];
+			switch (e.e) {
+				case kDgSlpcParams: snprintf(why, sizeof(why), "SLPC start (bring-up, GT reset, resume)"); break;
+				case kDgSlpcKnob: snprintf(why, sizeof(why), "slpc_min/slpc_max write"); break;
+				case kDgSlpcStep17: snprintf(why, sizeof(why), "step 17 raw parameter"); break;
+				case kDgSlpcBoost:
+					if (amhz) snprintf(why, sizeof(why), "disp_boost dispadapt step %u/%llu (%u MHz)", step, e.x, amhz);
+					else if (disp) snprintf(why, sizeof(why), "disp_boost lease (%u MHz)", disp);
+					else if (asked) snprintf(why, sizeof(why), "slpc_boost lease (%u MHz)", asked);
+					else snprintf(why, sizeof(why), "lease ended: the floor");
+					break;
+				default: snprintf(why, sizeof(why), "?"); break;
+			}
+			g2hLog("  tl %+lldus slpc %s %u MHz: %s\n", rel, e.c == 6 ? "min" : "max", e.d, why);
+			break;
+		}
+		case kDgClrSub: {
+			const XeFence f = {0, e.c, e.e, e.d};
+			g2hLog("  tl %+lldus clear (MEM_SET) queued: dpa 0x%llx %llu KB, fence slot %u seqno %u (done %u now: %s)\n", rel,
+				e.a, e.b >> 10, e.c, e.d, e.c < kSlots ? seqnoOf(e.c) : 0, fenceSignaled(f) ? "landed" : "NOT landed");
+			break;
+		}
+		case kDgClrFree: {
+			const XeFence f = {0, e.c, e.e, e.d};
+			g2hLog("  tl %+lldus BO %llu KB dpa 0x%llx freed with its clear pending (queued %s, seqno %u, %s now): VRAM %s\n",
+				rel, e.b >> 10, e.a, e.x ? dgRel(e.x, ref, t, sizeof(t)) : "before the ring", e.d,
+				fenceSignaled(f) ? "landed" : "NOT landed", (e.flags & 1) ? "deferred" : "leaked");
+			break;
+		}
+		case kDgClrBack:
+			g2hLog("  tl %+lldus VRAM 0x%llx of a BO freed under its clear back to the buddy (the clear landed)\n", rel, e.a);
+			break;
+		case kDgH2g:
+			g2hLog("  tl %+lldus h2g%s %s guc_id %u (%s)\n", rel, e.flags ? " media" : "", dgH2gName(e.c, e.e), e.d,
+				dgQueueName(e.flags, e.d));
+			break;
+		case kDgG2h:
+			if (e.c == 0x6000)
+				g2hLog("  tl %+lldus g2h%s MEMORY_CAT_ERROR guc_id %u (%s) type 0x%x\n", rel, e.flags ? " media" : "", e.d,
+					dgQueueName(e.flags, e.d), e.e);
+			else if (e.c == 0x1009)
+				g2hLog("  tl %+lldus g2h%s ENGINE_FAILURE class %u instance %u\n", rel, e.flags ? " media" : "", e.d, e.e);
+			else
+				g2hLog("  tl %+lldus g2h%s %s guc_id %u (%s)\n", rel, e.flags ? " media" : "", e.c == 0x1002 ?
+					(e.e ? "SCHED_CONTEXT_MODE_DONE enable" : "SCHED_CONTEXT_MODE_DONE disable") : e.c == 0x4600 ?
+					"DEREGISTER_CONTEXT_DONE" : e.c == 0x1008 ? "CONTEXT_RESET" : "?", e.d, dgQueueName(e.flags, e.d));
+			break;
+		default:
+			g2hLog("  tl %+lldus ring %u kind %u ?\n", rel, ring, e.kind);
+	}
+}
+
+// gucOnly: the scheduling H2Gs/G2Hs alone (the "schedule disable not confirmed" GT reset, seconds after the error)
+static void diagTimeline(const XeQueue *fq, const char *why, bool gucOnly = false) {
+	const uint64_t now = nowNs();
+	const uint32_t g = fq ? gtIdx(fq->eng->gt) : 0, id = fq ? fq->gucId : ~0u;
+	uint64_t ref = now;
+	uint32_t refGuc = ~0u, refAct = 0, refType = 0;
+	if (fq && !g && id < kMaxGucIds && gDgErrNs[id] && now - gDgErrNs[id] < kDgRecentNs) {
+		ref = gDgErrNs[id];
+		refGuc = id;
+	} else if (gDgLastErrNs && now - gDgLastErrNs < kDgRecentNs) {
+		ref = gDgLastErrNs;
+		refGuc = gDgLastErrGuc;
+	}
+	if (refGuc < kMaxGucIds) {
+		refAct = gDgErrAct[refGuc];
+		refType = gDgErrType[refGuc];
+	}
+	const uint64_t lo0 = ref > kDgBeforeNs ? ref - kDgBeforeNs : 0, hi = ref + kDgAfterNs;
+	const bool burst = gDgPrintedAt && now - gDgPrintedAt < 2000000000ull && !gucOnly;
+	const uint64_t lo = burst && gDgPrintedNs >= lo0 ? gDgPrintedNs + 1 : lo0;
+	char a[24], b[24], c[24];
+	if (refGuc < kMaxGucIds)
+		g2hLog("  timeline (%s) vs %s guc_id %u%s%s: %s ms..+%llu ms, now %+lldus; tlb issued %u done %u%s\n", why,
+			refAct == 0x6000 ? "MEMORY_CAT_ERROR" : "CONTEXT_RESET", refGuc, refAct == 0x6000 ? " type " : "",
+			refAct == 0x6000 ? (snprintf(c, sizeof(c), "0x%x", refType), c) : "", lo == lo0 ? "-50" : "(after the last dump)",
+			kDgAfterNs / 1000000, (long long)xeDiagRelUs(now, ref), gTlbSeq, gDev ? gDev->tlbDone : 0,
+			gucOnly ? "; GuC scheduling only" : "");
+	else
+		g2hLog("  timeline (%s) vs now (no CAT / context reset in the last 30 s): -50 ms; tlb issued %u done %u\n", why,
+			gTlbSeq, gDev ? gDev->tlbDone : 0);
+	if (const uint32_t dr = gDgTlb.dropped + gDgMisc.dropped + gDgClr.dropped + gDgGuc.dropped)
+		g2hLog("  tl records dropped (slot busy): %u (tlb %u, misc %u, clear %u, guc %u)\n", dr, gDgTlb.dropped, gDgMisc.dropped,
+			gDgClr.dropped, gDgGuc.dropped);
+	// the last invalidations before the reference, whatever their age (the morning's event: 641 ms)
+	if (!gucOnly) {
+		uint64_t lastPp = 0;
+		uint32_t lastPpSeq = 0, lastPpOp = 0, in5 = 0, clr = 0;
+		const uint32_t th = xeDiagHead(gDgTlb), to = xeDiagOldest(gDgTlb, th);
+		XeDiagEv e;
+		for (uint32_t i = th; i > to; i--) {
+			if (!xeDiagGet(gDgTlb, i - 1, &e)) break;
+			if (e.ns > ref) continue;
+			if (ref - e.ns <= 5000000ull) in5++;
+			if (!lastPp && (e.e & 0xff) != 3) {
+				lastPp = e.ns;
+				lastPpSeq = e.c;
+				lastPpOp = e.e;
+			}
+			if (lastPp && ref - e.ns > 5000000ull) break;
+		}
+		const uint32_t ch = xeDiagHead(gDgClr);
+		for (uint32_t i = xeDiagFrom(gDgClr, ch, lo0); i != ch; i++)
+			if (xeDiagGet(gDgClr, i, &e) && e.kind == kDgClrSub && e.ns <= hi) clr++;
+		const uint64_t heavy = gDgHeavyNs, ggtt = gDgGgttNs;
+		g2hLog("  tl last: PPGTT before it %s (tlb %u %s), HEAVY PPGTT %s (tlb %u), GGTT %s (tlb %u); %u invals in 5 ms before; "
+			"clears queued in the window %u\n", lastPp ? dgRel(lastPp, ref, a, sizeof(a)) : "older than the ring", lastPpSeq,
+			lastPp ? xeDiagTlbMode(lastPpOp) : "-", dgRel(heavy, ref, b, sizeof(b)), gDgHeavySeq, dgRel(ggtt, ref, c, sizeof(c)),
+			gDgGgttSeq, in5, clr);
+	}
+	// the rings' ranges: from the window's start (the scheduling ring: also its last 8, and fq's last 6) to now
+	const XeDiagRing *rings[4] = {&gDgTlb, &gDgMisc, &gDgClr, &gDgGuc};
+	uint32_t from[4], to[4];
+	for (uint32_t k = 0; k < 4; k++) {
+		to[k] = xeDiagHead(*rings[k]);
+		from[k] = gucOnly && k != 3 ? to[k] : xeDiagFrom(*rings[k], to[k], lo);
+	}
+	// (not in a burst: the dump before printed them)
+	const uint32_t any8 = burst ? to[3] : xeDiagLastN(gDgGuc, to[3], 8, [](const XeDiagEv &) { return true; });
+	const uint32_t mine6 = burst ? to[3] : xeDiagLastN(gDgGuc, to[3], 6, [&](const XeDiagEv &e) { return e.d == id && e.flags == g; });
+	if ((int32_t)(any8 - from[3]) < 0) from[3] = any8;
+	if ((int32_t)(mine6 - from[3]) < 0) from[3] = mine6;
+	auto keep = [&](const XeDiagEv &e, uint32_t k) {
+		if (k == 3) {   // the scheduling ring's last 8 and fq's last 6, whenever they were
+			const uint32_t i = e.seq - 1;
+			if ((int32_t)(i - any8) >= 0 || ((int32_t)(i - mine6) >= 0 && e.d == id && e.flags == g)) return true;
+		}
+		if (e.ns < lo || e.ns > hi) return false;
+		if (e.kind == kDgClrSub) return (e.flags & 2) != 0;   // only clears of BOs freed before they landed
+		return true;
+	};
+	XeDiagMerge m;
+	XeDiagEv e;
+	uint32_t k, total = 0;
+	xeDiagMergeInit(m, rings, from, to, 4);
+	while (xeDiagMergeNext(m, &e, &k))
+		if (keep(e, k)) total++;
+	uint32_t skip = total > kDgMaxLines ? total - kDgMaxLines : 0;
+	if (skip) g2hLog("  tl ... %u earlier records not shown (at most %u)\n", skip, kDgMaxLines);
+	DgAsidCache ac = {};
+	uint64_t newest = 0;
+	xeDiagMergeInit(m, rings, from, to, 4);
+	while (xeDiagMergeNext(m, &e, &k)) {
+		if (!keep(e, k)) continue;
+		if (skip) {
+			skip--;
+			continue;
+		}
+		dgPrint(e, k, ref, ac);
+		if (e.ns > newest) newest = e.ns;
+	}
+	if (!gucOnly) {
+		if (newest > gDgPrintedNs) gDgPrintedNs = newest;
+		gDgPrintedAt = now;
+	}
+}
+
+static void engineDumpBody(const char *why, const XeQueue *fq);
+// catdiag: the dump, then the timeline around the error
 static void engineDump(const char *why, const XeQueue *fq = nullptr) {
+	engineDumpBody(why, fq);
+	diagTimeline(fq, why);
+}
+
+static void engineDumpBody(const char *why, const XeQueue *fq) {
 	if (!gDev || !gDev->fwOn(true)) {
 		g2hLog("  dump (%s): no forcewake\n", why);
 		engineDumpMm(fq);
@@ -4742,7 +5109,11 @@ static void engineDump(const char *why, const XeQueue *fq = nullptr) {
 	bool walked = false;
 	uint64_t bbVa = 0, acthdVa = 0;
 	const uint32_t f = gDev->mmioRead(0xcec4), d0 = gDev->mmioRead(0xceb8), d1 = gDev->mmioRead(0xcebc);
-	g2hLog("  dump (%s): fault 0x%08x va 0x%llx\n", why, f, (uint64_t)(d1 & 0xf) << 44 | (uint64_t)d0 << 12);
+	// uptrdiag v4 (9523feb), ported for catdiag: XEHP_RING_FAULT_REG bit 0 is its valid bit; the TLB data registers belong
+	// to a fault only while it is set (i915's gen8_check_faults reads them only then; Linux xe does not read them at all).
+	// By the time this runs the GuC has handled the error, so a clear valid bit says nothing about this event's address.
+	g2hLog("  dump (%s): fault 0x%08x (%s) tlbdata 0x%08x 0x%08x -> va 0x%llx%s\n", why, f, f & 1 ? "VALID" : "not valid",
+		d0, d1, (uint64_t)(d1 & 0xf) << 44 | (uint64_t)d0 << 12, f & 1 ? "" : " (whatever was last latched there)");
 	for (uint32_t i = 0; i < gNumEngines; i++) {
 		const XeEngine &e = gEngines[i];
 		if (e.gt || (e.drmClass != 0 && e.drmClass != 4)) continue;
@@ -4979,6 +5350,11 @@ static void watchRun(thread_call_param_t, thread_call_param_t) {
 						q->tdr = 0;
 					} else {
 						reset = "schedule disable not confirmed";
+						// catdiag: which queue, and the GuC scheduling messages around its error
+						g2hLog("queue guc_id %u (%s, class %u): schedule disable not confirmed in %llu ms (guc 0x%x%s): GT reset\n",
+							q->gucId, q->kernel ? "kernel" : q->name, q->cls, (now - q->tdrSince) / 1000000,
+							gGucState[g][q->gucId], q->schedOffSent ? ", disable sent" : ", disable NOT sent");
+						diagTimeline(q, "schedule disable not confirmed", true);
 					}
 				}
 				continue;
@@ -5519,6 +5895,8 @@ static int vramClear(XeBo *bo) {
 	}
 	IOFree(cmd, kMax * 4);
 	if (!err) gStats.clears++;
+	if (!err)   // catdiag: the clear's fence, for a BO freed before it lands (vramFree)
+		dgPut(gDgClr, kDgClrSub, 0, bo->dpa, bo->size, 0, bo->clear.slot, bo->clear.seqno, bo->clear.gen);
 	return err;
 }
 

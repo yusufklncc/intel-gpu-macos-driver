@@ -332,7 +332,7 @@ SYSCTL_PROC(_debug_intelxe, OID_AUTO, vcs, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG
 	"rb7o: video queues (logical masks, the engine each last job started on) and user interrupts per video engine");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, vcs_busy, CTLTYPE_STRING | CTLFLAG_RD, nullptr, 1, vcsHandler, "A",
 	"rb7o: video engine busy sampling over 250 ms (root; wakes the media GT while it samples)");
-extern char gG2hLog[4096];
+extern char gG2hLog[65536];   // catdiag: was 4 KB
 #if INTELXE_DEBUG
 // Batch dumps hold other processes' command dwords: debug builds only, and readable by root only (no CTLFLAG_ANYBODY).
 extern char gExecLog[16384];
@@ -352,6 +352,10 @@ static int g2hHandler SYSCTL_HANDLER_ARGS {
 	return err;
 }
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, g2h, CTLTYPE_STRING | CTLFLAG_RD, nullptr, 0, g2hHandler, "A", "unusual G2H messages (root)");
+// catdiag: a diagnostic build. The kext's bundle version is VERSION's (build.py takes no suffix, and a kext version must
+// parse as one), so this says which build is loaded: `sysctl debug.intelxe.build`.
+static char gBuildTag[] = "catdiag: 0.1.8 kernel (2f62533) + the CAT dump's event timeline";
+SYSCTL_STRING(_debug_intelxe, OID_AUTO, build, CTLFLAG_RD | CTLFLAG_ANYBODY, gBuildTag, 0, "diagnostic build tag");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY, nullptr, 0, statsHandler, "A", "interrupt, scheduler and TLB counters");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, dispcheck, CTLTYPE_STRING | CTLFLAG_RD, nullptr, 0, dispCheckHandler, "A",
 	"display buffers read back by CPU, copy engine (raw, decompressed) and CPU after an L2 flush (root)");
@@ -1020,6 +1024,7 @@ bool IntelXe::start(IOService *provider) {
 		if (intelxeBootArg("IntelXe", "intelxe_wa_skip", &ws, sizeof(ws))) gWaSkip = ws;
 	}
 	if (!IOService::start(provider) || gDev) return false;
+	LOG("%s (debug.intelxe.build)", gBuildTag);   // catdiag
 	// debug.intelxe.surfvram at boot: the personality's IntelXeSurfVramDefault (Info.plist: build.py --surfvram N), then the
 	// boot-arg intelxe_surfvram=N, which wins. Neither: 0 (off), as before. 0-3 as the sysctl takes them.
 	if (OSNumber *d = OSDynamicCast(OSNumber, getProperty("IntelXeSurfVramDefault"))) gSurfVram = (int)d->unsigned32BitValue();
@@ -1114,6 +1119,7 @@ bool IntelXe::start(IOService *provider) {
 	sysctl_register_oid(&sysctl__debug_intelxe_freq);
 	sysctl_register_oid(&sysctl__debug_intelxe_freq_manual);
 	sysctl_register_oid(&sysctl__debug_intelxe_g2h);
+	sysctl_register_oid(&sysctl__debug_intelxe_build);   // catdiag
 	sysctl_register_oid(&sysctl__debug_intelxe_irq);
 	sysctl_register_oid(&sysctl__debug_intelxe_video);
 	sysctl_register_oid(&sysctl__debug_intelxe_media_slpc);
@@ -1340,6 +1346,7 @@ void IntelXe::stop(IOService *provider) {
 	sysctl_unregister_oid(&sysctl__debug_intelxe_video);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_irq);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_g2h);
+	sysctl_unregister_oid(&sysctl__debug_intelxe_build);   // catdiag
 	sysctl_unregister_oid(&sysctl__debug_intelxe_freq_manual);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_freq);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_hwconfig);
@@ -2995,6 +3002,7 @@ int IntelXe::ctSend(const uint32_t *action, uint32_t len, uint32_t gt, bool requ
 	h.fence[h.next % 64] = (uint16_t)f;
 	h.action[h.next % 64] = (uint16_t)action[0];
 	h.next++;
+	xeDiagH2g(gi, action, len);   // catdiag: scheduling H2Gs for the CAT dump's timeline (xe_core.cpp)
 	IOLockUnlock(gH2gLock[gi]);
 	return 0;
 }

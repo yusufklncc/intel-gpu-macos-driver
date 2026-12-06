@@ -397,6 +397,7 @@ extern IntelXeStats gStats;
 // The last 64 H2G actions per GuC by CT fence (ctSend), to name the request a G2H failure reply refers to.
 struct H2gHistory { uint16_t fence[64]; uint16_t action[64]; uint32_t next; };
 extern H2gHistory gH2gHist[2];
+void xeDiagH2g(uint32_t gt, const uint32_t *action, uint32_t len);   // catdiag (xe_core.cpp): ctSend's scheduling H2Gs
 bool xeCoreInit();
 void xeCoreFini();
 int xeStatsString(char *out, size_t len);

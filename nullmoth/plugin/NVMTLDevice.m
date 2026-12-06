@@ -650,8 +650,8 @@ __attribute__((constructor)) static void nvmtl_nvdec_in_decode_service(void)
 //
 // Exclusions: WindowServer; WebKit processes (the AV1 decoder only with the opt-in file below; the encoders never).
 // NVMTL_NO_INTELXEDEC=1 / NVMTL_NO_INTELXEVENC=1 (environment or diag flag) keep a process out.
-#define NVMTL_INTELXE_AV1DEC "/Library/GPUBundles/nvmtl/libintelxeav1dec.dylib"
-#define NVMTL_INTELXE_VENC "/Library/GPUBundles/nvmtl/libintelxevenc.dylib"
+#define NVMTL_INTELXE_AV1DEC nvmtl_companion("libintelxeav1dec.dylib")
+#define NVMTL_INTELXE_VENC nvmtl_companion("libintelxevenc.dylib")
 #define NVMTL_INTELXE_WEBKIT_OPTIN "/Library/GPUBundles/nvmtl/intelxedec-webkit"
 typedef OSStatus (*NvmtlCodecFactory)(FourCharCode, CFAllocatorRef, void *);
 static NvmtlCodecFactory nvmtl_codec_load(const char *lib, const char *sym)

@@ -340,6 +340,9 @@ extern int gGucRc, gRc6Ctl, gFwHold, gMmioAddr, gRangeInval, gHugePages, gCtxPol
 extern int gVcsSingle;
 extern int gTlbEveryBatch;   // rb7k
 extern int gTlbOp;           // tlblite: debug.intelxe.tlb_op (A/B test of the PPGTT TLB invalidation mode)
+extern int gWaSkip;          // waaudit: debug.intelxe.wa_skip (xe_waaudit.h kXeWaSkip*), IntelXe.cpp
+extern int gDefaultLrc;      // waaudit: debug.intelxe.default_lrc, IntelXe.cpp
+extern uint32_t gFuse4;      // waaudit: XEHP_FUSE4 (0x9114) as the last engine bring-up read it
 extern int gBindAsync;       // rb8f: debug.intelxe.bind_async (xe_core.cpp)
 extern int gBindTlbFence, gExecTlbDep, gDeferJobs, gGgttInvalWait;   // rb8cost: DESIGN-rb8-cost.md (xe_core.cpp)
 extern int gTlbInring;        // tlbinring: debug.intelxe.tlb_inring (xe_core.cpp, xe_tlbinring.h)
@@ -388,6 +391,7 @@ struct IntelXeStats {
 	// rb8c: deferred frees whose TLB invalidation had completed while a job of their VM (sealed with them) still ran
 	uint32_t deferJobHeld;
 	uint32_t userptrRo;   // rb8c: MAP_USERPTR ranges the task could not write, bound read-only (a GPU write there faults)
+	uint32_t lrcFromDefault;   // waaudit: render contexts made from the golden image (debug.intelxe.default_lrc)
 };
 extern IntelXeStats gStats;
 // The last 64 H2G actions per GuC by CT fence (ctSend), to name the request a G2H failure reply refers to.

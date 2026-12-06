@@ -34,6 +34,8 @@ enum Mode : uint32_t { kPerFrame = 0, kTick = 1, kFrameOrTick = 2, kFrameLocked 
 constexpr uint32_t kEarlyUs = 100;
 // mode 3: a tick waits this long past the frame start the tick predicts, so the frame's own call goes first
 constexpr uint32_t kGraceUs = 300;
+// ages of the last frame start above this are not counted (the 7 Dec capture read 70 s: a frame start from before VRR)
+constexpr uint32_t kAgeMaxUs = 1000000;
 
 static inline int32_t since(uint32_t now, uint32_t then) { return (int32_t)(now - then); }   // counter wraps at 2^32
 
@@ -79,6 +81,7 @@ struct Stats {
 	uint32_t iv[kIvBuckets];
 	uint32_t ageN, ageMax; uint64_t ageSum;       // at each call: us since the last frame start (FRMTMSTMP)
 	uint32_t ageHalf;                             // calls more than half a tick after the last frame start
+	uint32_t ageStale;                            // calls with no frame start in the last second (not in the ages)
 	PerSecond calls, frames, flips;
 	void call(uint32_t now, uint32_t lastCallUs, bool hadLast, uint32_t ageUs, uint32_t tick, bool fromHw) {
 		(fromHw ? fromFrame : fromTick)++;
@@ -88,8 +91,10 @@ struct Stats {
 			if (d > ivMax) ivMax = d;
 			ivN++; ivSum += d; iv[ivBucket(d)]++;
 		}
-		ageN++; ageSum += ageUs; if (ageUs > ageMax) ageMax = ageUs;
-		if (ageUs > tick / 2) ageHalf++;
+		if (ageUs <= kAgeMaxUs) {   // a frame start older than a second is no vblank phase (VRR just came on, a stall)
+			ageN++; ageSum += ageUs; if (ageUs > ageMax) ageMax = ageUs;
+			if (ageUs > tick / 2) ageHalf++;
+		} else ageStale++;
 		calls.add(now);
 	}
 	uint32_t ivAvg() const { return ivN ? (uint32_t)(ivSum / ivN) : 0; }
@@ -158,6 +163,30 @@ inline void reset(Clock &c, uint32_t now, uint32_t tick)
 	c.lastCbUs = now; c.nextUs = now + tick; c.lastCallUs = now; c.called = false;
 }
 
+// debug.intelxefb_vrr_stamp: which frames get a VRR time stamp (IOAccelDisplayPipe::reportVRRStampInfo).
+// What happens to one (KDK 26.7.1 IOAcceleratorFamily2, macOS 27 x86_64 IOAccelerator / IOPresentment / CoreDisplay /
+// SkyLight): report_vrr_timestamp_gated sends it to user space as notification type 4 (async args 4, 6, 7 = fields 0-2,
+// 9 and 10 = fields 3 and 4); IOPresentment's VRR block forwards fields 0-2 only (kIOPresentmentEventUpdateVRRTimeStamps:
+// [8] frame start, [10] earliest next, [11] latest next); CoreDisplay sets its VBL info to (frame start, earliest - start)
+// (Display::SetVBLInfo, what MPGetNextWakeupTime schedules WindowServer by) and calls SkyLight's VRR callback, which
+// SkyLight registers with the same display_present_handler as transaction completions: an event with present time 0 and
+// a present id CoreDisplay never writes in that branch. So fields 3 and 4 are never read, and each stamp also passes
+// through WindowServer's present matching.
+//   0 none           no stamps: CoreDisplay keeps its VBL info from transaction completions and IOFramebuffer
+//   1 every frame    a stamp at each frame start, before the completion of the flip that latched there (until vrrpace)
+//   2 flip frames    a stamp only for a frame a flip landed on, after that flip's completion (one stamp per flip)
+// debug.intelxefb_vrr_stamp_late=1 moves mode 1's stamp after the completion (it changed nothing on the B580, 7 Dec).
+enum StampMode : int { kStampNone = 0, kStampFrame = 1, kStampFlip = 2 };
+// Before the flip completion of this VBL run: send the stamp of a frame that just started now?
+inline bool stampEarly(int mode, int late, bool hw) { return mode == kStampFrame && hw && !late; }
+// After it: send it now? landed = this run completed a flip (it latched at this frame start).
+inline bool stampAfter(int mode, int late, bool hw, bool landed)
+{
+	if (!hw) return false;
+	if (mode == kStampFrame) return late != 0;
+	return mode == kStampFlip && landed;
+}
+
 static inline const char *modeName(uint32_t mode)
 {
 	switch (mode) {
@@ -183,6 +212,8 @@ struct Report {
 	uint32_t pipePeriodUs;        // pipePeriodUs() of the framebuffer's properties now
 	uint32_t stamps, stampsLate;  // VRR time stamps sent to the display pipe, those sent after the flip's completion
 	int stampLate;                // debug.intelxefb_vrr_stamp_late
+	int stampMode;                // debug.intelxefb_vrr_stamp
+	uint32_t stampsSkipped;       // frame starts that got no stamp (modes 0 and 2)
 	const Stats *s;
 };
 static inline int format(char *b, size_t n, const Report &r)
@@ -196,12 +227,13 @@ static inline int format(char *b, size_t n, const Report &r)
 	       "frame starts without a call %u\n", r.mode, modeName(r.mode), r.tickUs, r.vminUs, r.vmaxUs, s.fromFrame, s.fromTick, s.frameSkipped));
 	put(snprintf(b + at, n - at, "vrr vbl intervals: %u, avg %u us, min %u us, max %u us;", s.ivN, s.ivAvg(), s.ivN ? s.ivMin : 0, s.ivMax));
 	for (int i = 0; i < kIvBuckets; i++) put(snprintf(b + at, n - at, " %s ms %u", ivBucketName(i), s.iv[i]));
-	put(snprintf(b + at, n - at, "\nvrr vbl age (call - last frame start): avg %u us, max %u us, %u calls more than half a tick after it\n",
-	       s.ageAvg(), s.ageMax, s.ageHalf));
+	put(snprintf(b + at, n - at, "\nvrr vbl age (call - last frame start): avg %u us, max %u us, %u calls more than half a tick after it, "
+	       "%u with none in the last second\n", s.ageAvg(), s.ageMax, s.ageHalf, s.ageStale));
 	put(snprintf(b + at, n - at, "per second (last / busiest): vbl calls %u / %u, panel frames %u / %u, flips %u / %u\n",
 	       s.calls.last, s.calls.best, s.frames.last, s.frames.best, s.flips.last, s.flips.best));
 	put(snprintf(b + at, n - at, "display pipe's next-vblank period (IOFBCurrentPixelCount / IOFBCurrentPixelClock): %u us; "
-	       "vrr stamps %u (%u after the flip's completion, stamp_late %d)", r.pipePeriodUs, r.stamps, r.stampsLate, r.stampLate));
+	       "vrr stamps %u (%u after the flip's completion, stamp_late %d), stamp mode %d, frame starts without a stamp %u",
+	       r.pipePeriodUs, r.stamps, r.stampsLate, r.stampLate, r.stampMode, r.stampsSkipped));
 	return (int)at;
 }
 

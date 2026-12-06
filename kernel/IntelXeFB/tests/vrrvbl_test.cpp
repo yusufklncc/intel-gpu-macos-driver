@@ -220,6 +220,40 @@ static void testPerSecond()
 	EQ(w.last, 2);
 }
 
+// debug.intelxefb_vrr_stamp: which frame starts get a stamp, and when. Mode 1 with stamp_late 0 is what every build
+// before vrrpace did (a stamp at each frame start, before the flip completion); 0 sends none; 2 one per landed flip.
+static void testStampPolicy()
+{
+	for (int late = 0; late <= 1; late++)
+		for (int hw = 0; hw <= 1; hw++)
+			for (int landed = 0; landed <= 1; landed++) {
+				const bool h = hw != 0, l = landed != 0;
+				// mode 0: never
+				CHECK(!stampEarly(kStampNone, late, h) && !stampAfter(kStampNone, late, h, l), "mode 0 late %d hw %d landed %d", late, hw, landed);
+				// mode 1: exactly one per frame start, early unless stamp_late, whether or not a flip landed
+				const int n1 = (int)stampEarly(kStampFrame, late, h) + (int)stampAfter(kStampFrame, late, h, l);
+				EQ(n1, hw);
+				EQ(stampEarly(kStampFrame, late, h), h && !late);
+				// mode 2: only after a landed flip, never early, stamp_late does not matter
+				CHECK(!stampEarly(kStampFlip, late, h), "mode 2 early");
+				EQ(stampAfter(kStampFlip, late, h, l), h && l);
+			}
+	// an unknown value sends nothing
+	CHECK(!stampEarly(7, 0, true) && !stampAfter(7, 0, true, true), "mode 7");
+}
+
+// Ages: a call with no frame start in the last second (VRR just switched on: the 7 Dec capture's max read 70 s) is
+// counted apart and kept out of the average.
+static void testAgeClamp()
+{
+	Stats s = {};
+	Clock c = {};
+	reset(c, 0, kTickUs);
+	called(c, s, 100000000, 30000000, kTickUs, false);   // 70 s old
+	called(c, s, 100005557, 100005500, kTickUs, true);
+	EQ(s.ageStale, 1); EQ(s.ageN, 1); EQ(s.ageMax, 57); EQ(s.ageHalf, 0);
+}
+
 static void testReport()
 {
 	EQ(pipePeriodUs(2720ull * 1443, 706250000ull), 5557);          // the 180 Hz mode
@@ -232,7 +266,7 @@ static void testReport()
 	called(c, s, 11600, 11550, kTickUs, true);
 	called(c, s, 17500, 11550, kTickUs, false);
 	EQ(s.fromFrame, 2); EQ(s.fromTick, 1); EQ(s.ivN, 2); EQ(s.ivMin, 5600); EQ(s.ivMax, 5900); EQ(s.ageHalf, 1); EQ(s.ageMax, 5950);
-	Report r = { kFrameLocked, kTickUs, 5557, 21384, 5557, 1200, 0, 0, &s };
+	Report r = { kFrameLocked, kTickUs, 5557, 21384, 5557, 1200, 0, 0, kStampFlip, 37, &s };
 	char b[2048];
 	const int n = format(b, sizeof b, r);
 	CHECK(n > 0 && (size_t)n < sizeof b && strlen(b) == (size_t)n, "format length %d", n);
@@ -242,7 +276,8 @@ static void testReport()
 	HAS(b, "1 calls more than half a tick after it");
 	HAS(b, "per second (last / busiest)");
 	HAS(b, "IOFBCurrentPixelClock): 5557 us");
-	HAS(b, "vrr stamps 1200 (0 after the flip's completion, stamp_late 0)");
+	HAS(b, "vrr stamps 1200 (0 after the flip's completion, stamp_late 0), stamp mode 2, frame starts without a stamp 37");
+	HAS(b, "0 with none in the last second");
 	char small[40];
 	const int m = format(small, sizeof small, r);
 	CHECK(m == (int)sizeof small - 1 && strlen(small) == sizeof small - 1, "truncated format %d", m);
@@ -258,6 +293,8 @@ int main()
 	testLateThenFlowing();
 	testStall();
 	testPerSecond();
+	testStampPolicy();
+	testAgeClamp();
 	testReport();
 	printf("%d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

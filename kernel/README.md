@@ -215,6 +215,9 @@ VRR VBL clock (vrrpace, in this tree, untested on hardware, every switch off by 
 phase WindowServer believes in. `debug.intelxefb_vrr_vbl=3` re-anchors the steady tick at each frame start (a frame start
 gets its own call, an idle panel keeps the tick from its last frame); 1 (default) is the free-running tick as before.
 `debug.intelxefb_vrr_stamp_late=1` sends a frame's VRR time stamp after the completion of the flip that latched at it.
+`debug.intelxefb_vrr_stamp`: 0 = no VRR time stamps, 1 = one per frame start (default), 2 = one per flip, after its
+completion. WindowServer (SkyLight) hands each stamp to the same handler as transaction completions, with present time 0
+and a present id CoreDisplay leaves unset; only fields 0-2 of a stamp reach CoreDisplay (`IntelXeFBVrrVbl.h`).
 `debug.intelxefb_pacing` adds, under VRR, the calls at frame starts and at ticks, their intervals, the age of the last
 frame start at each call, per-second VBL calls / panel frames / flips (last and busiest second), the display pipe's
 next-vblank period and the stamps; `debug.intelxefb_vrr_stats_reset=1` starts those over. `IntelXeFBVrrVbl.h` is MIT.

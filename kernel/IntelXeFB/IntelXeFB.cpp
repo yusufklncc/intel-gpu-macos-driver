@@ -235,6 +235,9 @@ uint32_t gVrrVbl = 1;      // debug.intelxefb_vrr_vbl (IntelXeFBVrrVbl.h): 1 = a
 // debug.intelxefb_vrr_stamp_late (vrrpace candidate, untested): 0 (default) = a frame's VRR time stamp goes to the display
 // pipe before the flip that latched at that frame is completed (as before), 1 = after it (flipCheck first)
 int gVrrStampLate = 0;
+// debug.intelxefb_vrr_stamp (IntelXeFBVrrVbl.h, vrrpace candidate): 0 = no VRR time stamps at all, 1 = one per frame start
+// (default, as before), 2 = one per flip, for the frame it landed on, after its completion
+int gVrrStamp = intelxevbl::kStampFrame;
 uint32_t gVrrTickUs = 0;   // debug.intelxefb_vrr_tick_us: tick of VBL modes 1/2, 0 = the panel's minimum frame
 int gVrrLfc = 1;           // debug.intelxefb_vrr_lfc
 uint32_t gVrrPaceLo = 5;   // debug.intelxefb_vrr_pace_lo_pct: frames no shorter than the content cadence - this % (0 = pacing off)
@@ -732,8 +735,9 @@ class IntelXeFramebuffer : public IOFramebuffer {
 	intelxevbl::Clock fVblClock = {}; // the VBL clock under VRR (fLastCbUs's successor, IntelXeFBVrrVbl.h; VBL thread only)
 	intelxevbl::Stats fVblStats = {}; // what it did, for debug.intelxefb_pacing (reset with debug.intelxefb_vrr_stats_reset)
 	uint32_t fStampsLate = 0;         // VRR time stamps sent after the frame's flip completion (debug.intelxefb_vrr_stamp_late)
+	uint32_t fStampsSkipped = 0;      // frame starts of a Variable mode that got no stamp (debug.intelxefb_vrr_stamp 0 or 2)
 public:
-	void vblStatsReset() { if (fFlipLock) IOSimpleLockLock(fFlipLock); fVblStats = {}; fStampsLate = 0; if (fFlipLock) IOSimpleLockUnlock(fFlipLock); }
+	void vblStatsReset() { if (fFlipLock) IOSimpleLockLock(fFlipLock); fVblStats = {}; fStampsLate = 0; fStampsSkipped = 0; if (fFlipLock) IOSimpleLockUnlock(fFlipLock); }
 private:
 	uint64_t fWakeAt = 0;             // the timer's deadline (under fFlipLock)
 	// LFC: below the panel's range the timer pushes repeats so the panel refreshes at a multiple of the content rate
@@ -1886,6 +1890,8 @@ SYSCTL_PROC(_debug, OID_AUTO, intelxefb_vrr, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_
 SYSCTL_UINT(_debug, OID_AUTO, intelxefb_vrr_vbl, CTLFLAG_RW | CTLFLAG_LOCKED, &gVrrVbl, 0,
             "VRR: VBL callbacks 0 = per panel frame, 1 = fixed tick (default), 2 = per frame + tick when idle, "
             "3 = tick re-anchored at each frame start (vrrpace)");
+SYSCTL_INT(_debug, OID_AUTO, intelxefb_vrr_stamp, CTLFLAG_RW | CTLFLAG_LOCKED, &gVrrStamp, 0,
+            "VRR time stamps to the display pipe: 0 = none, 1 = every frame start (default), 2 = one per flip, after its completion (vrrpace)");
 SYSCTL_INT(_debug, OID_AUTO, intelxefb_vrr_stamp_late, CTLFLAG_RW | CTLFLAG_LOCKED, &gVrrStampLate, 0,
             "VRR: 0 = a frame's time stamp before its flip's completion (default), 1 = after it (vrrpace)");
 static int intelxefb_vrr_stats_reset SYSCTL_HANDLER_ARGS;
@@ -2329,14 +2335,16 @@ void IntelXeFramebuffer::vblFireVrr()
 	const bool hw = frame != fLastFrame;
 	fVblRuns++;
 	irqWatch(hw);
-	bool stampLate = false;
+	const int stampMode = gVrrStamp, stampLateKnob = gVrrStampLate;
+	const bool stamping = fVrrModeWants && fStampFn;
+	const uint32_t flips0 = fFlips;   // a flip completed in this run latched at this frame start (debug.intelxefb_vrr_stamp 2)
 	if (hw) {
 		const uint32_t stamp = rd(FRMTMSTMP(p));
 		evLog(kEvFrame, (uint16_t)(frame - fLastFrame), frame, rd(TRANS_VRR_VTOTAL_PREV(p)), stamp);
 		fLastFrame = frame; fLastVblUs = stamp; fVrrFrames++;
 		fVblStats.frames.add(now);
 		vrrPace(stamp);
-		if (fVrrModeWants && fStampFn) { if (gVrrStampLate) stampLate = true; else vrrStamp(stamp); }
+		if (stamping && intelxevbl::stampEarly(stampMode, stampLateKnob, true)) vrrStamp(stamp);
 	}
 	if (gVrrLogOn >= 2) evLog(8, hw, rd(PLANE_SURFLIVE(p)), rd(TRANS_PUSH(p)), now);
 	if (gFlipFirst) flipCheck();   // presentcost: the flip's completion before the VBL clients (debug.intelxefb_flip_first)
@@ -2353,8 +2361,11 @@ void IntelXeFramebuffer::vblFireVrr()
 	}
 	if (hpdPolling() && ++fHpdFrames >= 256) { fHpdFrames = 0; pollHpd(); }
 	flipCheck();
-	// debug.intelxefb_vrr_stamp_late: the frame's time stamp after the flip that latched at it was completed
-	if (stampLate && fStampFn) { vrrStamp(fLastVblUs); fStampsLate++; }
+	// debug.intelxefb_vrr_stamp 2 / _stamp_late 1: the frame's time stamp after the flip that latched at it was completed
+	if (hw && stamping) {
+		if (intelxevbl::stampAfter(stampMode, stampLateKnob, true, fFlips != flips0)) { if (fStampFn) { vrrStamp(fLastVblUs); fStampsLate++; } }
+		else if (!intelxevbl::stampEarly(stampMode, stampLateKnob, true)) fStampsSkipped++;
+	}
 	now = usNow();
 	bool repeat = false;
 	uint32_t left = 0;
@@ -3068,7 +3079,7 @@ void IntelXeFramebuffer::paceBaseline(const char *why)
 	paceCounters(fPaceBase);
 	fPaceBaseWhy = why;
 	fLatCb = {}; fLatFlip = {};
-	fVblStats = {}; fStampsLate = 0;   // vrrpace: the VRR VBL counters start over with the baseline too
+	fVblStats = {}; fStampsLate = 0; fStampsSkipped = 0;   // vrrpace: the VRR VBL counters start over with the baseline too
 }
 
 int IntelXeFramebuffer::pacingInfo(char *b, int n)
@@ -3106,6 +3117,7 @@ int IntelXeFramebuffer::pacingInfo(char *b, int n)
 		if (OSNumber *o = OSDynamicCast(OSNumber, getProperty("IOFBCurrentPixelClock"))) clk = o->unsigned64BitValue();
 		r.pipePeriodUs = intelxevbl::pipePeriodUs(pc, clk);
 		r.stamps = fStamps; r.stampsLate = fStampsLate; r.stampLate = gVrrStampLate;
+		r.stampMode = gVrrStamp; r.stampsSkipped = fStampsSkipped;
 		const intelxevbl::Stats st = fVblStats;   // a copy: the VBL thread keeps counting
 		r.s = &st;
 		b[at++] = '\n';
@@ -4367,7 +4379,7 @@ bool IntelXeFramebuffer::start(IOService *provider)
 	sysctl_register_oid(&sysctl__debug_intelxefb_link); sysctl_register_oid(&sysctl__debug_intelxefb_linklog);
 	sysctl_register_oid(&sysctl__debug_intelxefb_poke); sysctl_register_oid(&sysctl__debug_intelxefb_dpcd);
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrr); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_vbl);
-	sysctl_register_oid(&sysctl__debug_intelxefb_vrr_stamp_late); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_stats_reset);
+	sysctl_register_oid(&sysctl__debug_intelxefb_vrr_stamp_late); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_stamp); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_stats_reset);
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrr_tick_us); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_lfc); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_pace_lo_pct); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_pace_hi_pct);
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrrlog_on); sysctl_register_oid(&sysctl__debug_intelxefb_vrrlog);
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_register_oid(&sysctl__debug_intelxefb_pacing); sysctl_register_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_register_oid(&sysctl__debug_intelxefb_flip_first); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_register_oid(&sysctl__debug_intelxefb_dpms); sysctl_register_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_register_oid(&sysctl__debug_intelxefb_irq); sysctl_register_oid(&sysctl__debug_intelxefb_gpuscale); sysctl_register_oid(&sysctl__debug_intelxefb_scaler_late_detach);
@@ -4465,7 +4477,7 @@ void IntelXeFramebuffer::stop(IOService *provider)
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_link); sysctl_unregister_oid(&sysctl__debug_intelxefb_linklog);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_poke); sysctl_unregister_oid(&sysctl__debug_intelxefb_dpcd);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_vbl);
-		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_stamp_late); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_stats_reset);
+		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_stamp_late); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_stamp); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_stats_reset);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_tick_us); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_lfc); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_pace_lo_pct); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_pace_hi_pct);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrlog_on); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrlog);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_pacing); sysctl_unregister_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_unregister_oid(&sysctl__debug_intelxefb_flip_first); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_unregister_oid(&sysctl__debug_intelxefb_dpms); sysctl_unregister_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_unregister_oid(&sysctl__debug_intelxefb_irq); sysctl_unregister_oid(&sysctl__debug_intelxefb_gpuscale); sysctl_unregister_oid(&sysctl__debug_intelxefb_scaler_late_detach);

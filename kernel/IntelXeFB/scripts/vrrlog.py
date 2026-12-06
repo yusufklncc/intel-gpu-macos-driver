@@ -107,6 +107,25 @@ def main():
             print(f'  vmin+{mn} .. vmin+{mx}: {k} ({mn * a.line_us / 1000:.2f} .. {mx * a.line_us / 1000:.2f} ms past the shortest frame)')
     else:
         print('CoreDisplay windows: none in the ring (no transaction carried one, or an IntelXeFB before vrrfix)')
+    # flips over time (vrrpace): the ring mixes a test with the idle desktop around it; its average hides a test at full rate
+    fl = [x[0] for x in ev if x[1] == 2 and x[2] == 2]
+    if len(fl) > 1:
+        t0 = fl[0]
+        rel = [d(t0, t) for t in fl]
+        best, j = 0, 0
+        for i in range(len(rel)):
+            while rel[i] - rel[j] >= 1000000:
+                j += 1
+            best = max(best, i - j + 1)
+        runs, run = [], 1
+        for a_, b_ in zip(rel, rel[1:]):
+            if b_ - a_ < 6000:
+                run += 1
+            else:
+                runs.append(run); run = 1
+        runs.append(run)
+        print(f'flips: busiest 1 s window {best}; longest run of flips under 6 ms apart: {max(runs)}; per 500 ms from the oldest flip: '
+              + ' '.join(f'{k * 0.5:.1f}s:{v}' for k, v in sorted(Counter(r // 500000 for r in rel).items())))
     pushes = Counter(x[2] for x in ev if x[1] == 6)
     if pushes:
         print('pushes by reason (0 VRR on, 2 flip, 3 home, 4 gamma, 5 plane on/off, 6 mode, 7 LFC repeat, 9 cursor): ' + ', '.join(f'{k}: {v}' for k, v in sorted(pushes.items())))

@@ -39,7 +39,8 @@ struct SSVStatus {
     var pending = false               // this package's copy waits in a new boot snapshot (ssv-install.sh --apply): restart
     var shadowed = false              // /Library/GPUBundles/NVMTLDriver.bundle: Metal finds it first
     var mesaMatchesLibrary: Bool?     // its Mesa is the one in /Library (same release)
-    var matchesPackage: Bool?         // its plugin and Mesa are the chosen package's
+    var matchesPackage: Bool?         // its plugin and every file of Contents/Frameworks/nvmtl are the chosen package's
+    var codecsMissing = false         // the package's layout has files there (0.1.8: the video decoders) the copy lacks
     var loadedFrom: String?           // NMXAccel's NMXMetalPluginFrom
     var packageScript: URL?           // the package's ssv-install.sh, when the package has one
 
@@ -79,8 +80,12 @@ struct SSVStatus {
         if let a = ssvMesa, let b = libMesa { s.mesaMatchesLibrary = a == b }
         if let script = s.packageScript {
             let layout = script.deletingLastPathComponent().appendingPathComponent("system-layout/NVMTLDriver.bundle").path
-            if let a = ssvMesa, let b = fileHash(layout + mesa), let c = fileHash(ssvBundle + plugin), let d = fileHash(layout + plugin) {
-                s.matchesPackage = a == b && c == d
+            // the plugin, and Contents/Frameworks/nvmtl file by file: Mesa, the translator and (0.1.8) the video decoders
+            // with FFmpeg, as ssv-install.sh --check compares them; a copy without the decoders is not this package's
+            if let c = fileHash(ssvBundle + plugin), let d = fileHash(layout + plugin), fileHash(layout + mesa) != nil {
+                let fw = ssvFrameworksDiffer(installed: ssvBundle, layout: layout)
+                s.matchesPackage = c == d && fw.missing.isEmpty && fw.different.isEmpty
+                s.codecsMissing = c == d && fw.different.isEmpty && !fw.missing.isEmpty
             }
         }
         if let out = commandOutput("/usr/sbin/ioreg", ["-r", "-c", "NMXAccel", "-d", "1", "-w0"]),
@@ -90,6 +95,18 @@ struct SSVStatus {
         }
         return s
     }
+}
+
+/// The files of layout's Contents/Frameworks/nvmtl that the installed bundle lacks, and those it has with other bytes.
+func ssvFrameworksDiffer(installed: String, layout: String) -> (missing: [String], different: [String]) {
+    let sub = "/Contents/Frameworks/nvmtl/"
+    let names = ((try? FileManager.default.contentsOfDirectory(atPath: layout + sub)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+    var missing: [String] = [], different: [String] = []
+    for n in names {
+        if !FileManager.default.fileExists(atPath: installed + sub + n) { missing.append(n) }
+        else if !FileManager.default.contentsEqual(atPath: installed + sub + n, andPath: layout + sub + n) { different.append(n) }
+    }
+    return (missing, different)
 }
 
 private func fileHash(_ path: String) -> String? {
@@ -242,7 +259,9 @@ struct SSVSection: View {
         case .otherRelease: return s.useLibrary
             ? String(localized: "From another release than the rest of the driver, so the /Library copy is used (NVMTLDriver.use-library): install this package's copy, which removes that file")
             : String(localized: "From another release than the rest of the driver: install this package's copy")
-        case .notPackage: return String(localized: "Installed and in use; another build than this package's")
+        case .notPackage: return s.codecsMissing
+            ? String(localized: "Installed and in use, without this package's video decoders (Safari decodes video with Apple's): install this package's copy")
+            : String(localized: "Installed and in use; another build than this package's")
         case .notUsed: return s.useLibraryByInstall
             ? String(localized: "Installed, but the /Library copy is used instead: install.sh made NVMTLDriver.use-library for an older copy, and it is no longer needed")
             : String(localized: "Installed, but the /Library copy is used instead (NVMTLDriver.use-library, made by hand)")

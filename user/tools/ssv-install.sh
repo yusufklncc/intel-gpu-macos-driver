@@ -7,7 +7,9 @@
 # the cryptexes; the kernel logs "deny(1) file-map-executable /Library/GPUBundles/NVMTLDriver.bundle/...", Metal gets no
 # device and Safari's WebGL contexts have no backend. Apple's own Metal drivers are bundles in /System/Library/Extensions
 # that carry their libraries inside: ./system-layout/NVMTLDriver.bundle is that layout (Mesa and the translator in
-# Contents/Frameworks/nvmtl, found there by the plugin itself).
+# Contents/Frameworks/nvmtl, found there by the plugin itself; from 0.1.8 also the VideoToolbox plug-ins and FFmpeg -
+# libintelxeav1dec, libintelxevenc, libavcodec.63, libavutil.61 - linked to each other by @loader_path, so Safari's GPU
+# process can use the B580's video decoders; release/system-layout.sh makes the layout).
 #
 # How: as OpenCore Legacy Patcher's root patches on macOS 11+ - mount the system volume (not its sealed snapshot)
 # writable, copy, bless a new boot snapshot; uninstall = boot the last sealed (Apple) snapshot again.
@@ -15,7 +17,8 @@
 #   ssv-install.sh [--preflight]   read-only checks (the default; no root needed for most of it)
 #   sudo ssv-install.sh --apply    install ./system-layout/NVMTLDriver.bundle into the system volume, new boot snapshot
 #   sudo ssv-install.sh --uninstall   revert to the last sealed snapshot (removes EVERY root change, ours and any other)
-#   ssv-install.sh --check         after a macOS update: is the component missing from the booted snapshot?
+#   ssv-install.sh --check         after a macOS update: is the component missing from the booted snapshot? Also: is the
+#                                  installed copy this package's, file by file (exit 7 when not, e.g. without its decoders)
 # Every change needs a reboot to take effect. Nothing is done without --apply / --uninstall.
 # ssv6: ssv5 with Mesa 5b2fba33 (d8860b17 = be1cb088 + 0044 HEVC RDOQ, then + 0045 H.264 BRC slice states, 0051 blorp
 # compute clear bounds, 0046 AV1 BRC GOP model, 0047 AV1 two PAK passes); bundle re-signed ad-hoc for the new Frameworks
@@ -39,6 +42,7 @@ USELIB=/Library/GPUBundles/NVMTLDriver.use-library
 BK="/Library/Application Support/intel-gpu-macos-driver"
 USELIB_REC="$BK/use-library-by-install"
 MODE=${1:---preflight}
+CODECS="libintelxeav1dec.dylib libintelxevenc.dylib libavcodec.63.dylib libavutil.61.dylib"   # 0.1.8: in Frameworks/nvmtl
 red() { printf '\033[31m%s\033[0m\n' "$*"; }; ok() { printf '  ok    %s\n' "$*"; }; bad() { printf '  FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
 warn() { printf '  warn  %s\n' "$*"; }
 FAILS=0
@@ -102,6 +106,17 @@ preflight() {
         for m in "$SRC/Contents/MacOS/NVMTLDriver" "$SRC/Contents/MacOS/libnvmtl_translate.dylib" "$SRC"/Contents/Frameworks/nvmtl/*.dylib; do
             "$H/sigcheck" "$m" >/dev/null 2>&1 || bad "not signed: $m"; done
         ok "code signatures present"
+        # the video decoders (0.1.8): all four codec libraries or none, and none may load FFmpeg from /Library (a process
+        # would then map two FFmpeg copies, and WebKit's GPU process could not map that one at all); no otool here (it
+        # would open the Command Line Tools installer): the load commands' path strings are looked for in the files
+        local cdir="$SRC/Contents/Frameworks/nvmtl" c n=0 lib=""
+        for c in $CODECS; do [ -f "$cdir/$c" ] && n=$((n + 1)); done
+        if [ $n = 0 ]; then warn "no video decoders in system-layout (a package before 0.1.8): Safari keeps Apple's decoders"
+        elif [ $n != 4 ]; then bad "system-layout has $n of the 4 codec libraries ($CODECS): a damaged package"
+        else
+            for c in $CODECS; do LC_ALL=C grep -aq "/Library/GPUBundles/nvmtl/libav" "$cdir/$c" && lib="$lib $c"; done
+            [ -z "$lib" ] && ok "video decoders and FFmpeg in system-layout, linked inside the bundle (@loader_path)" || bad "these load FFmpeg from /Library/GPUBundles/nvmtl:$lib"
+        fi
         # the two Mesa copies (system-layout Frameworks and /Library/GPUBundles/nvmtl) must be the same file
         local lm sm; lm=$(shasum -a 256 /Library/GPUBundles/nvmtl/libvulkan_intel.dylib 2>/dev/null | cut -c1-64)
         sm=$(shasum -a 256 "$SRC/Contents/Frameworks/nvmtl/libvulkan_intel.dylib" | cut -c1-64)
@@ -180,6 +195,20 @@ check() {   # after a macOS update the new sealed snapshot does not have the com
     local cur; cur=$(shasum -a 256 "/System/Library/Extensions/$NAME/Contents/MacOS/NVMTLDriver" | cut -c1-64)
     local want; want=$(/usr/bin/defaults read "${MARK%.plist}" sha 2>/dev/null)
     [ "$cur" = "$want" ] || { echo "component present but not the one recorded (${cur:0:12} vs ${want:0:12})"; return 3; }
+    # this package's copy, file by file: a copy from before 0.1.8 has the same plugin role but no video decoders, a copy
+    # of another build other files; either way --apply installs this one (not when there is no system-layout here)
+    if [ -d "$SRC" ]; then
+        local f miss="" diff="" rel
+        while IFS= read -r f; do
+            rel=${f#"$SRC"/}
+            if [ ! -f "/System/Library/Extensions/$NAME/$rel" ]; then miss="$miss ${rel##*/}"
+            elif ! cmp -s "$f" "/System/Library/Extensions/$NAME/$rel"; then diff="$diff ${rel##*/}"; fi
+        done < <(find "$SRC" -type f | LC_ALL=C sort)
+        if [ -n "$miss$diff" ]; then
+            echo "DIFFERENT from this package's copy:${miss:+ missing$miss}${miss:+${diff:+;}}${diff:+ other bytes$diff}. sudo $0 --apply installs this package's"
+            return 7
+        fi
+    fi
     local from; from=$(ioreg -r -c NMXAccel -d 1 -w0 2>/dev/null | awk -F'= ' '/"NMXMetalPluginFrom"/{print $2; exit}')
     echo "component present, build $b, plugin ${cur:0:12}; NMXAccel loads Metal's plugin from: ${from:-?}"
     if [ -e "$USELIB" ]; then

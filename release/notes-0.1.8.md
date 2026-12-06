@@ -249,7 +249,7 @@ first.
 ### Known issues
 
 - **This release on the B580 as a package:** TODO (release candidate run). The camera preview, Metal 4, latency,
-  present-path, scaled-mode and GGTT changes have not yet run on the B580.
+  present-path, scaled-mode, GGTT, implicit-sync and Safari video-decoding changes have not yet run on the B580.
 - **A rarer GPU fault with Safari open is still open:** on 17 November the release candidate's kernel driver still met
   `MEMORY_CAT_ERROR`s during Geekbench 7 OpenCL with Safari open, in another app's work, some with a GPU reset: about 4
   of 45 runs (0.1.7: 5 of 6 runs). It does not follow the pattern of the fault fixed above (no invalidation in the

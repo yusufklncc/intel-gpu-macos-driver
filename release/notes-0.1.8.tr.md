@@ -267,7 +267,7 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
 ### Bilinen sorunlar
 
 - **Bu sürüm B580'de paket olarak:** TODO (sürüm adayı koşusu). Kamera önizlemesi, Metal 4, gecikme, sunum yolu,
-  ölçeklenmiş mod ve GGTT değişiklikleri B580'de henüz çalışmadı.
+  ölçeklenmiş mod, GGTT, örtük eşitleme ve Safari'de video çözme değişiklikleri B580'de henüz çalışmadı.
 - **Safari açıkken daha seyrek bir GPU hatası hâlâ açık:** 17 Kasım'da sürüm adayının çekirdek sürücüsü, Safari
   açıkken Geekbench 7 OpenCL sırasında başka bir uygulamanın işinde yine `MEMORY_CAT_ERROR`'lar aldı, bazıları bir GPU
   sıfırlamasıyla: yaklaşık 45 koşunun 4'ünde (0.1.7: 6 koşunun 5'i). Yukarıda düzeltilen hatanın örüntüsüne uymuyor

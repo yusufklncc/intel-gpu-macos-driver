@@ -762,7 +762,10 @@ static __attribute__((noinline)) int nvmtl_fo_disjoint_slow(const float *T, cons
             if (on_o0 && !(ux * vx[oa] + uy * vy[oa] < 0.0f)) continue;
             if (on_o1 && !(ux * vx[oa + 1] + uy * vy[oa + 1] < 0.0f)) continue;
             /* Division-free margin checks: |sv| > m * len, and when same-ray as an on-line vertex e,
-               |sv| * el[e] > m * len * (el[e] + dl[k])  <=>  |sv|/len > m * (1 + dl[k]/el[e]). */
+               |sv| * el[e] > m * len * (el[e] + dl[k]), for |sv|/len > m * (1 + dl[k]/el[e]). Equivalent in exact
+               arithmetic, NOT bit-exact in float: the two round differently, which moves the threshold by a few ulps
+               of m (measured within 2.4e-7 relative, both directions; tests/fetchorder_diff.c checks 9.5e-7), far
+               inside the margin's own slack (m is a bound, not a measurement). */
             const float ml = m * dl[dd];
             const float a_ot = fabsf(sv_ot);
             if (!(a_ot > ml)) continue;
@@ -814,7 +817,7 @@ static inline int nvmtl_fo_disjoint_core(const float *T, uint64_t t0b, uint64_t 
         const int sh_b = (ti == 2) ? 1 : 2;
         const int ua = (sh_a == 0) ? tsh0 : tsh1;
         const int ub = (sh_b == 1) ? tsh1 : tsh2;
-        /* Guard against degenerate U with duplicate matched vertex (keep exact original semantics: first unused uj) */
+        /* Guard against degenerate U with duplicate matched vertex (the pre-PR #16 choice: the first unused uj) */
         const int uj = (ua == ub) ? (ua == 0 ? 1 : 0) : (3 - ua - ub);
         const float *P = T + 2 * sh_a, *Q = T + 2 * sh_b;
         const float ux = Q[0] - P[0], uy = Q[1] - P[1], len = fabsf(ux) + fabsf(uy);   /* >= the length: |s| / len <= the distance */
@@ -838,8 +841,11 @@ static inline int nvmtl_fo_disjoint(const float *T, const float *U, float m)
    verifies every consecutive pair (2q, 2q+1) partitions an axis-aligned rectangle [x0,x1]x[y0,y1] with W > 4m,
    H > 4m, consistent diagonal orientation, and that every pair of rectangles is either separated by >m or meets
    strictly at an exact shared edge or exact shared corner (which algebraically guarantees all 4 triangle pairs
-   satisfy nvmtl_fo_disjoint for all aspect ratios). Returns 1 if proven single-run disjoint, 0 to fall back. */
-static int nvmtl_fo_try_aa_quads(const float *xy, uint32_t nt, float m)
+   satisfy nvmtl_fo_disjoint for all aspect ratios; tests/fetchorder_test.c checks every certified draw pair by pair
+   against the pre-PR #16 test). Returns 1 if proven single-run disjoint, 0 to fall back. Out of line, as the pair loop
+   (nvmtl_fo_partition_pairs), so their ~3 KB and ~5 KB of arrays are never on the stack together (the plugin encodes on
+   the app's threads). */
+static __attribute__((noinline)) int nvmtl_fo_try_aa_quads(const float *xy, uint32_t nt, float m)
 {
 #pragma clang fp contract(off)
     if (nt < 4 || (nt & 1u)) return 0;
@@ -953,8 +959,14 @@ static int nvmtl_fo_try_aa_quads(const float *xy, uint32_t nt, float m)
 /* xy: 6 floats per triangle; nt <= 256. run_start[r] = first triangle of run r. Returns the number of runs (>= 1), 0 = not
    finite / out of range (the caller draws as before). *pairs: pair tests made (cost). At most FO_PAIR_BUDGET pair tests a
    draw (a fan of 256 triangles round one vertex would need 32k): past it every further triangle starts a run of its own,
-   which only adds barriers. */
+   which only adds barriers.
+   Two fast paths (PR #16): a draw of axis-aligned quads that meet only at exact shared edges or corners is one run
+   without pair tests (nvmtl_fo_try_aa_quads), and the pair loop prunes by 16-triangle super-boxes (SSE2 on x86_64). The
+   result is sound but not bit-exact with the pre-PR #16 partition (the one-shared-vertex margins, above): a differential
+   fuzz found 99.9975% of 200k partitions identical, the rest with more runs. tests/fetchorder_test.c and
+   tests/fetchorder_diff.c (build-intelxe.sh tests, arm64 and x86_64) check both. */
 #define FO_PAIR_BUDGET 2048
+static unsigned nvmtl_fo_partition_pairs(const float *xy, uint32_t nt, float m, uint16_t *run_start, uint32_t *pairs);
 static unsigned nvmtl_fo_partition(const float *xy, uint32_t nt, uint16_t *run_start, uint32_t *pairs)
 {
 #pragma clang fp contract(off)
@@ -975,9 +987,16 @@ static unsigned nvmtl_fo_partition(const float *xy, uint32_t nt, uint16_t *run_s
         if (pairs) *pairs = 0;
         return 1;
     }
-
-    /* 16-byte aligned SoA bounding boxes (+m pre-added to max edges), 16-triangle super-boxes, and cached packed
-       vertex bits for the current run, plus an aggregate run bounding box for O(1) rejection of disjoint strips. */
+    return nvmtl_fo_partition_pairs(xy, nt, m, run_start, pairs);
+}
+/* nvmtl_fo_partition's pair loop: out of line too, so the quad check's frame and this one are never on the stack together */
+static __attribute__((noinline)) unsigned nvmtl_fo_partition_pairs(const float *xy, uint32_t nt, float m, uint16_t *run_start, uint32_t *pairs)
+{
+#pragma clang fp contract(off)
+    /* 16-byte aligned SoA bounding boxes (+m pre-added to max edges) and 16-triangle super-boxes for the current run, plus
+       an aggregate run bounding box for O(1) rejection of disjoint strips. The run's vertex bit patterns are re-read from
+       xy (fo_ptbits) rather than cached: 6 KB less stack for three loads of a line already in cache. About 5 KB in all,
+       near the 4.7 KB before the fast paths (bb[256][4] + cov). */
     float r_x0[260] __attribute__((aligned(16)));
     float r_y0[260] __attribute__((aligned(16)));
     float r_x1m[260] __attribute__((aligned(16)));
@@ -986,7 +1005,6 @@ static unsigned nvmtl_fo_partition(const float *xy, uint32_t nt, uint16_t *run_s
     float g_y0[16] __attribute__((aligned(16)));
     float g_x1m[16] __attribute__((aligned(16)));
     float g_y1m[16] __attribute__((aligned(16)));
-    uint64_t r_b0[256], r_b1[256], r_b2[256];
     uint16_t r_tri[256];
     uint32_t rn = 0;
     float run_x0 = INFINITY, run_y0 = INFINITY, run_x1m = -INFINITY, run_y1m = -INFINITY;
@@ -1030,7 +1048,8 @@ static unsigned nvmtl_fo_partition(const float *xy, uint32_t nt, uint16_t *run_s
                                 const uint32_t idx = k + (uint32_t)__builtin_ctz(mask);
                                 mask &= mask - 1;
                                 if (++np > FO_PAIR_BUDGET) { split = 1; goto fo_done_k; }
-                                if (!nvmtl_fo_disjoint_core(xy + 6 * r_tri[idx], r_b0[idx], r_b1[idx], r_b2[idx],
+                                const float *R = xy + 6 * r_tri[idx];
+                                if (!nvmtl_fo_disjoint_core(R, fo_ptbits(R), fo_ptbits(R + 2), fo_ptbits(R + 4),
                                                             T, b0, b1, b2, m, 1)) { split = 1; goto fo_done_k; }
                             }
                         }
@@ -1044,7 +1063,8 @@ static unsigned nvmtl_fo_partition(const float *xy, uint32_t nt, uint16_t *run_s
                     for (uint32_t k = k0; k < k1; k++) {
                         if (r_x1m[k] < jx0 || jx1m < r_x0[k] || r_y1m[k] < jy0 || jy1m < r_y0[k]) continue;
                         if (++np > FO_PAIR_BUDGET) { split = 1; break; }
-                        if (!nvmtl_fo_disjoint_core(xy + 6 * r_tri[k], r_b0[k], r_b1[k], r_b2[k],
+                        const float *R = xy + 6 * r_tri[k];
+                        if (!nvmtl_fo_disjoint_core(R, fo_ptbits(R), fo_ptbits(R + 2), fo_ptbits(R + 4),
                                                     T, b0, b1, b2, m, 1)) { split = 1; break; }
                     }
                 }
@@ -1056,7 +1076,6 @@ static unsigned nvmtl_fo_partition(const float *xy, uint32_t nt, uint16_t *run_s
             }
         }
         r_x0[rn] = jx0; r_y0[rn] = jy0; r_x1m[rn] = jx1m; r_y1m[rn] = jy1m;
-        r_b0[rn] = b0; r_b1[rn] = b1; r_b2[rn] = b2;
         r_tri[rn] = (uint16_t)j;
         const uint32_t g = rn >> 4;
         if ((rn & 15u) == 0) { g_x0[g] = jx0; g_y0[g] = jy0; g_x1m[g] = jx1m; g_y1m[g] = jy1m; }

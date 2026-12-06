@@ -223,6 +223,7 @@
 "The boot guard holds acceleration off: earlier boots did not reach a healthy desktop. Clear it once you know why." = "Açılış koruması hızlandırmayı kapalı tutuyor: önceki açılışlar sağlıklı bir masaüstüne ulaşamadı. Nedenini öğrenince temizleyin.";
 "The system-volume copy of the Metal driver is older than the rest of the install, and WindowServer uses it. Install the package's system-volume copy too (system-volume/ssv-install.sh --apply) and restart." = "Metal sürücüsünün sistem diski kopyası kurulumun geri kalanından eski ve WindowServer onu kullanıyor. Paketin sistem diski kopyasını da kurun (system-volume/ssv-install.sh --apply) ve yeniden başlatın.";
 "The system-volume copy of the Metal driver is gone (a macOS update replaces the system volume). Install it again, or use the /Library copy." = "Metal sürücüsünün sistem diski kopyası yok (macOS güncellemesi sistem diskini değiştirir). Yeniden kurun ya da /Library kopyasını kullanın.";
+"The system-volume copy of the Metal driver is not on the system macOS started from, though it was installed for this macOS build (%@). Install it again on the Driver page, then restart, or use the /Library copy." = "Metal sürücüsünün sistem diski kopyası, bu macOS derlemesi (%@) için kurulmuş olsa da macOS'un açıldığı sistemde yok. Sürücü sayfasında yeniden kurup yeniden başlatın ya da /Library kopyasını kullanın.";
 "The HiDPI switch is only half on. Turn it on again on the Display page, then restart." = "HiDPI anahtarı yarım açık. Ekran sayfasında yeniden açın, sonra yeniden başlatın.";
 "A HiDPI display override is left without the framebuffer's HiDPI modes. Turn HiDPI off or on again on the Display page." = "Bir HiDPI ekran ayarı, framebuffer'ın HiDPI modları olmadan kalmış. Ekran sayfasında HiDPI'ı kapatıp ya da yeniden açın.";
 "%@.kext %@ is loaded, but %@ is installed. Restart; if it stays, run Install this package again." = "%1$@.kext %2$@ yüklü, ama kurulu dosya %3$@. Yeniden başlatın; düzelmezse 'Bu paketi kur'u yeniden çalıştırın.";
@@ -508,6 +509,7 @@
 "Remove…" = "Kaldır…";
 "Not installed: Safari draws in software" = "Kurulu değil: Safari yazılımla çiziyor";
 "Removed by a macOS update (installed for %@, now %@): install it again" = "Bir macOS güncellemesi sildi (%@ için kurulmuştu, şimdi %@): yeniden kurun";
+"Not on the system macOS started from, though it was installed for this macOS build (%@): install it again, then restart" = "Bu macOS derlemesi (%@) için kurulmuştu, ama macOS'un açıldığı sistemde yok: yeniden kurun, sonra yeniden başlatın";
 "From another release than the rest of the driver: install this package's copy" = "Sürücünün geri kalanından farklı bir sürümden: bu paketin kopyasını kurun";
 "Installed and in use; another build than this package's" = "Kurulu ve kullanılıyor; bu paketinkinden farklı bir derleme";
 "Installed and in use, without this package's video decoders (Safari decodes video with Apple's): install this package's copy" = "Kurulu ve kullanılıyor, ama bu paketin video kod çözücüleri olmadan (Safari videoyu Apple'ınkilerle çözüyor): bu paketin kopyasını kurun";

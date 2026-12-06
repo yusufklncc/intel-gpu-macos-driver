@@ -24,6 +24,16 @@ private func plistValue(_ path: String, _ key: String) -> String? {
     return d[key] as? String
 }
 
+/// ssv-install.sh's record names a system-volume copy that the booted system volume does not have: a macOS update
+/// replaced the system volume only when the record is for another build. On the same build macOS started from a boot
+/// snapshot without the copy (the restart after --apply did not boot the one it blessed, or the sealed one was booted again).
+func ssvMissingIssue(recordedBuild: String?, currentBuild: String) -> HealthIssue {
+    if let recordedBuild, recordedBuild == currentBuild {
+        return HealthIssue(code: "ssv-gone", text: String(localized: "The system-volume copy of the Metal driver is not on the system macOS started from, though it was installed for this macOS build (\(currentBuild)). Install it again on the Driver page, then restart, or use the /Library copy."), key: "booted-" + recordedBuild)
+    }
+    return HealthIssue(code: "ssv-gone", text: String(localized: "The system-volume copy of the Metal driver is gone (a macOS update replaces the system volume). Install it again, or use the /Library copy."), key: recordedBuild ?? "gone")
+}
+
 /// A CPU HybridPM.kext applies to, as efi.sh's rules (efi-rules.json hybridpm) and the diagnostics report say: an Intel
 /// family 6 model of Lunar Lake (0xBD) or Arrow Lake (0xC6), whatever the name (model: machdep.cpu.model where the CPU is
 /// GenuineIntel family 6, nil otherwise; under OpenCore's Cpuid1Data it is a made-up model, none of these); else by the
@@ -68,9 +78,12 @@ func healthIssues(_ facts: SystemFacts) -> [HealthIssue] {
     let ssv = "/System/Library/Extensions/NVMTLDriver.bundle", mark = "/Library/GPUBundles/nvmtl/ssv-component.plist"
     let ssvMesa = sha256Prefix(ssv + "/Contents/Frameworks/nvmtl/libvulkan_intel.dylib")
     let libMesa = sha256Prefix("/Library/GPUBundles/nvmtl/libvulkan_intel.dylib")
-    // this package's copy waits in a new boot snapshot (ssv-install.sh --apply records its Mesa): the restart is all
-    let pendingMesa = plistValue(mark, "mesa").map { String($0.prefix(16)) }
-    let ssvPending = pendingMesa != nil && pendingMesa == libMesa && pendingMesa != ssvMesa
+    // this package's copy waits in a new boot snapshot (ssv-install.sh --apply records its Mesa, since this boot): the
+    // restart is all
+    let recordedBuild = plistValue(mark, "build"), currentBuild = sysctlString("kern.osversion") ?? ""
+    let ssvPending = SSVStatus.waitsForRestart(recordedMesa: plistValue(mark, "mesa").map { String($0.prefix(16)) }, libraryMesa: libMesa,
+                                               bootedMesa: ssvMesa, recordedBuild: recordedBuild, currentBuild: currentBuild,
+                                               recordedAt: modificationDate(mark), bootedAt: bootTime())
     if fm.fileExists(atPath: ssv) && fm.fileExists(atPath: useLibraryFlag) && ssvMesa != nil && ssvMesa == libMesa {
         // the copy is the /Library part's, but NMXAccel is told to load the /Library copy: Safari draws in software
         list.append(HealthIssue(code: "ssv-use-library", text: useLibraryMadeByInstall() == true
@@ -83,7 +96,7 @@ func healthIssues(_ facts: SystemFacts) -> [HealthIssue] {
             list.append(HealthIssue(code: "ssv-mesa", text: String(localized: "The system-volume copy of the Metal driver is older than the rest of the install, and WindowServer uses it. Install the package's system-volume copy too (system-volume/ssv-install.sh --apply) and restart."), key: a + b))
         }
     } else if !fm.fileExists(atPath: ssv) && fm.fileExists(atPath: mark) {
-        list.append(HealthIssue(code: "ssv-gone", text: String(localized: "The system-volume copy of the Metal driver is gone (a macOS update replaces the system volume). Install it again, or use the /Library copy."), key: plistValue(mark, "build") ?? "gone"))
+        list.append(ssvMissingIssue(recordedBuild: recordedBuild, currentBuild: currentBuild))
     }
     let nv = commandOutput("/usr/sbin/nvram", ["intelxefb-hidpi"]) ?? ""
     let hidpiOn = nv.contains("\t1")

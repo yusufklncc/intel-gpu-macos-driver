@@ -307,15 +307,23 @@ static PFN_vkGetInstanceProcAddr pvkGetInstanceProcAddr; static PFN_vkCreateInst
    device, so Safari's WebGL had none. */
 static int nvmtl_devnull_fd(int flags)
 {
+    /* PR #16: once the sandbox has refused the open, the standard descriptor that stood in is remembered (with its device)
+       and the open is not tried again (each refusal is a kernel sandbox log line). The cached descriptor is checked on
+       every use, on the duplicate itself (no race with a dup2 between the check and the dup): still a character device,
+       still the same one. A helper that later dup2s a log pipe onto fd 2 must not get the pipe as its /dev/null. */
     static _Atomic int g_dup_stdio = -1;   /* >= 0 once /dev/null open was denied by sandbox */
+    static _Atomic long long g_dup_rdev;   /* that descriptor's st_rdev when it was taken */
     int s_cached = atomic_load_explicit(&g_dup_stdio, memory_order_relaxed);
     if (s_cached >= 0) {
         int d = dup(s_cached);
-        if (d >= 0) {
+        struct stat st;
+        if (d >= 0 && fstat(d, &st) == 0 && S_ISCHR(st.st_mode) &&
+            (long long)st.st_rdev == atomic_load_explicit(&g_dup_rdev, memory_order_relaxed)) {
             if (flags & O_CLOEXEC) (void)fcntl(d, F_SETFD, FD_CLOEXEC);
             return d;
         }
-        atomic_store_explicit(&g_dup_stdio, -1, memory_order_relaxed);
+        if (d >= 0) close(d);
+        atomic_store_explicit(&g_dup_stdio, -1, memory_order_relaxed);   /* changed under us: open and scan again */
     }
     int fd = open("/dev/null", flags);
     if (fd >= 0 || (errno != EPERM && errno != EACCES)) return fd;
@@ -326,6 +334,7 @@ static int nvmtl_devnull_fd(int flags)
         int d = dup(s);
         if (d < 0) continue;
         if (flags & O_CLOEXEC) (void)fcntl(d, F_SETFD, FD_CLOEXEC);
+        atomic_store_explicit(&g_dup_rdev, (long long)st.st_rdev, memory_order_relaxed);
         atomic_store_explicit(&g_dup_stdio, s, memory_order_relaxed);
         static int said; if (!said++) nvlog("vk: /dev/null cannot be opened in %s (a sandbox): its descriptor %d is used instead", getprogname(), s);
         return d;

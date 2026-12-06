@@ -370,6 +370,8 @@
 "Late frames" = "Geç kalan kareler";
 "%lld of %lld" = "%2$lld karenin %1$lld tanesi";
 "Frames shown a refresh or more late are visible as stutter." = "Bir yenileme ya da daha geç gösterilen kareler takılma olarak görünür.";
+"Frames with a screen time" = "Ekran zamanı bildirilen kareler";
+"Some frames came back without a screen time (%lld dropped or untimed); the rate above counts only the timed ones." = "Bazı kareler ekran zamanı olmadan döndü (%lld tanesi atlandı ya da zamanlanmadı); yukarıdaki hız yalnızca zamanı bildirilenleri sayar.";
 
 /* setup assistant (Onboarding.swift) */
 "Setup" = "Kurulum";

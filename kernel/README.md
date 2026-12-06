@@ -210,6 +210,17 @@ pacer. `sudo sysctl -n debug.intelxefb_vrrinfo` ends with the policy and the las
 `IntelXeFBVrrWindow.h` is MIT. Host test: `cd kernel/IntelXeFB/tests && c++ -std=c++17 -Wall -Wextra -Wconversion
 -Wsign-conversion -I.. -o vrrwindow_test vrrwindow_test.cpp && ./vrrwindow_test`.
 
+VRR VBL clock (vrrpace, in this tree, untested on hardware, every switch off by default): under VRR the VBL clients
+(IOFramebuffer, NMXAccel's display pipe) stamp the time of each call as the vblank, so the phase of the calls is the
+phase WindowServer believes in. `debug.intelxefb_vrr_vbl=3` re-anchors the steady tick at each frame start (a frame start
+gets its own call, an idle panel keeps the tick from its last frame); 1 (default) is the free-running tick as before.
+`debug.intelxefb_vrr_stamp_late=1` sends a frame's VRR time stamp after the completion of the flip that latched at it.
+`debug.intelxefb_pacing` adds, under VRR, the calls at frame starts and at ticks, their intervals, the age of the last
+frame start at each call, per-second VBL calls / panel frames / flips (last and busiest second), the display pipe's
+next-vblank period and the stamps; `debug.intelxefb_vrr_stats_reset=1` starts those over. `IntelXeFBVrrVbl.h` is MIT.
+Host test: `cd kernel/IntelXeFB/tests && c++ -std=c++17 -Wall -Wextra -Wconversion -Wsign-conversion -Werror -I.. -o
+vrrvbl_test vrrvbl_test.cpp && ./vrrvbl_test`.
+
 ## HybridPM/ — CPU clocks for hybrid Intel CPUs (`io.github.yusufklncc.HybridPM`, HybridPM.kext)
 
 A Lilu plugin, separate from the GPU driver, for Alder Lake / Raptor Lake CPUs (12th to 14th generation Core with P- and

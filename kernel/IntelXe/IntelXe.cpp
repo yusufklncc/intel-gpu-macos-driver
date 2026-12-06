@@ -377,7 +377,7 @@ static int g2hHandler SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, g2h, CTLTYPE_STRING | CTLFLAG_RD, nullptr, 0, g2hHandler, "A", "unusual G2H messages (root)");
 // catdiag: a diagnostic build. The kext's bundle version is VERSION's (build.py takes no suffix, and a kext version must
 // parse as one), so this says which build is loaded: `sysctl debug.intelxe.build`.
-static char gBuildTag[] = "catnight: rc018c (4443568) + waaudit (c8b906a: wa_skip, default_lrc) + the CAT dump's event timeline (catdiag 3e29e55) + catpatch (35c0400: ds_wmb knob, default 1 as rc018c; gpgpu_preempt; ctxpreempt; direct-submission timeline)";
+static char gBuildTag[] = "catnight: rc018c (4443568) + waaudit (c8b906a: wa_skip, default_lrc; CONTEXT_CONTROL bits fixed) + the CAT dump's event timeline (catdiag 3e29e55) + catpatch (35c0400: ds_wmb knob, default 1 as rc018c; gpgpu_preempt; ctxpreempt; direct-submission timeline)";
 SYSCTL_STRING(_debug_intelxe, OID_AUTO, build, CTLFLAG_RD | CTLFLAG_ANYBODY, gBuildTag, 0, "diagnostic build tag");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY, nullptr, 0, statsHandler, "A", "interrupt, scheduler and TLB counters");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, dispcheck, CTLTYPE_STRING | CTLFLAG_RD, nullptr, 0, dispCheckHandler, "A",

@@ -136,6 +136,11 @@ first.
   (`user/tests/plugin/m4_host.m`) and run on Apple's own driver (`user/tests/metal/mtl4_e2e.m`); not yet run on the B580.
 - `efi.sh`, `IntelXe-EFI.ps1` and IntelXe Manager: no `SSDT-ARCOFF` on boards whose card upstream port has no ACPI
   name (B550, issue #1, above). `efi.sh` also recognises our table when it is loaded but not in the EFI it writes to.
+- IntelXe Manager, `ssv-install.sh --check` and the diagnostics report called a system-volume copy that is missing on
+  the very macOS build it was installed for "removed by a macOS update". No update removed it: macOS started from a
+  snapshot without it (the restart after `--apply` did not boot the snapshot it blessed, or the sealed one was booted
+  again). They now say so and ask to install it again, then restart; between `--apply` and the restart
+  `ssv-install.sh --check` says RESTART (exit 6) (issue #11).
 - The Metal driver: with many windows open (WindowServer's composite often samples 15 to 50 shared surfaces in one
   frame), only the first 8 surfaces of a submission waited on the GPU for their writers; the others could be read while
   an app still drew them, and animated Electron and Chromium windows behind others flickered when another window came

@@ -144,6 +144,11 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
   Apple'ın kendi sürücüsünde çalıştı (`user/tests/metal/mtl4_e2e.m`); B580'de henüz çalışmadı.
 - `efi.sh`, `IntelXe-EFI.ps1` ve IntelXe Manager: kartın upstream portunun ACPI adı olmayan anakartlarda `SSDT-ARCOFF`
   yoktu (B550, issue #1, yukarıda). `efi.sh` ayrıca tablomuz yüklü olup yazdığı EFI'de olmadığında da onu tanıyor.
+- IntelXe Manager, `ssv-install.sh --check` ve tanılama raporu, kurulduğu macOS derlemesinin ta kendisinde eksik olan
+  sistem birimi kopyasına "bir macOS güncellemesi kaldırdı" diyordu. Onu bir güncelleme kaldırmadı: macOS onu içermeyen
+  bir anlık görüntüden açıldı (`--apply` sonrasındaki yeniden başlatma onun hazırladığı anlık görüntüyü açmadı ya da
+  mühürlü olan yeniden açıldı). Artık bunu söylüyor ve kopyayı yeniden kurup yeniden başlatmayı istiyorlar; `--apply`
+  ile yeniden başlatma arasında `ssv-install.sh --check` RESTART diyor (çıkış kodu 6) (issue #11).
 - Metal sürücüsü: çok pencere açıkken (WindowServer'ın birleştirmesi bir karede çoğu zaman 15 ile 50 arası paylaşılan
   yüzey okuyor) bir gönderimin yalnızca ilk 8 yüzeyi GPU'da yazarlarını bekliyordu; ötekiler bir uygulama onları hâlâ
   çizerken okunabiliyor, arkadaki hareketli Electron ve Chromium pencereleri başka bir pencere öne gelince

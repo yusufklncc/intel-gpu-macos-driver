@@ -112,6 +112,7 @@ typedef struct { void *rp; void *pipe; void *layout; int has_depth; uint32_t dfm
 void nvmtl_vk_pipeline_destroy(nvk_pipeline *p);
 typedef struct { void *pool; nvk_buffer stage; } nvk_queue;
 #include "nvmtl_sampler_desc.h"
+#include "nvmtl_isync_list.h"
 typedef struct { void *s; int linear, repeat; float lod_min, lod_max; nvmtl_sampler_desc desc; int full_state; } nvk_sampler;
 typedef struct { void *pool, *set; } nvk_setref;
 typedef struct {
@@ -183,7 +184,7 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                  /* implicit IOSurface sync (nvmtl_vk_isync): the surfaces this submission writes or reads, whose fences it
                     waits for on the GPU (imported) and to which its own fence is attached after the submit; and a call
                     made right after that attach, on the submitting thread (publication at submission) */
-                 uint32_t isync_sid[8]; uint8_t isync_write[8]; unsigned n_isync;
+                 nvmtl_isync_list isync;
                  void (*on_submit)(void *ctx); void *on_submit_ctx;
                  void *db;   /* descriptor-buffer model: this command buffer's descriptor ring and shadow (nvmtl_dbstate) */
                  /* vertex and index buffers last bound in VkCommandBuffer vbc_cb / ibc_cb (stage 1d): a draw whose binding did
@@ -214,8 +215,12 @@ int  nvmtl_vk_init(void);
 /* Implicit IOSurface synchronization on the GPU (IntelXe.kext surface fences through Mesa ANV): 1 when available. */
 int  nvmtl_vk_isync(void);
 /* c's submission writes (write=1) or reads surface sid: it waits for the surface's fences on the GPU and its own fence is
-   attached to the surface. Up to 8 per submission; returns 0, or -1 when it could not be recorded (not available, full). */
+   attached to the surface. 64 per submission inline, more on the heap (nvmtl_isync_list.h); returns 0, or -1 when it could
+   not be recorded (not available, out of memory, past 65536). */
 int  nvmtl_vk_cmd_surface_use(nvk_cmdbuf *c, uint32_t sid, int write);
+/* a surface a part could not track because one of its own tables was full (NVMTLEventSync.m: vpub, fold): counted with the
+   implicit-sync drops ("dropped N" in the implicit sync line) */
+void nvmtl_vk_isync_count_dropped(void);
 /* CPU wait for surface sid's fences (writer: also its readers), up to timeout_ms: 0 done or nothing to wait for, 1 timed
    out, -1 not available */
 int  nvmtl_vk_surface_cpu_wait(uint32_t sid, int writer, unsigned timeout_ms);

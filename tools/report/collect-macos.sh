@@ -576,7 +576,9 @@ done
 # installs before 0.1.2 used
 for b in /System/Library/Extensions/NVMTLDriver.bundle /Library/GPUBundles/NVMTLDriverLib.bundle /Library/GPUBundles/NVMTLDriver.bundle; do
 	bundle_info "$b"
-	for f in "$b/Contents/MacOS/libnvmtl_translate.dylib" "$b/Contents/Frameworks/nvmtl/libvulkan_intel.dylib"; do file_info "$f"; done
+	# Contents/Frameworks/nvmtl: Mesa and the translator; from 0.1.8 in the system-volume copy also the video decoders
+	# and FFmpeg (libintelxeav1dec, libintelxevenc, libavcodec, libavutil), which Safari's GPU process loads from there
+	for f in "$b/Contents/MacOS/libnvmtl_translate.dylib" "$b"/Contents/Frameworks/nvmtl/*; do file_info "$f"; done
 done
 for a in "/Applications/IntelXe Manager.app" "$HOME/Applications/IntelXe Manager.app"; do bundle_info "$a"; done
 for f in /Library/GPUBundles/nvmtl/*.dylib /Library/GPUBundles/nvmtl/*.json /usr/local/lib/libvulkan*.dylib; do
@@ -628,6 +630,11 @@ nvk() { if _v=$(nvram "$1" 2>/dev/null); then printf '%s = %s\n' "$1" "$(printf 
 		"$([ -e '/Library/Application Support/intel-gpu-macos-driver/use-library-by-install' ] && echo yes || echo no)"
 	printf 'NVMTLDriver.no-low-latency (no GuC low-latency hint for apps: IntelXe Manager Fast GPU response off): %s\n' \
 		"$([ -e /Library/GPUBundles/NVMTLDriver.no-low-latency ] && echo present || echo absent)"
+	_sc=0; for c in libintelxeav1dec libintelxevenc libavcodec.63 libavutil.61; do
+		[ -f "/System/Library/Extensions/NVMTLDriver.bundle/Contents/Frameworks/nvmtl/$c.dylib" ] && _sc=$((_sc + 1)); done
+	printf 'system-volume copy: video decoders and FFmpeg in Contents/Frameworks/nvmtl: %s of 4 (0.1.8 packages carry them)\n' "$_sc"
+	printf 'intelxedec-webkit (Safari/WebKit may use the B580 video decoders; off unless made): %s\n' \
+		"$([ -e /Library/GPUBundles/nvmtl/intelxedec-webkit ] && echo present || echo absent)"
 	if [ -f /Library/GPUBundles/nvmtl/ssv-component.plist ]; then
 		echo "system-volume copy record (nvmtl/ssv-component.plist):"
 		plutil -p /Library/GPUBundles/nvmtl/ssv-component.plist 2>/dev/null | sed 's/^/  /'
@@ -1220,6 +1227,8 @@ inst() { grep -A2 "^$1\$" "$W/driver/installed.txt" 2>/dev/null | grep -E '^  [0
 	printf '  %-24s %s | %s\n' "Vulkan loader" "-" "$(grep -E '^/usr/local/lib/libvulkan\.1\.dylib' "$W/driver/installed.txt" 2>/dev/null | sed 's/.* -> //' | grep . || echo "not installed")"
 	for c in libintelxeav1dec libintelxevenc; do
 		printf '  %-24s %s | %s\n' "$c (VideoToolbox)" "-" "$(inst "/Library/GPUBundles/nvmtl/$c.dylib")"
+		_f=/System/Library/Extensions/NVMTLDriver.bundle/Contents/Frameworks/nvmtl/$c.dylib
+		[ -f "$_f" ] && printf '  %-24s %s | %s\n' "$c (VideoToolbox)" "system volume" "$(inst "$_f")"
 	done
 	printf '  %-24s %s\n' "package" "$(cat '/Library/Application Support/intel-gpu-macos-driver/installed-version' 2>/dev/null || echo 'no version recorded')$(grep -m1 '^IntelXe Manager' "$W/driver/stack.txt" 2>/dev/null | sed 's/:.*//; s/^/, /')$([ -d /Library/IntelXe/GL ] && echo ', Zink GL installed')"
 	printf '  %-24s %s\n' "HiDPI switch" "NVRAM $_hn, override $_ho, DisplayResolutionEnabled $_hw"

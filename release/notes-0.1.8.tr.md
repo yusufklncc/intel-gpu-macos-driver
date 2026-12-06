@@ -80,7 +80,8 @@ Güncellerken EFI'deki `IntelXe.kext`'i değiştirin.
 `NMXAccel.kext` (yeni tanılamalar, isteğe bağlı bir sunum anahtarı), `HybridPM.kext` (Lunar Lake, PR #13), IntelXe
 Manager (macOS ve Windows: üç seviyeli SSDT-ARCOFF ve Core Ultra 200S/200V için HybridPM; macOS: rapor düzeltmeleri;
 Windows: AMD işlemciler ve sanal makineler); `efi.sh` ve `IntelXe-EFI.ps1` de bununla değişti. 0.1.7'dekilerle aynı
-dosyalar: `NMXAGDC.kext`, video eklentileri, FFmpeg ve `SSDT-ARCOFF.aml` (her paketteki `SOURCES.md` bütün ikili
+dosyalar: `NMXAGDC.kext`, video eklentileri, FFmpeg ve `SSDT-ARCOFF.aml`; sistem birimi kopyası artık video
+eklentilerini ve FFmpeg'i de, kurulum adları yeniden yazılmış olarak taşıyor (her paketteki `SOURCES.md` bütün ikili
 dosyaları ve nereden geldiklerini listeliyor).
 
 Sağlama toplamları: `intel-gpu-macos-driver-0.1.8.sha256`, projenin anahtarıyla
@@ -143,8 +144,28 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
   Apple'ın kendi sürücüsünde çalıştı (`user/tests/metal/mtl4_e2e.m`); B580'de henüz çalışmadı.
 - `efi.sh`, `IntelXe-EFI.ps1` ve IntelXe Manager: kartın upstream portunun ACPI adı olmayan anakartlarda `SSDT-ARCOFF`
   yoktu (B550, issue #1, yukarıda). `efi.sh` ayrıca tablomuz yüklü olup yazdığı EFI'de olmadığında da onu tanıyor.
+- Metal sürücüsü: çok pencere açıkken (WindowServer'ın birleştirmesi bir karede çoğu zaman 15 ile 50 arası paylaşılan
+  yüzey okuyor) bir gönderimin yalnızca ilk 8 yüzeyi GPU'da yazarlarını bekliyordu; ötekiler bir uygulama onları hâlâ
+  çizerken okunabiliyor, arkadaki hareketli Electron ve Chromium pencereleri başka bir pencere öne gelince
+  titriyordu. Bir gönderim artık 64 yüzeyi kendi içinde, fazlasını yığında izliyor; örtük eşitleme günlük satırı
+  gönderim başına en yüksek sayıyı ve izlenemeyen yüzeyleri veriyor. `@yuanshuai2017`'ye teşekkürler (PR #16). B580'de
+  henüz çalışmadı.
 
 ### Diğer değişiklikler
+
+- **Safari: donanımla video çözme.** Sistem birimi kopyası kuruluysa Safari AV1 ve VP9 videoyu (Apple'ın donanım kod
+  çözücüsünün çalışamadığı yerde H.264 ve HEVC'yi de) sürücünün VideoToolbox eklentileriyle GPU'da çözebiliyor: kopya artık onları ve FFmpeg'i paketin içinde
+  (`Contents/Frameworks/nvmtl`, birbirlerine orada bağlı) taşıyor; Safari'nin GPU süreci onları yalnızca oradan
+  yükleyebiliyor ve Metal sürücüsü de oradan yüklüyor. WebKit için hâlâ isteğe bağlı:
+  `sudo touch /Library/GPUBundles/nvmtl/intelxedec-webkit`, sonra Safari'yi yeniden başlatın (kapatmak için dosyayı
+  silin). IntelXe Manager ve `ssv-install.sh --check` kod çözücüleri olmayan bir sistem birimi kopyasını artık "bu
+  paketinkinden farklı" sayıyor; bu paketin kopyasını kurun. Safari'deki 4K ölçümleriyle bunun değdiğini gösteren
+  `@yuanshuai2017`'ye teşekkürler (PR #16). B580'de henüz çalışmadı.
+- **Fetch sırası için hızlı yol.** Framebuffer fetch sıralama analizi (`NVMTL_FETCH_OVERLAP`), yalnızca ortak kenar ya
+  da köşelerde buluşan eksene hizalı dörtgenlerden oluşan bir çizimin (CoreAnimation ızgaraları, glifler, bulanıklık
+  karoları) örtüşmediğini üçgenlerini ikişer ikişer denemeden kanıtlıyor, kalan denemeleri de 16'lık bloklarla (SSE2)
+  eliyor: host ölçümünde böyle çizimlerde 5 ile 15 kat hızlı. Sonuç güvenli ama eski ikili denemeyle bit bit aynı
+  değil (sınırında payın birkaç ulp'i; host testleri denetliyor). `@yuanshuai2017`'ye teşekkürler (PR #16).
 
 - **HybridPM: Lunar Lake.** `HybridPM.kext` artık Lunar Lake'i (Core Ultra 200V, model 0xBD) destekliyor: P
   çekirdekleri 86,957 MHz'lik birimlerle sayıyor (Linux'un `HYBRID_SCALING_FACTOR_LNL`'i), MSR okumaları da
@@ -279,6 +300,7 @@ da öncesinden geliyorsanız önce rehberin yükseltme bölümünü izleyin.
 ### Teşekkürler
 
 - 0.1.7'yi test edip issue #8 ve #9 düzeltmelerini doğruladığı için `@mydogbro-beep`'e.
-- HybridPM'in Lunar Lake desteği için `@yuanshuai2017`'ye (PR #13).
+- HybridPM'in Lunar Lake desteği (PR #13) ve Safari'de donanımla video çözme, örtük eşitleme tablosu ve fetch sırası
+  hızlı yolu (PR #16) için `@yuanshuai2017`'ye.
 - Her sürümde olduğu gibi: nullmoth (NullMoth Systems), metal2vulkan (Anees Iqbal), Linux `xe` ve i915, Mesa, FFmpeg,
   Emil J. Tywoniak'ın Xe2 VDEnc çalışması ve Lilu (acidanthera); README'ye bakın.

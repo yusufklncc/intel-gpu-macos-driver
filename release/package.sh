@@ -5,7 +5,8 @@
 #   release/package.sh VERSION TAHOE_DIR SEQUOIA_DIR OUT_DIR
 #
 # TAHOE_DIR / SEQUOIA_DIR hold the binaries in the package layout (EFI/, Library/, system-volume/, LICENSES/, sigcheck,
-# hpmstat, SOURCES.md), e.g. the unpacked previous release. EFI/OC/Kexts/ has IntelXe.kext and HybridPM.kext
+# hpmstat, SOURCES.md), e.g. the unpacked previous release; system-volume/system-layout and its SHA256SUMS are made from
+# the Library/ part by release/system-layout.sh (Mesa, the translator and the video decoders with FFmpeg inside). EFI/OC/Kexts/ has IntelXe.kext and HybridPM.kext
 # (kernel/HybridPM/build.py writes HybridPM.kext and hpmstat), the same files in both. install.sh and README-INSTALL.md come from templates/ with @VER@,
 # @MACOS@, @MAJOR@, @CODENAME@ and @TESTED@ / @TESTED_TR@ filled in, Library/GPUBundles/nvmtl-allow.txt comes from release/; SHA256SUMS is
 # regenerated. The filled Tahoe copies are also
@@ -188,6 +189,23 @@ for src in "$T" "$S"; do
     while IFS= read -r f; do
         if file -b "$f" | grep -q Mach-O && ! codesign -v "$f" 2>/dev/null; then echo "not signed: ${f#$src/}"; exit 1; fi
     done < <(find "$src/Library" "$src/system-volume" "$src/sigcheck" "$src/hpmstat" -type f)
+done
+
+# the system-volume layout (release/system-layout.sh makes it from the /Library part): its Mesa the /Library file; and
+# where /Library has the VideoToolbox plug-ins, all four codec libraries in it too, loading each other by @loader_path and
+# nothing from /Library (0.1.8: Safari's GPU process uses the decoders from there; the Manager and ssv-install.sh --check
+# call a copy without them "different")
+for src in "$T" "$S"; do
+    fw=$src/system-volume/system-layout/NVMTLDriver.bundle/Contents/Frameworks/nvmtl
+    [ -d "$fw" ] || continue
+    cmp -s "$fw/libvulkan_intel.dylib" "$src/Library/GPUBundles/nvmtl/libvulkan_intel.dylib" ||
+        { echo "$src: the system-volume layout's Mesa is not /Library's (release/system-layout.sh)"; exit 1; }
+    for c in libintelxeav1dec.dylib libintelxevenc.dylib libavcodec.63.dylib libavutil.61.dylib; do
+        [ -f "$src/Library/GPUBundles/nvmtl/$c" ] || continue
+        [ -f "$fw/$c" ] || { echo "$src: the system-volume layout has no $c (release/system-layout.sh puts it there)"; exit 1; }
+        ! otool -L "$fw/$c" | awk 'NR > 1 { print $1 }' | grep -q '^/Library/' ||
+            { echo "$src: the system-volume layout's $c loads from /Library (release/system-layout.sh rewrites it)"; exit 1; }
+    done
 done
 
 W=$(mktemp -d -t ixepkg)

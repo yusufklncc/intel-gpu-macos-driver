@@ -510,6 +510,7 @@
 "Removed by a macOS update (installed for %@, now %@): install it again" = "Bir macOS güncellemesi sildi (%@ için kurulmuştu, şimdi %@): yeniden kurun";
 "From another release than the rest of the driver: install this package's copy" = "Sürücünün geri kalanından farklı bir sürümden: bu paketin kopyasını kurun";
 "Installed and in use; another build than this package's" = "Kurulu ve kullanılıyor; bu paketinkinden farklı bir derleme";
+"Installed and in use, without this package's video decoders (Safari decodes video with Apple's): install this package's copy" = "Kurulu ve kullanılıyor, ama bu paketin video kod çözücüleri olmadan (Safari videoyu Apple'ınkilerle çözüyor): bu paketin kopyasını kurun";
 "Installed, but the /Library copy is used instead: install.sh made NVMTLDriver.use-library for an older copy, and it is no longer needed" = "Kurulu, ama onun yerine /Library kopyası kullanılıyor: install.sh, NVMTLDriver.use-library dosyasını eski bir kopya için oluşturdu ve artık gerekmiyor";
 "Installed, but the /Library copy is used instead (NVMTLDriver.use-library, made by hand)" = "Kurulu, ama onun yerine /Library kopyası kullanılıyor (elle oluşturulmuş NVMTLDriver.use-library)";
 "This package's copy is installed in a new boot snapshot: restart to use it" = "Bu paketin kopyası yeni bir açılış anlık görüntüsüne kuruldu: kullanmak için yeniden başlatın";

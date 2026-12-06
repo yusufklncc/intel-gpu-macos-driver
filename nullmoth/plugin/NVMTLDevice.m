@@ -650,8 +650,8 @@ __attribute__((constructor)) static void nvmtl_nvdec_in_decode_service(void)
 //
 // Exclusions: WindowServer; WebKit processes (the AV1 decoder only with the opt-in file below; the encoders never).
 // NVMTL_NO_INTELXEDEC=1 / NVMTL_NO_INTELXEVENC=1 (environment or diag flag) keep a process out.
-#define NVMTL_INTELXE_AV1DEC "/Library/GPUBundles/nvmtl/libintelxeav1dec.dylib"
-#define NVMTL_INTELXE_VENC "/Library/GPUBundles/nvmtl/libintelxevenc.dylib"
+#define NVMTL_INTELXE_AV1DEC nvmtl_companion("libintelxeav1dec.dylib")
+#define NVMTL_INTELXE_VENC nvmtl_companion("libintelxevenc.dylib")
 #define NVMTL_INTELXE_WEBKIT_OPTIN "/Library/GPUBundles/nvmtl/intelxedec-webkit"
 typedef OSStatus (*NvmtlCodecFactory)(FourCharCode, CFAllocatorRef, void *);
 static NvmtlCodecFactory nvmtl_codec_load(const char *lib, const char *sym)
@@ -751,9 +751,17 @@ static void nvmtl_intelxedec_register(NSString *gpu)
     // the diag flag.
     CFBundleRef mb = CFBundleGetMainBundle();
     CFStringRef bid = mb ? CFBundleGetIdentifier(mb) : NULL;
-    if (bid && CFStringHasPrefix(bid, CFSTR("com.apple.WebKit")) && !nvmtl_loadable_root_only(NVMTL_INTELXE_WEBKIT_OPTIN) &&
-        nvmtl_diag_flag("NVMTL_INTELXEDEC_WEBKIT") <= 0) {
+    const bool webkit = bid && CFStringHasPrefix(bid, CFSTR("com.apple.WebKit"));
+    if (webkit && !nvmtl_loadable_root_only(NVMTL_INTELXE_WEBKIT_OPTIN) && nvmtl_diag_flag("NVMTL_INTELXEDEC_WEBKIT") <= 0) {
         nvlog("intelxedec: %s is a WebKit process - not registering AV1 (no %s)", me, NVMTL_INTELXE_WEBKIT_OPTIN);
+        return;
+    }
+    // With the opt-in, WebKit's GPU process can map the decoder only from the system-volume bundle's Frameworks/nvmtl (the
+    // release package's system-volume/ copy carries it since 0.1.8); nvmtl_companion falls back to /Library/GPUBundles/nvmtl,
+    // which that sandbox refuses to map: registering then would hand VideoToolbox decoders that fail on first use.
+    if (webkit && !strncmp(NVMTL_INTELXE_AV1DEC, "/Library/", 9)) {
+        nvlog("intelxedec: %s is a WebKit process and the decoder is not inside the plug-in's bundle (%s, which its sandbox "
+              "cannot map) - not registering; install the package's system-volume copy", me, NVMTL_INTELXE_AV1DEC);
         return;
     }
     typedef int32_t (*RegFn)(uint32_t, CFDictionaryRef, void *);

@@ -76,7 +76,8 @@ Rebuilt for 0.1.8: `IntelXe.kext`, `IntelXeFB.kext`, the Metal driver (both copi
 diagnostics, an opt-in present switch), `HybridPM.kext` (Lunar Lake, PR #13), IntelXe Manager (macOS and Windows: the
 three-level SSDT-ARCOFF and HybridPM for Core Ultra 200S/200V; macOS: the report fixes; Windows: AMD CPUs and virtual
 machines); `efi.sh` and `IntelXe-EFI.ps1` changed with it. The same files as in 0.1.7: `NMXAGDC.kext`, the video
-plug-ins, FFmpeg and `SSDT-ARCOFF.aml` (`SOURCES.md` in each package lists every binary and where it comes from).
+plug-ins, FFmpeg and `SSDT-ARCOFF.aml`; the system-volume copy now carries the video plug-ins and FFmpeg too, with their
+install names rewritten (`SOURCES.md` in each package lists every binary and where it comes from).
 
 Checksums: `intel-gpu-macos-driver-0.1.8.sha256`, signed with the project's key in
 `intel-gpu-macos-driver-0.1.8.sha256.sig`; it lists the Windows app's zip and the probe stick's image too. Install
@@ -135,8 +136,27 @@ first.
   (`user/tests/plugin/m4_host.m`) and run on Apple's own driver (`user/tests/metal/mtl4_e2e.m`); not yet run on the B580.
 - `efi.sh`, `IntelXe-EFI.ps1` and IntelXe Manager: no `SSDT-ARCOFF` on boards whose card upstream port has no ACPI
   name (B550, issue #1, above). `efi.sh` also recognises our table when it is loaded but not in the EFI it writes to.
+- The Metal driver: with many windows open (WindowServer's composite often samples 15 to 50 shared surfaces in one
+  frame), only the first 8 surfaces of a submission waited on the GPU for their writers; the others could be read while
+  an app still drew them, and animated Electron and Chromium windows behind others flickered when another window came
+  forward. A submission now tracks 64 surfaces inline and more on the heap, and the implicit-sync log line gives the
+  peak per submission and the surfaces dropped. Thanks to `@yuanshuai2017` (PR #16). Not yet run on the B580.
 
 ### Other changes
+
+- **Safari: hardware video decoding.** With the system-volume copy installed, Safari can decode AV1 and VP9 video (and
+  H.264 and HEVC where no Apple hardware decoder can run) on the GPU through the driver's VideoToolbox plug-ins: the copy now carries them and FFmpeg inside the
+  bundle (`Contents/Frameworks/nvmtl`, linked to each other there), where Safari's GPU process may load them, and the
+  Metal driver loads them from there. Still an opt-in for WebKit:
+  `sudo touch /Library/GPUBundles/nvmtl/intelxedec-webkit`, then restart Safari (remove the file to turn it off). IntelXe
+  Manager and `ssv-install.sh --check` now call a system-volume copy without the decoders "another build than this
+  package's"; install this package's copy. Thanks to `@yuanshuai2017` (PR #16), whose Safari 4K measurements showed
+  it is worth doing. Not yet run on the B580.
+- **Fetch-order fast path.** The framebuffer-fetch ordering analysis (`NVMTL_FETCH_OVERLAP`) proves a draw of
+  axis-aligned quads that meet only at shared edges or corners (CoreAnimation's grids, glyphs, blur tiles) disjoint
+  without testing its triangles pair by pair, and prunes the remaining tests in blocks of 16 (SSE2): 5 to 15 times
+  faster on such draws in the host benchmark. The result is sound but not bit-exact with the old pair test (a few ulps
+  of the margin at its edge, checked by the host tests). Thanks to `@yuanshuai2017` (PR #16).
 
 - **HybridPM: Lunar Lake.** `HybridPM.kext` now supports Lunar Lake (Core Ultra 200V, model 0xBD): its P-cores count
   in 86.957 MHz units (Linux's `HYBRID_SCALING_FACTOR_LNL`), and its MSR reads are guarded with `_rdmsr_carefully`.
@@ -258,6 +278,7 @@ first.
 ### Credits
 
 - `@mydogbro-beep` for testing 0.1.7 and confirming the fixes for issues #8 and #9.
-- `@yuanshuai2017` for HybridPM's Lunar Lake support (PR #13).
+- `@yuanshuai2017` for HybridPM's Lunar Lake support (PR #13), and for Safari's hardware video decoding, the
+  implicit-sync table and the fetch-order fast path (PR #16).
 - As in every release: nullmoth (NullMoth Systems), metal2vulkan (Anees Iqbal), Linux `xe` and i915, Mesa, FFmpeg,
   Emil J. Tywoniak's Xe2 VDEnc work and Lilu (acidanthera); see the README.

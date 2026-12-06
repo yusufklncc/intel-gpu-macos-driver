@@ -463,6 +463,26 @@ func selfTest() {
            "EFI page: a GPU in a VM with QEMU's ACPI PCI hotplug: \(vmhp.cardText)")
     expect(EFIStatus(text: "card_acpi_path=\\_SB.PC00.PEG1.PEGP\nssdt_levels=2\n").vmGPU == nil, "EFI page: a card on a real PC is not a VM's GPU")
 
+    // the system-volume copy against the package's layout, Contents/Frameworks/nvmtl file by file (0.1.8: the decoders)
+    do {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent("intelxe-ssv-selftest-\(getpid())").path
+        let inst = root + "/installed", lay = root + "/layout", sub = "/Contents/Frameworks/nvmtl/"
+        let files = ["libvulkan_intel.dylib": "mesa", "libnvmtl_translate.dylib": "xl", "libintelxeav1dec.dylib": "av1",
+                     "libintelxevenc.dylib": "enc", "libavcodec.63.dylib": "avc", "libavutil.61.dylib": "avu"]
+        for d in [inst, lay] { try? fm.createDirectory(atPath: d + sub, withIntermediateDirectories: true) }
+        for (n, v) in files { fm.createFile(atPath: lay + sub + n, contents: Data(v.utf8)); fm.createFile(atPath: inst + sub + n, contents: Data(v.utf8)) }
+        let same = ssvFrameworksDiffer(installed: inst, layout: lay)
+        for n in ["libintelxeav1dec.dylib", "libintelxevenc.dylib", "libavcodec.63.dylib", "libavutil.61.dylib"] { try? fm.removeItem(atPath: inst + sub + n) }
+        let noCodecs = ssvFrameworksDiffer(installed: inst, layout: lay)
+        fm.createFile(atPath: inst + sub + "libvulkan_intel.dylib", contents: Data("other".utf8))
+        let otherMesa = ssvFrameworksDiffer(installed: inst, layout: lay)
+        expect(same.missing.isEmpty && same.different.isEmpty
+               && noCodecs.missing == ["libavcodec.63.dylib", "libavutil.61.dylib", "libintelxeav1dec.dylib", "libintelxevenc.dylib"] && noCodecs.different.isEmpty
+               && otherMesa.different == ["libvulkan_intel.dylib"] && otherMesa.missing.count == 4,
+               "system-volume copy against the package's layout: the same, without the video decoders, another Mesa")
+        try? fm.removeItem(atPath: root)
+    }
+
     let facts = SystemFacts.probe()
     print("facts macOS \(facts.macOS), \(facts.architecture), card \(facts.hasCard), kext \(facts.kextLoaded), metal '\(facts.metalDevice)', sip '\(facts.sipText)', installed \(facts.installedVersion ?? "-"), zink \(facts.zinkInstalled)/\(facts.zinkGlobal)")
     for check in facts.checks { print("check \(check.id): \(check.state) \(check.value)") }

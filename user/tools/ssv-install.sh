@@ -187,27 +187,32 @@ uninstall() {
     rm -f "$MARK"
     echo "== the last sealed snapshot is blessed: reboot to boot it (every root change is gone, ours and any other)"
 }
+restart_msg() { echo "RESTART: installed for this build ($b) in a new boot snapshot since this boot: restart to use it"; }
 check() {   # after a macOS update the new sealed snapshot does not have the component
     if [ ! -f "$MARK" ]; then echo "component not installed (no $MARK)"; return 0; fi
     local b now; b=$(/usr/bin/defaults read "${MARK%.plist}" build 2>/dev/null); now=$(sw_vers -buildVersion)
+    # --apply since this boot (the record is newer than the boot): the blessed snapshot is not booted yet, whatever the
+    # booted one has (nothing, an older copy, another package's) is the normal wait for the restart
+    local boot rec pending=0; boot=$(sysctl -n kern.boottime 2>/dev/null | sed -nE 's/^[{] sec = ([0-9]+),.*/\1/p'); rec=$(/usr/bin/stat -f %m "$MARK" 2>/dev/null)
+    [[ "$boot" =~ ^[0-9]+$ && "$rec" =~ ^[0-9]+$ ]] && [ "$rec" -gt "$boot" ] && [ "$b" = "$now" ] && pending=1
     if [ ! -e "/System/Library/Extensions/$NAME" ]; then
         if [ "$b" != "$now" ]; then
             echo "NEEDS RE-APPLY: installed for build $b, now $now and /System/Library/Extensions/$NAME is gone (a macOS update replaced the snapshot): sudo $0 --apply"
             return 2
         fi
         # the same build: no update removed it; the booted snapshot is not the one --apply blessed. Before a restart
-        # (the record is newer than this boot) that is the normal wait; after one, macOS started from a snapshot without it.
-        local boot rec; boot=$(sysctl -n kern.boottime 2>/dev/null | sed -nE 's/^[{] sec = ([0-9]+),.*/\1/p'); rec=$(/usr/bin/stat -f %m "$MARK" 2>/dev/null)
-        if [[ "$boot" =~ ^[0-9]+$ && "$rec" =~ ^[0-9]+$ ]] && [ "$rec" -gt "$boot" ]; then
-            echo "RESTART: installed for this build ($b) in a new boot snapshot since this boot: restart to use it"
-            return 6
-        fi
+        # that is the normal wait; after one, macOS started from a snapshot without it.
+        [ "$pending" = 1 ] && { restart_msg; return 6; }
         echo "NEEDS RE-APPLY: installed for this build ($b), but /System/Library/Extensions/$NAME is not on the snapshot macOS started from (no macOS update removed it; the restart did not boot the snapshot --apply blessed): sudo $0 --apply, then restart"
         return 2
     fi
     local cur; cur=$(shasum -a 256 "/System/Library/Extensions/$NAME/Contents/MacOS/NVMTLDriver" | cut -c1-64)
     local want; want=$(/usr/bin/defaults read "${MARK%.plist}" sha 2>/dev/null)
-    [ "$cur" = "$want" ] || { echo "component present but not the one recorded (${cur:0:12} vs ${want:0:12})"; return 3; }
+    # an upgrade before its restart: the booted snapshot still has the previous copy
+    if [ "$cur" != "$want" ]; then
+        [ "$pending" = 1 ] && { restart_msg; return 6; }
+        echo "component present but not the one recorded (${cur:0:12} vs ${want:0:12})"; return 3
+    fi
     # this package's copy, file by file: a copy from before 0.1.8 has the same plugin role but no video decoders, a copy
     # of another build other files; either way --apply installs this one (not when there is no system-layout here)
     if [ -d "$SRC" ]; then
@@ -218,6 +223,7 @@ check() {   # after a macOS update the new sealed snapshot does not have the com
             elif ! cmp -s "$f" "/System/Library/Extensions/$NAME/$rel"; then diff="$diff ${rel##*/}"; fi
         done < <(find "$SRC" -type f | LC_ALL=C sort)
         if [ -n "$miss$diff" ]; then
+            [ "$pending" = 1 ] && { restart_msg; return 6; }
             echo "DIFFERENT from this package's copy:${miss:+ missing$miss}${miss:+${diff:+;}}${diff:+ other bytes$diff}. sudo $0 --apply installs this package's"
             return 7
         fi

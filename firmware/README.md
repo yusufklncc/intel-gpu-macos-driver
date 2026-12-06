@@ -12,11 +12,11 @@ Both come from [linux-firmware](https://gitlab.com/kernel-firmware/linux-firmwar
 The blobs themselves are **not committed**. To get them, run:
 
 ```sh
-firmware/fetch.sh                          # from linux-firmware main
-LINUX_FIRMWARE_REF=<tag> firmware/fetch.sh # from a specific tag or commit
+firmware/fetch.sh                          # from linux-firmware tag 20261019
+LINUX_FIRMWARE_REF=<tag> firmware/fetch.sh # from another tag or commit
 ```
 
-The script checks the sha256 values above, and `kernel/IntelXe/build.py` checks them again. If linux-firmware has moved to newer firmware, the check fails on purpose. Fetch from an older tag, or bring the kext up on the new version first.
+The script checks the sha256 values above, and `kernel/IntelXe/build.py` checks them again. The default tag is pinned because linux-firmware `main` moved Battlemage to GuC 70.83.0 on 14 Nov 2026; a newer tag fails the check on purpose. Bring the kext up on the new version first, then change the tag and the sha256 values together.
 
 The B580 has no GSC for HuC. The media GuC authenticates the HuC: HUC_KERNEL_LOAD_INFO reads `0x00500001` (running) after `AUTHENTICATE_HUC`.
 

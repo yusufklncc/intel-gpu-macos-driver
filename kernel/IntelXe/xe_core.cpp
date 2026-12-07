@@ -2367,13 +2367,14 @@ int gTlbEveryBatch = 0;
 // catpatch: debug.intelxe.gpgpu_preempt (xe_preempt.h): 0 writes nothing; 1-3 set CS_CHICKEN1's GPGPU
 // preemption level (mid-thread, thread-group, command) by an LRI in the ring before every batch of a user render queue
 // (jobPre). gWmtpFused: XEHP_FUSE4 CFEG_WMTP_DISABLE, read at bring-up (xe_gt.c has_wmtp_disabled).
-// Default 2 (thread-group), 7 Dec 2026: with the hardware's mid-thread level a GPGPU walker switched out for another
-// render context (WindowServer) needs a system routine (STATE_SIP), and neither ANV nor IntelXe provides one; the EUs then
-// fetched from the shader heap base + 256 MB (0x210000000, unbound) and the GuC reported MEMORY_CAT_ERROR. On the B580:
-// first Geekbench 7 OpenCL run after boot, level 0: CAT in 4 of 5 boots (about 17 of 19 before); levels 2 and 3: 0 of 6.
+// Default 3 (command level), 7 Dec 2026: a GPGPU walker switched out for another render context (WindowServer) below
+// command level faulted: the EUs fetched from the shader heap base + 256 MB (0x210000000, unbound) and the GuC reported
+// MEMORY_CAT_ERROR. Reproducer on the B580 (first Geekbench 7 OpenCL run after boot, per boot): level 0 (the hardware's
+// mid-thread) CAT in 4 of 5 boots (about 17 of 19 before), level 2 (thread-group) 3 of 8, level 3 0 of 9; scores unchanged.
+// Mid-thread needs a system routine (STATE_SIP) that neither ANV nor IntelXe provides; why thread-group faults too is open.
 // Linux keeps the platform default unless WMTP is fused off, where it sets thread-group (xe_hw_engine.c
-// DISABLE_WMTP_ON_UNSUPPORTED_HW); its userspace that uses mid-thread provides the SIP.
-int gGpgpuPreempt = 2;
+// DISABLE_WMTP_ON_UNSUPPORTED_HW).
+int gGpgpuPreempt = 3;
 int xeGpgpuPreemptSet(int v) {
 	if (!xeGpgpuKnobOk(v, gWmtpFused)) return EINVAL;
 	IOLockLock(gSchedLock);

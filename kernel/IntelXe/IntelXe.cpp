@@ -308,7 +308,7 @@ extern int gDsWmb;   // catpatch (xe_core.cpp dsMboxSet)
 SYSCTL_INT(_debug_intelxe, OID_AUTO, ds_wmb, CTLFLAG_RW, &gDsWmb, 0,
 	"dswmb/catpatch: 1 = direct submission runs xe_device_wmb (sfence + posted MMIO write) before the mailbox releases a job (Linux, default since rc018b); 2 = that and an MMIO read (posted BAR writes completed; not Linux); 0 = clflush + mfence of the mailbox only (0.1.7 and earlier, A/B only)");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, gpgpu_preempt, CTLTYPE_INT | CTLFLAG_RW, &gGpgpuPreempt, 0, gpgpuPreemptHandler, "I",
-	"GPGPU preemption level of render contexts, set in the ring before every render batch: 0 = unchanged (the hardware's mid-thread; MEMORY_CAT_ERRORs without a system routine), 1 = mid-thread (refused if WMTP is fused off), 2 = thread-group (default), 3 = command (Linux debugfs gpgpu_preemption_level)");
+	"GPGPU preemption level of render contexts, set in the ring before every render batch: 0 = unchanged (the hardware's mid-thread; MEMORY_CAT_ERRORs without a system routine), 1 = mid-thread (refused if WMTP is fused off), 2 = thread-group (faults too), 3 = command (default; Linux debugfs gpgpu_preemption_level)");
 static int ctxPreemptHandler SYSCTL_HANDLER_ARGS {
 	if (req->p && proc_suser(req->p)) return EPERM;   // process names, as debug.intelxe.g2h
 	static constexpr size_t kLen = 4096;
@@ -377,7 +377,7 @@ static int g2hHandler SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, g2h, CTLTYPE_STRING | CTLFLAG_RD, nullptr, 0, g2hHandler, "A", "unusual G2H messages (root)");
 // catdiag: a diagnostic build. The kext's bundle version is VERSION's (build.py takes no suffix, and a kext version must
 // parse as one), so this says which build is loaded: `sysctl debug.intelxe.build`.
-static char gBuildTag[] = "rc018d: rc018c + catnight (waaudit with the CONTEXT_CONTROL fix, catdiag timeline, catpatch knobs) + gpgpu_preempt 2 (thread-group) by default";
+static char gBuildTag[] = "rc018d: rc018c + catnight (waaudit with the CONTEXT_CONTROL fix, catdiag timeline, catpatch knobs) + gpgpu_preempt 3 (command level) by default";
 SYSCTL_STRING(_debug_intelxe, OID_AUTO, build, CTLFLAG_RD | CTLFLAG_ANYBODY, gBuildTag, 0, "diagnostic build tag");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY, nullptr, 0, statsHandler, "A", "interrupt, scheduler and TLB counters");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, dispcheck, CTLTYPE_STRING | CTLFLAG_RD, nullptr, 0, dispCheckHandler, "A",

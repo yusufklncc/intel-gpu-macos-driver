@@ -19,6 +19,8 @@ struct XeSensorsSample {
 	uint32_t rejected {0};      // power windows the meter refused (xePowerWindowSane)
 	bool limitsKnown {false};   // has_mbx_power_limits (BMG): the text has the power limits
 	XePowerLimits pl {};
+	bool throttleKnown {false}; // GT0_PERF_LIMIT_REASONS (0x1381a8) sampled (non-forcewake)
+	uint32_t throttle {0};
 };
 
 // GT frequency fields are in units of 50/3 MHz (xe_guc_pc.c decode_freq)
@@ -93,6 +95,59 @@ static inline void xeSensorsSetLimits(XeSensorsSample &x, const XePowerLimits &p
 	}
 }
 
+// GT0_PERF_LIMIT_REASONS (0x1381a8, xe_gt_regs.h / xe_gt_throttle.c): status in bits 15:0, sticky log in bits 31:16.
+static inline void xeSensorsSetThrottle(XeSensorsSample &x, uint32_t reasons) {
+	x.throttleKnown = true;
+	x.throttle = reasons;
+}
+
+static inline size_t xeThrottleBitsText(char *buf, size_t len, uint32_t bits) {
+	static const struct { uint32_t bit; const char *name; } kReasons[] = {
+		{1u << 0, "PROCHOT"},
+		{1u << 1, "THERM"},
+		{1u << 5, "RATL"},
+		{1u << 6, "VR_THERM"},
+		{1u << 7, "VR_TDC"},
+		{1u << 8, "PL4"},
+		{1u << 10, "PL1"},
+		{1u << 11, "PL2"},
+	};
+	if (!len) return 0;
+	size_t n = 0;
+	auto add = [&](int k) { if (k > 0) n = n + (size_t)k < len ? n + (size_t)k : len - 1; };
+	uint32_t known = 0;
+	bool any = false;
+	for (const auto &r : kReasons) {
+		known |= r.bit;
+		if (bits & r.bit) {
+			add(snprintf(buf + n, len - n, "%s%s", any ? "|" : "", r.name));
+			any = true;
+		}
+	}
+	const uint32_t other = bits & ~known;
+	if (other) {
+		add(snprintf(buf + n, len - n, "%sother=0x%x", any ? "|" : "", other));
+		any = true;
+	}
+	if (!any) add(snprintf(buf + n, len - n, "none"));
+	return n;
+}
+
+static inline size_t xeThrottleText(char *buf, size_t len, uint32_t reg) {
+	if (!len) return 0;
+	size_t n = 0;
+	auto add = [&](int k) { if (k > 0) n = n + (size_t)k < len ? n + (size_t)k : len - 1; };
+	const uint32_t cur = reg & 0xffffu, log = (reg >> 16) & 0xffffu;
+	add(snprintf(buf + n, len - n, "0x%08x (", reg));
+	if (n < len) n += xeThrottleBitsText(buf + n, len - n, cur);
+	if (log) {
+		add(snprintf(buf + n, len - n, "; log: "));
+		if (n < len) n += xeThrottleBitsText(buf + n, len - n, log);
+	}
+	add(snprintf(buf + n, len - n, ")"));
+	return n;
+}
+
 // The debug.intelxe.sensors text. Returns what snprintf would (the length of the whole text, which may exceed len; the
 // handler cuts it).
 static inline int xeSensorsText(char *buf, size_t len, const XeSensorsSample &x) {
@@ -127,6 +182,10 @@ static inline int xeSensorsText(char *buf, size_t len, const XeSensorsSample &x)
 		}
 	}
 	if (x.limitsKnown && n < len) n += xePowerLimitsText(buf + n, len - n, x.pl);
+	if (x.throttleKnown && n < len) {
+		n += (size_t)snprintf(buf + n, len - n, ", throttle ");
+		if (n < len) n += xeThrottleText(buf + n, len - n, x.throttle);
+	}
 	if (n < len) n += (size_t)snprintf(buf + n, len - n, "\n");
 	return (int)n;
 }

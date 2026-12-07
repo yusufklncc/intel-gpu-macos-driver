@@ -184,6 +184,7 @@ IOReturn IOAccelIntelXeClient::clientMemoryForType(UInt32 type, IOOptionBits *op
 }
 
 bool IntelXe::l2Flush() {
+	if (gXePlat && !gXePlat->isDgfx) return true;   // Wa_16023588340 is BMG (20.01) only
 	if (!forcewake(true)) return false;
 	wr(0xb404, 1);   // XE2_GLOBAL_INVAL
 	uint32_t last = 0;

@@ -46,6 +46,7 @@ struct XeSlpcBounds {
 	uint32_t rpn, rp0;
 	int userMin;   // debug.intelxe.slpc_min (<= 0: the default floor)
 	int userMax;   // debug.intelxe.slpc_max (<= 0: RP0)
+	uint32_t defaultMin = kXeSlpcDefaultMinMhz;   // BMG_MIN_FREQ on BMG; RPn on integrated (LNL)
 };
 
 // slpcParams' ceiling: slpc_max or RP0, within RPn..RP0.
@@ -56,9 +57,9 @@ static inline uint32_t xeSlpcCeiling(const XeSlpcBounds &b) {
 	return max;
 }
 
-// slpcParams' floor without a lease: slpc_min or 1200, within RPn..RP0.
+// slpcParams' floor without a lease: slpc_min or defaultMin (1200 on BMG, RPn on iGPU), within RPn..RP0.
 static inline uint32_t xeSlpcUserFloor(const XeSlpcBounds &b) {
-	uint32_t min = b.userMin > 0 ? (uint32_t)b.userMin : kXeSlpcDefaultMinMhz;
+	uint32_t min = b.userMin > 0 ? (uint32_t)b.userMin : b.defaultMin;
 	if (min < b.rpn) min = b.rpn;
 	if (min > b.rp0) min = b.rp0;
 	return min;

@@ -36,6 +36,8 @@ HUC_SHA='747452aa8c4ed7760c68a80f3d913eafde9304d6f4db481e3f2aebb0a818bf15'  # Hu
 # -intelxe_allow_g31 is set (the entry's testerBootArg), and IntelXeFB attaches only after IntelXe brought the card up
 # (IntelXeReady). tools/parity/devices.py checks these ids against the kernel's G31 entry.
 G31_TESTER_MATCH='0xe2208086 0xe2218086 0xe2228086 0xe2238086'
+# Lunar Lake (Core Ultra 200V, Arc 130V/140V; xe_platform.cpp kIdsLNL): tester personality behind -intelxe_allow_lnl.
+LNL_TESTER_MATCH='0x64208086 0x64a08086 0x64b08086'
 def run(cmd): subprocess.run([str(x) for x in cmd],check=True,cwd=HERE)
 def main():
  p=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -93,6 +95,17 @@ def main():
   inc+='static const XpFw kXpFw[] = {'+''.join(f'{{"{s}", kXpFw_{s}, {len(fw)}}},' for s,fw in probe)+'{nullptr, nullptr, 0}};\n'
   inc+=f'static const uint32_t kXpFwCount = {len(probe)};\n'
   (objdir/'xe_probe_fw.inc').write_text(inc)
+  # Optional Lunar Lake media firmware (lnl_huc.bin, lnl_gsc_1.bin): built in when present in --firmware.
+  lnl_inc=''
+  for fname,sym in (('lnl_huc.bin','kLnlHucFw'),('lnl_gsc_1.bin','kLnlGscFw')):
+   f=a.firmware.resolve()/fname
+   if f.is_file():
+    fw=f.read_bytes();h=hashlib.sha256(fw).hexdigest()
+    print(f'LNL media firmware {fname}: {len(fw)} bytes, sha256 {h[:16]}...')
+    lnl_inc+=f'static const uint8_t {sym}[] __attribute__((aligned(16))) = {{\n'+'\n'.join(','.join(str(b) for b in fw[i:i+64])+',' for i in range(0,len(fw),64))+f'\n}};\nstatic const uint32_t {sym}Size = {len(fw)};\nstatic const char {sym}Name[] = "{fname}";\n'
+   else:
+    lnl_inc+=f'static const uint8_t *const {sym} = nullptr;\nstatic const uint32_t {sym}Size = 0;\nstatic const char {sym}Name[] = "";\n'
+  (objdir/'lnl_media_fw.inc').write_text(lnl_inc)
  base.append('-I'+str(objdir))
  def kext(name,ident,srcs,libs,personality,extra={},ioclass=None,opt=[],more={}):
   # kmod_info: what Xcode generates for a kext (KMOD_EXPLICIT_DECL plus the C++ runtime hooks libkmod.a calls).
@@ -115,6 +128,7 @@ def main():
    CFBundleShortVersionString=VER,OSBundleCompatibleVersion='0.1.0',OSBundleLibraries=libs,
    IOKitPersonalities={name:dict(CFBundleIdentifier=ident,IOClass=ioclass or name,IOProviderClass='IOPCIDevice',IOPCIMatch='0xe20b8086 0xe20c8086 0xe2118086 0xe2128086',**personality),
     f'{name}-G31':dict(CFBundleIdentifier=ident,IOClass=ioclass or name,IOProviderClass='IOPCIDevice',IOPCIMatch=G31_TESTER_MATCH,**personality),
+    f'{name}-LNL':dict(CFBundleIdentifier=ident,IOClass=ioclass or name,IOProviderClass='IOPCIDevice',IOPCIMatch=LNL_TESTER_MATCH,**personality),
     **{k:dict(CFBundleIdentifier=ident,**v) for k,v in more.items()}},**extra)
   (bundle/'Info.plist').write_bytes(plistlib.dumps(info))
   syms=subprocess.check_output(['xcrun','nm','-u',str(exe)],text=True)
@@ -140,6 +154,18 @@ def main():
  fblibs={x:'10.0.0' for x in ['com.apple.kpi.bsd','com.apple.kpi.iokit','com.apple.kpi.libkern','com.apple.kpi.mach']}
  fblibs.update({'com.apple.iokit.IOPCIFamily':'1.1','com.apple.iokit.IOGraphicsFamily':'1.0.0'})
  if a.only in (None,'IntelXeFB'):
+  # Optional Lunar Lake Display 20.00 DMC firmware (xe2lpd_dmc.bin): built in when present in --firmware.
+  dmc_src=a.firmware.resolve()/'xe2lpd_dmc.bin'
+  if dmc_src.is_file():
+   fw=dmc_src.read_bytes();h=hashlib.sha256(fw).hexdigest()
+   print(f'LNL display firmware xe2lpd_dmc.bin: {len(fw)} bytes, sha256 {h[:16]}...')
+   (objdir/'lnl_dmc_fw.inc').write_text(
+    'static const uint8_t kXe2LpdDmcFw[] __attribute__((aligned(16))) = {\n'+
+    '\n'.join(','.join(str(b) for b in fw[i:i+64])+',' for i in range(0,len(fw),64))+
+    f'\n}};\nstatic const uint32_t kXe2LpdDmcFwSize = {len(fw)};\nstatic const char kXe2LpdDmcFwName[] = "xe2lpd_dmc.bin";\n')
+  else:
+   (objdir/'lnl_dmc_fw.inc').write_text(
+    'static const uint8_t *const kXe2LpdDmcFw = nullptr;\nstatic const uint32_t kXe2LpdDmcFwSize = 0;\nstatic const char kXe2LpdDmcFwName[] = "";\n')
   # IOPropertyMatch IntelXeReady: on macOS 26 the card can drop off the bus in the first seconds of boot; IntelXe.kext sets
   # IntelXeReady on the PCI device and re-registers it once bring-up succeeded, so the framebuffer matches only then.
   kext('IntelXeFB','io.github.yusufklncc.IntelXeFB',[FBDIR/'IntelXeFB.cpp',FBDIR/'IntelXeLink.cpp',FBDIR/'IntelXeEdid.cpp'],fblibs,

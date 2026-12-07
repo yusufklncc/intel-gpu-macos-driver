@@ -476,6 +476,9 @@ fn parse_call_args(args_str: &str) -> Option<Vec<String>> {
 fn arg_value_token(chunk: &str) -> Option<String> {
     let toks = super::lex::split_top_level_whitespace(chunk);
     let last = *toks.last()?;
+    if toks.len() >= 2 && toks[toks.len() - 2] == "splat" && last.starts_with('(') {
+        return Some(format!("splat {last}"));
+    }
     if last.starts_with('%') {
         return Some(last.to_string());
     }
@@ -3362,5 +3365,13 @@ mod builder_forward_tests {
     fn a_module_without_aggregates_is_borrowed() {
         let src = "define void @k() {\n  ret void\n}\n";
         assert!(matches!(forward_builder_pointer_fields(src), std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn splat_constant_call_argument_keeps_splat_keyword() {
+        assert_eq!(
+            super::arg_value_token("<3 x float> splat (float 0x3FA47AE140000000)").as_deref(),
+            Some("splat (float 0x3FA47AE140000000)")
+        );
     }
 }

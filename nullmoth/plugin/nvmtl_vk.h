@@ -112,6 +112,7 @@ typedef struct { void *rp; void *pipe; void *layout; int has_depth; uint32_t dfm
 void nvmtl_vk_pipeline_destroy(nvk_pipeline *p);
 typedef struct { void *pool; nvk_buffer stage; } nvk_queue;
 #include "nvmtl_sampler_desc.h"
+#include "nvmtl_isync_list.h"
 typedef struct { void *s; int linear, repeat; float lod_min, lod_max; nvmtl_sampler_desc desc; int full_state; } nvk_sampler;
 typedef struct { void *pool, *set; } nvk_setref;
 typedef struct {
@@ -183,7 +184,7 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                  /* implicit IOSurface sync (nvmtl_vk_isync): the surfaces this submission writes or reads, whose fences it
                     waits for on the GPU (imported) and to which its own fence is attached after the submit; and a call
                     made right after that attach, on the submitting thread (publication at submission) */
-                 uint32_t isync_sid[8]; uint8_t isync_write[8]; unsigned n_isync;
+                 nvmtl_isync_list isync;
                  void (*on_submit)(void *ctx); void *on_submit_ctx;
                  void *db;   /* descriptor-buffer model: this command buffer's descriptor ring and shadow (nvmtl_dbstate) */
                  /* vertex and index buffers last bound in VkCommandBuffer vbc_cb / ibc_cb (stage 1d): a draw whose binding did
@@ -236,6 +237,7 @@ const char *nvmtl_vk_device_name(void);
 /* the GPU vendor (0x10de, 0x1002, 0x8086) of this process's Metal device; set from the accelerator it was made on */
 uint16_t nvmtl_vk_set_accelerator(mach_port_t accelerator);
 uint16_t nvmtl_vk_vendor(void);
+int nvmtl_vk_is_integrated(void);
 void nvmtl_vk_limits(uint32_t *layers, uint32_t *shared_bytes, uint32_t wg[3], uint32_t *wg_inv, uint32_t *sm);
 int nvmtl_vk_tg_reject(const uint32_t l[3], const uint32_t *t, const char *kernel, uint32_t lin);
 void nvmtl_vk_pubcaps(uint32_t *color_samples, uint32_t *depth_samples, uint64_t *max_storage_range, uint64_t *linear_align);
@@ -423,6 +425,11 @@ void nvmtl_hitch_add_ns(int what, uint64_t dt);
 void nvmtl_hitch_frame(const char *source);
 int  nvmtl_vk_cmd_image_to_host(nvk_cmdbuf *c, nvk_image *img, nvk_buffer *hb, size_t off, size_t row_bytes);
 int  nvmtl_vk_cmd_image_to_host_scan(nvk_cmdbuf *c, nvk_image *img, nvk_buffer *hb, size_t off, size_t row_bytes, nvk_buffer *scan, size_t scan_row);
+void *nvmtl_vk_tiny_stage_acquire(size_t bytes);
+void  nvmtl_vk_tiny_stage_release(void *slot);
+void *nvmtl_vk_tiny_stage_map(void *slot);
+int   nvmtl_vk_cmd_image_to_tiny_stage(nvk_cmdbuf *c, nvk_image *img, void *slot);
+int   nvmtl_vk_image_write_tiny_async(nvk_queue *q, nvk_image *img, const void *src, size_t row_bytes);
 int  nvmtl_vk_accel_surface_wait_all(void);
 int  nvmtl_vk_image_read(nvk_queue *q, nvk_image *img, void *dst, size_t row_bytes);
 int  nvmtl_vk_image_write(nvk_queue *q, nvk_image *img, const void *src, size_t row_bytes);
@@ -536,6 +543,8 @@ void nvmtl_vk_cmd_barrier(nvk_cmdbuf *c);
 void nvmtl_vk_buffer_destroy(nvk_buffer *b);
 void nvmtl_vk_image_destroy(nvk_image *i);
 int nvmtl_vk_defer_image_free(nvk_image *img, nvk_buffer *buf);   /* svfix2: free after the submissions made so far; 0 = not deferred */
+uint64_t nvmtl_vk_sub_seq(void);
+uint64_t nvmtl_vk_sub_wm(void);
 // Finish any in-flight asynchronous texture upload to this image (NVMTL_ASYNC_TEX_UPLOAD) before its memory
 // is read back, migrated or freed. A no-op when none is pending, which is always the case with the flag off.
 void nvmtl_vk_image_upload_barrier(nvk_image *img);
@@ -601,6 +610,9 @@ int nvmtl_vk_surface_vram_ex(uint32_t surfaceID, uint32_t plane, size_t need, in
 /* the layout of a backing its creator renders tiled (modifier 0: linear, the IOSurface's own row pitch) */
 typedef struct { uint64_t modifier; uint32_t pitch, cpp, width, height; } nvmtl_vram_layout;
 int nvmtl_vk_surface_vram_layout(uint32_t surfaceID, uint32_t plane, size_t need, int create, nvk_buffer *out, nvmtl_vram_layout *lay);
+int nvmtl_vk_surface_vram_layout_ex(uint32_t surfaceID, uint32_t plane, size_t need, int create, int want_tile4,
+                                    uint32_t w, uint32_t h, uint32_t cpp, uint32_t lin_pitch,
+                                    nvk_buffer *out, nvmtl_vram_layout *lay);
 int nvmtl_vk_image_create_buffer_alias_tiled(uint32_t w, uint32_t h, uint32_t vkfmt, uint32_t bpp, int a8, int storage, int render,
                                              const nvk_buffer *b, uint64_t modifier, size_t pitch, nvk_image *out);
 /* 1: B580 VRAM-shared IOSurfaces are on in this process (debug.intelxe.surfvram, Mesa 0014) */

@@ -274,6 +274,24 @@ int main() {
 		compareText(r, what);
 	}
 
+	// 5. GT0_PERF_LIMIT_REASONS (0x1381a8) throttle decoding
+	{
+		char tb[160];
+		xeThrottleText(tb, sizeof tb, 0);
+		CHECK(!strcmp(tb, "0x00000000 (none)"), "throttle 0: \"%s\"", tb);
+		xeThrottleText(tb, sizeof tb, (1u << 10) | (1u << 1));
+		CHECK(!strcmp(tb, "0x00000402 (THERM|PL1)"), "throttle THERM|PL1: \"%s\"", tb);
+		xeThrottleText(tb, sizeof tb, (1u << 10) | ((1u << 10) | (1u << 11)) << 16);
+		CHECK(!strcmp(tb, "0x0c000400 (PL1; log: PL1|PL2)"), "throttle log: \"%s\"", tb);
+		xeThrottleText(tb, sizeof tb, 1u << 12);
+		CHECK(!strcmp(tb, "0x00001000 (other=0x1000)"), "throttle other: \"%s\"", tb);
+		XeSensorsSample st = sampleOf(l);
+		xeSensorsSetThrottle(st, (1u << 10));
+		char buf[512];
+		xeSensorsText(buf, sizeof buf, st);
+		CHECK(strstr(buf, ", throttle 0x00000400 (PL1)\n") != nullptr, "sensors throttle suffix: \"%s\"", buf);
+	}
+
 	printf("%s: %d of %d checks failed\n", fails ? "FAIL" : "PASS", fails, checks);
 	return fails ? 1 : 0;
 }

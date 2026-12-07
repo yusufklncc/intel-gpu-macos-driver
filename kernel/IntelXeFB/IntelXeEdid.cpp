@@ -1089,10 +1089,21 @@ int buildDriverModes(const Mode *valid, int n, const Panel &p, DriverMode *out, 
 	};
 	// sizes: the panel's first, then the EDID's in the sorted list's order (largest first); the scaler only upscales here
 	sizeIndex((int)p.width, (int)p.height);
-	if (p.scaling)
+	if (p.scaling) {
 		for (int i = 0; i < n; i++)
 			if (valid[i].hdisplay <= (int)p.width && valid[i].vdisplay <= (int)p.height && !(valid[i].flags & kInterlace))
 				sizeIndex(valid[i].hdisplay, valid[i].vdisplay);
+		// Laptop eDP EDIDs typically list only the panel's native size; offer aspect-matched plane-scaled sizes too.
+		if (ns == 1) {
+			static const uint16_t k1610[][2] = { { 2560, 1600 }, { 1920, 1200 }, { 1680, 1050 }, { 1440, 900 }, { 1280, 800 } };
+			static const uint16_t k169[][2]  = { { 2048, 1152 }, { 1920, 1080 }, { 1600, 900 }, { 1280, 720 } };
+			const bool is1610 = (uint64_t)p.width * 10 == (uint64_t)p.height * 16;
+			const uint16_t (*tbl)[2] = is1610 ? k1610 : k169;
+			const int cnt = is1610 ? 5 : 4;
+			for (int i = 0; i < cnt; i++)
+				if (tbl[i][0] < p.width && tbl[i][1] < p.height) sizeIndex(tbl[i][0], tbl[i][1]);
+		}
+	}
 	const uint32_t fwMhz = mhzFor(p, p.vtotal);
 	// the panel's own rates: EDID modes of the panel's size (intel_panel.c:250 intel_panel_add_edid_alt_fixed_modes)
 	uint32_t panelRates[kMaxRatesPerSize]; int np = 0;
@@ -1140,15 +1151,17 @@ int buildDriverModes(const Mode *valid, int n, const Panel &p, DriverMode *out, 
 		for (int i = 0; i < n; i++)
 			if (valid[i].hdisplay == S.w && valid[i].vdisplay == S.h && !(valid[i].flags & kInterlace)) add(refreshMilliHz(valid[i]), kWhyEdid);
 		for (int i = 0; i < np; i++) add(panelRates[i], kWhyPanel);
-		// Rates above the firmware's: the EDID's own panel-size timings on the firmware's horizontal raster with a
-		// higher clock (the link validated them above, intel_dp_mode_valid). Only the clock changes (M/N on the trained
-		// link) and the vertical total, never below the firmware's. The firmware may start the panel below its top rate
-		// (the B580's GOP picks the G5's 165 Hz timing when OpenCore does not reconnect it; 180 Hz is the same raster).
-		for (int i = 0; i < n; i++) {
+		// Rates via pixel clock (M/N on the trained link): EDID panel-size timings on the firmware's horizontal raster
+		// with either a higher clock (GOP booted below top rate) or a lower clock (eDP DRRS 60 Hz at half clock).
+		for (int i = 0; p.rates && i < n; i++) {
 			const Mode &m = valid[i];
 			if (m.hdisplay != (int)p.width || m.vdisplay != (int)p.height || (m.flags & kInterlace) || m.htotal != (int)p.htotal ||
-			    m.vtotal < (int)p.vtotal || (uint32_t)m.vtotal > p.maxVtotal || (uint64_t)m.clock * 1000 * 200 <= p.pclkHz * 201)
+			    m.vtotal < (int)p.vtotal || (uint32_t)m.vtotal > p.maxVtotal)
 				continue;
+			const uint64_t clkHz = (uint64_t)m.clock * 1000;
+			const bool higher = clkHz * 200 > p.pclkHz * 201;
+			const bool lower = clkHz * 201 < p.pclkHz * 200 && clkHz >= p.pclkHz / 8;
+			if (!higher && !lower) continue;
 			if (S.n >= kMaxRatesPerSize) break;
 			const uint32_t mhz = refreshMilliHz(m), key = rateKey(mhz);
 			bool dup = false;
@@ -1178,13 +1191,17 @@ int buildDriverModes(const Mode *valid, int n, const Panel &p, DriverMode *out, 
 
 int fallbackDriverModes(const Panel &p, DriverMode *out, int max)
 {
-	static const uint16_t kScaled[][2] = { { 2048, 1152 }, { 1920, 1080 }, { 1600, 900 }, { 1280, 720 } };
+	static const uint16_t kScaled169[][2]  = { { 2048, 1152 }, { 1920, 1080 }, { 1600, 900 }, { 1280, 720 } };
+	static const uint16_t kScaled1610[][2] = { { 2560, 1600 }, { 1920, 1200 }, { 1680, 1050 }, { 1440, 900 }, { 1280, 800 } };
 	static const uint16_t kRates[] = { 144, 120, 100, 60 };
 	if (!p.width || !p.height || !p.htotal || !p.vtotal || !p.pclkHz) return 0;
+	const bool is1610 = (uint64_t)p.width * 10 == (uint64_t)p.height * 16;
+	const uint16_t (*scaled)[2] = is1610 ? kScaled1610 : kScaled169;
+	const int nScaled = is1610 ? 5 : 4;
 	const uint32_t fwMhz = mhzFor(p, p.vtotal);
 	int k = 0;
-	for (int s = 0; s <= 4; s++) {
-		const uint16_t w = s ? kScaled[s - 1][0] : (uint16_t)p.width, h = s ? kScaled[s - 1][1] : (uint16_t)p.height;
+	for (int s = 0; s <= nScaled; s++) {
+		const uint16_t w = s ? scaled[s - 1][0] : (uint16_t)p.width, h = s ? scaled[s - 1][1] : (uint16_t)p.height;
 		if (s && (!p.scaling || w >= p.width || h >= p.height)) continue;
 		for (int r = 0; r <= 4 && k < max; r++) {
 			uint32_t vt = p.vtotal, mhz = fwMhz;

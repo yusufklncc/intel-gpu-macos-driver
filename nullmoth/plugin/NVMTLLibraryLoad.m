@@ -1485,11 +1485,18 @@ static int nvmtl_bg_xlate_on(void) {
 }
 static void nvmtl_bg_translate_library(NSDictionary<NSString *, NSData *> *fns, NSDictionary *stages, NSDictionary *airs) {
     if (!fns.count || !nvmtl_bg_xlate_on() || !nvmtl_xlate_ready() || getenv("NVMTL_SPVCACHE_OFF")) return;
+    // On Intel unified-memory laptops (e.g. LNL 12W PL1), massive system .metallib libraries (CoreImage, SwiftUI,
+    // AppKit, MPS: hundreds/thousands of unused kernels) must not spawn 4 CPU threads during app launch and starve
+    // the UI thread. Skip huge libraries (>64 fns) and keep 1 background-QoS worker unless NVMTL_BG_XLATE is forced.
+    const BOOL igpuCap = !getenv("NVMTL_BG_XLATE") && nvmtl_vk_vendor() == 0x8086 && nvmtl_vk_is_integrated();
+    if (igpuCap && fns.count > 64) return;
     nvmtl_xlate_jobs_init();
     static unsigned maxw; static dispatch_queue_t q; static dispatch_once_t once;
     dispatch_once(&once, ^{
-        const long n = sysconf(_SC_NPROCESSORS_ONLN); maxw = n > 3 ? (unsigned)(n / 2) : 1;
-        q = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0); gBgWork = [NSMutableArray new]; gBgWork2 = [NSMutableArray new]; });
+        const long n = sysconf(_SC_NPROCESSORS_ONLN);
+        maxw = igpuCap ? 1u : (n > 3 ? (unsigned)(n / 2) : 1u);
+        q = dispatch_get_global_queue(igpuCap ? QOS_CLASS_BACKGROUND : QOS_CLASS_UTILITY, 0);
+        gBgWork = [NSMutableArray new]; gBgWork2 = [NSMutableArray new]; });
     NSUInteger kicked = 0;
     for (NSString *name in fns) {
         if (kicked >= 128) break;

@@ -15,6 +15,9 @@
 #include <stdint.h>
 #include <stdatomic.h>
 #include <math.h>
+#include <os/lock.h>
+#include <sys/sysctl.h>
+#include <time.h>
 #define VK_NO_PROTOTYPES 1
 #include <vulkan/vulkan.h>
 #include "nvmtl_vk.h"
@@ -174,6 +177,9 @@ static void nvmtl_vk_budget_charge(uint64_t bytes)
     g_budget_delta += (bytes + 65535ull) & ~65535ull;
 }
 static uint64_t g_vram_bytes, g_sys_bytes, g_spilled;
+static int g_integrated;   /* VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU (M7: unified memory switch) */
+int nvmtl_vk_is_integrated(void) { return g_integrated; }
+static int nvmtl_igpu_ccs_on(void);
 static int g_budget_ext;
 static int g_rt;
 static int g_bary;  /* VK_KHR_fragment_shader_barycentric with fragmentShaderBarycentric: backs the barycentric claim */
@@ -307,6 +313,16 @@ static PFN_vkGetInstanceProcAddr pvkGetInstanceProcAddr; static PFN_vkCreateInst
    device, so Safari's WebGL had none. */
 static int nvmtl_devnull_fd(int flags)
 {
+    static _Atomic int g_dup_stdio = -1;   /* >= 0 once /dev/null open was denied by sandbox */
+    int s_cached = atomic_load_explicit(&g_dup_stdio, memory_order_relaxed);
+    if (s_cached >= 0) {
+        int d = dup(s_cached);
+        if (d >= 0) {
+            if (flags & O_CLOEXEC) (void)fcntl(d, F_SETFD, FD_CLOEXEC);
+            return d;
+        }
+        atomic_store_explicit(&g_dup_stdio, -1, memory_order_relaxed);
+    }
     int fd = open("/dev/null", flags);
     if (fd >= 0 || (errno != EPERM && errno != EACCES)) return fd;
     const int err = errno;
@@ -316,6 +332,7 @@ static int nvmtl_devnull_fd(int flags)
         int d = dup(s);
         if (d < 0) continue;
         if (flags & O_CLOEXEC) (void)fcntl(d, F_SETFD, FD_CLOEXEC);
+        atomic_store_explicit(&g_dup_stdio, s, memory_order_relaxed);
         static int said; if (!said++) nvlog("vk: /dev/null cannot be opened in %s (a sandbox): its descriptor %d is used instead", getprogname(), s);
         return d;
     }
@@ -584,7 +601,72 @@ static VkResult (*panv_surf_wait)(VkDevice, uint32_t, uint32_t, int64_t);
    swapchain image of the Vulkan WSI is read through an image of that layout, never as linear bytes */
 struct nvmtl_anv_surface_vram_req { uint32_t version, surface_id, plane, flags; uint64_t size, size_out; uint32_t gen; int32_t err;
                                     uint64_t modifier; uint32_t pitch, cpp, width, height, linear_pitch, pad; };
-#define NVMTL_MOD_4_TILED ((0x01ull << 56) | 9ull)   /* I915_FORMAT_MOD_4_TILED */
+#define NVMTL_MOD_4_TILED         ((0x01ull << 56) | 9ull)    /* I915_FORMAT_MOD_4_TILED */
+#define NVMTL_MOD_4_TILED_LNL_CCS ((0x01ull << 56) | 16ull)   /* I915_FORMAT_MOD_4_TILED_LNL_CCS */
+#define NVMTL_SF_OPT_IN_SV_CCS    0x43435331u                 /* INTELXE_SURFACE_FENCE_OPT_IN_SV_CCS */
+#define NVMTL_SF_QUERY_SV_CCS     0x43435332u                 /* INTELXE_SURFACE_FENCE_QUERY_SV_CCS */
+#define NVMTL_SF_QUERY_IGPU_CCS   0x43435333u                 /* INTELXE_SURFACE_FENCE_QUERY_IGPU_CCS */
+static int nvmtl_vk_sv_ccs_on(void);
+static int nvmtl_igpu_ccs_on(void)
+{
+    static int env = -2;
+    if (env == -2) {
+        const char *e = getenv("NVMTL_IGPU_CCS");
+        env = (e && e[0]) ? (e[0] == '1' ? 1 : 0) : -1;
+    }
+    if (env >= 0) return env;
+    /* No explicit env override: poll kernel debug.intelxe.sys_flat_ccs once per second (0 off, 1 kernel ready for
+       NVMTL_IGPU_CCS=1 opt-in tests, 2 live opt-in for WindowServer and apps). In Seatbelt-sandboxed GPU processes
+       (Chromium/Electron/Edge GPU Helper, Safari com.apple.WebKit.GPU), sysctlbyname(debug.*) returns EPERM; fall
+       back to IntelXe IOUserClient query (NVMTL_SF_QUERY_IGPU_CCS) once g_dev is up, with zero sysctl spam. */
+    static uint64_t next;
+    static int cached, said = -1, sysctl_denied = 0;
+    static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT;
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    os_unfair_lock_lock(&lk);
+    if (now < next) {
+        const int r = cached;
+        os_unfair_lock_unlock(&lk);
+        return r;
+    }
+    const int denied = sysctl_denied;
+    os_unfair_lock_unlock(&lk);
+
+    int val = 0, polled = 0, via_ioctl = 0, newly_denied = 0;
+    if (!denied) {
+        int v = 0; size_t sz = sizeof v;
+        if (sysctlbyname("debug.intelxe.sys_flat_ccs", &v, &sz, NULL, 0) == 0) {
+            val = (v >= 2);
+            polled = 1;
+        } else if (errno == EPERM || errno == EACCES) {
+            newly_denied = 1;
+        } else {
+            polled = 1;
+        }
+    }
+    if (denied || newly_denied) {
+        if (g_state == 1 && g_dev && panv_surf_wait && nvmtl_vk_vendor() == 0x8086) {
+            val = (panv_surf_wait(g_dev, 0, NVMTL_SF_QUERY_IGPU_CCS, 0) == VK_SUCCESS);
+            polled = 1;
+            via_ioctl = 1;
+        }
+    }
+    os_unfair_lock_lock(&lk);
+    if (newly_denied) sysctl_denied = 1;
+    if (polled) {
+        next = now + 1000000000ull;
+        cached = val;
+        if (cached != said) {
+            said = cached;
+            nvlog("vk: iGPU flat CCS (%s) -> %s",
+                  via_ioctl ? "ioctl QUERY_IGPU_CCS" : "sysctl debug.intelxe.sys_flat_ccs",
+                  cached ? "ON" : "off");
+        }
+    }
+    const int r = cached;
+    os_unfair_lock_unlock(&lk);
+    return r;
+}
 static VkResult (*panv_vram_cap)(VkDevice, uint32_t *);
 static VkResult (*panv_vram_stage)(VkDevice, struct nvmtl_anv_surface_vram_req *);
 static VkResult (*panv_surf_dirty)(VkDevice, uint32_t, uint32_t, uint32_t);
@@ -854,6 +936,40 @@ static int nvmtl_vk_initialize(void)
             }
         }
     }
+    // Chromium/Edge 158+ GPU sandbox (RESTRICT_GPU_DARWIN_USER_DIRS) denies creating files directly in
+    // _CS_DARWIN_USER_TEMP_DIR (so Mesa's os_create_anonymous_file falls back to /tmp/xdg-runtime-mesa-<uid>, also
+    // denied -> vkCreateDevice fails -> GPU process disabled), while explicitly allowing read/write/create/unlink
+    // under <_CS_DARWIN_USER_TEMP_DIR>/TemporaryItems. Route XDG_RUNTIME_DIR there when the base temp dir is blocked
+    // and TemporaryItems is writable.
+    { const char *xrd = getenv("XDG_RUNTIME_DIR");
+      if (!xrd || !*xrd) {
+          char utd[PATH_MAX], probe[PATH_MAX], sub[PATH_MAX];
+          const size_t n = confstr(_CS_DARWIN_USER_TEMP_DIR, utd, sizeof utd);
+          if (n > 0 && n <= sizeof utd) {
+              size_t len = strlen(utd);
+              while (len > 1 && utd[len - 1] == '/') utd[--len] = '\0';
+              if (snprintf(probe, sizeof probe, "%s/nvmtl-xdg-XXXXXX", utd) < (int)sizeof probe) {
+                  int fd = mkstemp(probe);
+                  if (fd >= 0) {
+                      unlink(probe);
+                      close(fd);
+                  } else if ((errno == EPERM || errno == EACCES) &&
+                             snprintf(sub, sizeof sub, "%s/TemporaryItems", utd) < (int)sizeof sub) {
+                      (void)mkdir(sub, 0700);
+                      if (snprintf(probe, sizeof probe, "%s/nvmtl-xdg-XXXXXX", sub) < (int)sizeof probe) {
+                          int sfd = mkstemp(probe);
+                          if (sfd >= 0) {
+                              unlink(probe);
+                              close(sfd);
+                              setenv("XDG_RUNTIME_DIR", sub, 0);
+                              nvlog("vk: %s sandbox blocks DARWIN_USER_TEMP_DIR (%s) - routed Mesa XDG_RUNTIME_DIR -> %s",
+                                    getprogname(), utd, sub);
+                          }
+                      }
+                  }
+              }
+          }
+      } }
     /* GCN 3/4 (Tonga, Fiji, Polaris) have a 16-bit ALU, but RADV reports shaderFloat16 there only with this option (one of
        its own driconf defaults). Without it every half-precision module is refused on those cards by nvmtl_spirv_ok,
        though RADV compiles them. GCN 1/2 have no 16-bit ALU and keep shaderFloat16 off: their half modules stay refused,
@@ -919,6 +1035,10 @@ static int nvmtl_vk_initialize(void)
     VkPhysicalDevice pds[8]; if (n > 8) n = 8; pvkEnumeratePhysicalDevices(g_inst, &n, pds); g_pdev = pds[0];
     VkPhysicalDeviceProperties pp; pvkGetPhysicalDeviceProperties(g_pdev, &pp);
     snprintf(g_name, sizeof g_name, "%s", pp.deviceName);
+    g_integrated = (pp.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+    if (g_integrated)
+        nvlog("vk: integrated GPU detected (%s, deviceType=%u) — unified memory mode ON (iGPU CCS %s)",
+              g_name, pp.deviceType, nvmtl_igpu_ccs_on() ? "ON" : "off");
     g_lim = pp.limits;
     { VkPhysicalDeviceShaderSMBuiltinsPropertiesNV sm = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SM_BUILTINS_PROPERTIES_NV };
       VkPhysicalDeviceProperties2 p2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &sm };
@@ -1365,6 +1485,8 @@ static int nvmtl_vk_initialize(void)
 
     atomic_store(&g_up_ns, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW));
     g_state = 1;
+    (void)nvmtl_vk_sv_ccs_on();   /* register shared Flat-CCS opt-in early (critical for WindowServer reader cap) */
+    if (g_integrated) (void)nvmtl_igpu_ccs_on();   /* resolve sandbox-safe private Flat-CCS via ioctl once g_dev is up */
     nvlog("vk: GPU reset recovery %s", !nvmtl_recover_on() ? "OFF (NVMTL_GPU_RECOVERY=0) - a lost device disables the backend"
           : panv_recover ? "ON - a banned queue is replaced on the same device (nvmtl_anv_device_recover_v1)"
           : "unavailable - the Vulkan driver has no nvmtl_anv_device_recover_v1; a lost device disables the backend");
@@ -1441,6 +1563,23 @@ void nvmtl_vk_pubcaps(uint32_t *color_samples, uint32_t *depth_samples, uint64_t
 
 static int memtype(uint32_t bits, VkMemoryPropertyFlags want)
 {
+    if (g_integrated) {
+        if (want & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
+            /* Unified memory (LNL): prefer WB 2-way coherent (HOST_CACHED) over uncached WC for CPU-visible buffers */
+            const VkMemoryPropertyFlags cached = want | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+            for (uint32_t i = 0; i < g_memp.memoryTypeCount; i++)
+                if ((bits & (1u << i)) && (g_memp.memoryTypes[i].propertyFlags & cached) == cached) return (int)i;
+        } else if ((want & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) && !nvmtl_igpu_ccs_on()) {
+            /* Avoid flat-CCS compressed DEVICE_LOCAL-only type on integrated Xe2 until M4 kernel CCS clear is enabled;
+               pick uncompressed DEVICE_LOCAL|HOST_VISIBLE (WC, type 1 on LNL) for private GPU resources */
+            const VkMemoryPropertyFlags uncomp = want | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+            for (uint32_t i = 0; i < g_memp.memoryTypeCount; i++)
+                if ((bits & (1u << i)) && (g_memp.memoryTypes[i].propertyFlags & uncomp) == uncomp) return (int)i;
+        }
+        for (uint32_t i = 0; i < g_memp.memoryTypeCount; i++)
+            if ((bits & (1u << i)) && (g_memp.memoryTypes[i].propertyFlags & want) == want) return (int)i;
+        return -1;
+    }
     if (want & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
         for (uint32_t i = 0; i < g_memp.memoryTypeCount; i++)
             if ((bits & (1u << i)) && (g_memp.memoryTypes[i].propertyFlags & want) == want
@@ -1492,6 +1631,7 @@ static int bar1_on(void)
    whatever the Shared policy (bar1_on) says, within the same BAR budget */
 static int bar1_memtype_for(uint32_t bits, VkDeviceSize size, int force)
 {
+    if (g_integrated) return -1;   /* unified memory: no discrete BAR1 aperture; memtype() picks HOST_CACHED */
     if (!force) {
         if (g_bar1_off) return -1;
         if (!bar1_on()) { g_bar1_off = 1; return -1; }
@@ -1552,6 +1692,8 @@ static int nvmtl_sub_is_done(uint64_t s)
     pthread_mutex_lock(&g_sub_lock); const int d = g_sub_done[s % NVMTL_SUBRING] == s; pthread_mutex_unlock(&g_sub_lock);
     return d;
 }
+uint64_t nvmtl_vk_sub_seq(void) { return __atomic_load_n(&g_sub_seq, __ATOMIC_ACQUIRE); }
+uint64_t nvmtl_vk_sub_wm(void)  { return atomic_load(&g_sub_wm); }
 static int nvmtl_reuse_check(void)
 {
     static int on = -1;
@@ -1700,6 +1842,10 @@ static int nvmtl_vk_sparse_bind(VkBuffer b, int unbind_first, VkDeviceMemory mem
 }
 static int nvmtl_vk_sysmem_type(uint32_t bits)
 {
+    if (g_integrated) {
+        int mt = memtype(bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        return mt >= 0 ? mt : memtype(bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    }
     for (uint32_t k = 0; k < g_memp.memoryTypeCount; k++)
         if ((bits & (1u << k)) && !(g_memp.memoryTypes[k].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) return (int)k;
     return -1;
@@ -1768,7 +1914,7 @@ static int nvmtl_vk_buffer_create_body(size_t size, int host_visible, nvk_buffer
     memset(out, 0, sizeof *out); out->size = size;
     if (host_visible != 3 && bpark_take(size, host_visible, out) == 0) return 0;
     memset(out, 0, sizeof *out); out->size = size;
-    if (!host_visible && size >= (1u << 20) && nvmtl_vk_sparse_on() && nvmtl_vk_buffer_create_sparse(size, out) == 0) return 0;
+    if (!g_integrated && !host_visible && size >= (1u << 20) && nvmtl_vk_sparse_on() && nvmtl_vk_buffer_create_sparse(size, out) == 0) return 0;
     memset(out, 0, sizeof *out); out->size = size;
     VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, size,
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
@@ -2316,6 +2462,14 @@ static __thread int t_in_reclaim;
 static uint64_t g_res1_calls, g_res1_credit, g_res1_seen_free, g_res1_admit;
 static int nvmtl_vk_vram_wall(uint64_t want, uint64_t *freev_out, uint64_t *bud_out, uint64_t *used_out, int *measured_out)
 {
+    if (g_integrated) {
+        const uint64_t card = nvmtl_vk_vram_bytes();
+        if (freev_out) *freev_out = card;
+        if (bud_out) *bud_out = card;
+        if (used_out) *used_out = g_vram_bytes;
+        if (measured_out) *measured_out = 0;
+        return 0;
+    }
     uint64_t fv = 0, bd = 0, us = 0; int ms = 0;
     int gate = nvmtl_vk_vram_wall0(want, &fv, &bd, &us, &ms);
     if (fv > g_res1_seen_free) { uint64_t up = fv - g_res1_seen_free; g_res1_credit = g_res1_credit > up ? g_res1_credit - up : 0; }
@@ -2360,6 +2514,14 @@ static int nvmtl_vk_vram_wall(uint64_t want, uint64_t *freev_out, uint64_t *bud_
 }
 static int nvmtl_vk_vram_wall0(uint64_t want, uint64_t *freev_out, uint64_t *bud_out, uint64_t *used_out, int *measured_out)
 {
+    if (g_integrated) {
+        const uint64_t card = nvmtl_vk_vram_bytes();
+        if (freev_out) *freev_out = card;
+        if (bud_out) *bud_out = card;
+        if (used_out) *used_out = g_vram_bytes;
+        if (measured_out) *measured_out = 0;
+        return 0;
+    }
     uint64_t bud = 0, used = 0;
     int measured = nvmtl_vk_vram_budget(&bud, &used);
     uint64_t card = nvmtl_vk_vram_bytes();
@@ -2412,6 +2574,14 @@ static uint64_t nvmtl_vk_ws_reserve(void)
 }
 uint64_t nvmtl_vk_recommended_working_set(void)
 {
+    if (nvmtl_vk_init()) return 2ull << 30;
+    if (g_integrated) {
+        const uint64_t card = nvmtl_vk_vram_bytes();
+        const uint64_t w = card > (2ull << 30) ? card - (2ull << 30) : (card ? card : (2ull << 30));
+        static int said; if (!said++) nvlog("working set (integrated): unified heap %llu MB -> recommending %llu MB",
+            (unsigned long long)(card >> 20), (unsigned long long)(w >> 20));
+        return w;
+    }
     uint64_t limit = nvmtl_vk_working_set();
     const uint64_t card = nvmtl_vk_vram_bytes();
     /* Intel (ANV): the formula above keeps back NVMTL_VRAM_NONIMAGE, 2.6 GB that NVK spent outside images on the cards
@@ -2849,7 +3019,7 @@ int nvmtl_vk_scanout_buffer(size_t size, nvk_buffer *out, uint64_t *va, int visi
     int mt = -1;
     for (uint32_t i = 0; i < g_memp.memoryTypeCount && mt < 0; i++)
         if ((allowed & (1u << i)) && (g_memp.memoryTypes[i].propertyFlags & want) == want
-            && (visible || !(g_memp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))) mt = (int)i;
+            && (visible || g_integrated || !(g_memp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))) mt = (int)i;
     if (mt < 0) { nvlog("scan-out: no %s memory type for the buffer", visible ? "DEVICE_LOCAL|HOST_VISIBLE" : "plain DEVICE_LOCAL"); pvkDestroyBuffer(g_dev, (VkBuffer)out->buf, NULL); out->buf = NULL; return -1; }
     struct nvmtl_wsi_memory_allocate_info wsi = { (VkStructureType)1000001003 /* VK_STRUCTURE_TYPE_WSI_MEMORY_ALLOCATE_INFO_MESA */, NULL, false, false };
     VkMemoryDedicatedAllocateInfo ded = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, visible ? NULL : &wsi, VK_NULL_HANDLE, (VkBuffer)out->buf };
@@ -2898,34 +3068,116 @@ int nvmtl_vk_accel_surface_wait(void)
     return on == 1;
 }
 static int nvmtl_vk_buffer_vram_type(uint32_t bits);
-/* B580: the surface's VRAM backing through Mesa's staged import (create: this process will write the surface and makes
-   the backing if it has none; otherwise only an existing backing is imported). The memory type is one a linear image
-   accepts (the backing is uncompressed). */
-static int nvmtl_vk_surface_vram_anv(uint32_t surfaceID, uint32_t plane, size_t need, int create, nvk_buffer *out,
-                                     nvmtl_vram_layout *lay)
+/* LNL shared IOSurface Tile4 + Flat-CCS (I915_FORMAT_MOD_4_TILED_LNL_CCS) opt-in handshake with IntelXe.kext.
+   Must not call nvmtl_vk_init() recursively (called at the end of nvmtl_vk_initialize under g_vk_once). */
+static int nvmtl_vk_sv_ccs_on(void)
+{
+    static int cached = -1;
+    if (cached >= 0) return cached;
+    if (g_state != 1 || !g_dev) return 0;
+    const char *e = getenv("NVMTL_SV_CCS");
+    if (e && e[0] == '0') { cached = 0; nvlog("surfvram: shared Flat-CCS off (NVMTL_SV_CCS=0)"); return 0; }
+    /* Do NOT gate on nvmtl_igpu_ccs_on() (which polls debug.intelxe.sys_flat_ccs via sysctlbyname):
+       Seatbelt-sandboxed GPU processes (Chromium/Electron/Edge GPU Helper, Safari com.apple.WebKit.GPU)
+       get EPERM on debug.* sysctls. The IntelXe IOUserClient handshake (OPT_IN_SV_CCS + QUERY_SV_CCS)
+       works inside every sandbox and enforces sys_flat_ccs >= 2 && surfvram_ccs > 0 in the kernel. */
+    if (!g_integrated || nvmtl_vk_vendor() != 0x8086 || !panv_surf_wait) {
+        cached = 0;
+        return 0;
+    }
+    const VkResult r = panv_surf_wait(g_dev, 0, NVMTL_SF_OPT_IN_SV_CCS, 0);
+    cached = (r == VK_SUCCESS) ? 1 : 0;
+    nvlog("surfvram: shared Tile4+Flat-CCS %s (handshake VkResult %d)", cached ? "ON" : "off", (int)r);
+    return cached;
+}
+/* First DEVICE_LOCAL memory type excluded from g_linear_types (ANV's Xe2 Flat-CCS compressed type, mt[0] on LNL). */
+static int nvmtl_vk_comp_vram_type(uint32_t all)
+{
+    if (!g_integrated || !g_linear_types) return -1;
+    const uint32_t comp_bits = all & ~g_linear_types;
+    for (uint32_t i = 0; i < g_memp.memoryTypeCount; i++) {
+        if ((comp_bits & (1u << i)) &&
+            (g_memp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
+            return (int)i;
+    }
+    return -1;
+}
+/* B580/LNL: the surface's VRAM/shared backing through Mesa's staged import (create: this process will write the surface
+   and makes the backing if it has none; otherwise only an existing backing is imported). When want_tile4 != 0 on a
+   creator with 4-byte pixels, asks Mesa 0083 (NVMTL_ANV_SURFACE_VRAM_WANT_TILE4 = 1<<8) for an I915_FORMAT_MOD_4_TILED
+   backing when the compositor reads layouts (INTELXE_CAP_SURFACE_VRAM_LAYOUT = 1); on LNL with shared Flat-CCS enabled,
+   the kernel upgrades eligible Tile4 backings to I915_FORMAT_MOD_4_TILED_LNL_CCS and binds them with compressed PAT 12.
+   Falls back cleanly to uncompressed Tile4 or linear if refused or unsupported. */
+static int nvmtl_vk_surface_vram_anv(uint32_t surfaceID, uint32_t plane, size_t need, int create, int want_tile4,
+                                     uint32_t w, uint32_t h, uint32_t cpp, uint32_t lin_pitch,
+                                     nvk_buffer *out, nvmtl_vram_layout *lay)
 {
     const uint32_t all = g_memp.memoryTypeCount >= 32 ? 0xffffffffu : ((1u << g_memp.memoryTypeCount) - 1u);
     (void)nvmtl_vk_buffer_vram_type(all);   /* fills g_linear_types */
-    const int mt = memtype(g_linear_types ? g_linear_types : all, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (mt < 0) return -1;
+    const int mt_lin = memtype(g_linear_types ? g_linear_types : all, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (mt_lin < 0) return -1;
+    const int mt_comp = (lay && nvmtl_vk_sv_ccs_on()) ? nvmtl_vk_comp_vram_type(all) : -1;
+    const size_t orig_need = need;
+    int try_t4 = (create && want_tile4 && lay && cpp == 4u && w >= 64u && h >= 64u &&
+                  w <= 16384u && h <= 16384u && lin_pitch >= w * 4u);
+    /* Pre-query IntelXe.kext BEFORE vkAllocateMemory so ANV's DRM_IOCTL_XE_VM_BIND NEVER sees a PAT mismatch
+       (upstream ANV xe_vm_bind_op calls anv_device_set_lost() on any VM_BIND EINVAL!).
+       Passes 0 for readers/non-Tile4 callers (checks existing backing only), or aligned Tile4 byte size for Tile4 creators. */
+    int use_ccs = 0;
+    if (mt_comp >= 0 && panv_surf_wait) {
+        int64_t qsz = 0;
+        if (try_t4) {
+            const uint32_t tpitch = (w * 4u + 127u) & ~127u;
+            const uint64_t tneed = (uint64_t)tpitch * (((uint64_t)h + 31u) & ~31ull);
+            qsz = (int64_t)(tneed > orig_need ? tneed : orig_need);
+        }
+        if (panv_surf_wait(g_dev, surfaceID, NVMTL_SF_QUERY_SV_CCS, qsz) == VK_SUCCESS)
+            use_ccs = 1;
+    }
+retry_import:;
+    size_t alloc_need = orig_need;
+    uint32_t qflags = create ? 1u : 0u;
+    if (try_t4) {
+        const uint32_t tpitch = (w * 4u + 127u) & ~127u;
+        const uint64_t tneed = (uint64_t)tpitch * (((uint64_t)h + 31u) & ~31ull);
+        if (tneed > alloc_need) alloc_need = (size_t)tneed;
+        qflags |= (1u << 8);   /* NVMTL_ANV_SURFACE_VRAM_WANT_TILE4 (Mesa 0083) */
+    }
     /* version 2 when the caller reads layouts (a Mesa without it refuses the stage: version 1, linear only) */
-    struct nvmtl_anv_surface_vram_req q = { lay ? 2u : 1u, surfaceID, plane, create ? 1u : 0u, (uint64_t)need, 0, 0, -1,
-                                            0, 0, 0, 0, 0, 0, 0 };
-    if (lay && panv_vram_stage(g_dev, &q) != VK_SUCCESS) q.version = 1;
+    struct nvmtl_anv_surface_vram_req q = { lay ? 2u : 1u, surfaceID, plane, qflags, (uint64_t)alloc_need, 0, 0, -1,
+                                            0, 0, try_t4 ? cpp : 0u, try_t4 ? w : 0u, try_t4 ? h : 0u,
+                                            try_t4 ? lin_pitch : 0u, 0 };
+    if (lay && panv_vram_stage(g_dev, &q) != VK_SUCCESS) { q.version = 1; q.flags = create ? 1u : 0u; try_t4 = 0; use_ccs = 0; alloc_need = orig_need; }
+    const int mt = use_ccs ? mt_comp : mt_lin;
     VkImportMemoryFdInfoKHR imp = { VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, NULL, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
                                     nvmtl_devnull_fd(O_RDONLY | O_CLOEXEC) };
     if (imp.fd < 0) { panv_vram_stage(g_dev, NULL); return -1; }
-    VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &imp, need, (uint32_t)mt };
+    VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &imp, alloc_need, (uint32_t)mt };
     VkDeviceMemory m = VK_NULL_HANDLE;
     panv_vram_stage(g_dev, &q);
     VkResult vr = pvkAllocateMemory(g_dev, &mai, NULL, &m);
     panv_vram_stage(g_dev, NULL);
     if (vr != VK_SUCCESS) {
         close(imp.fd);
+        /* If Mesa/kernel fell back to linear while we asked for the larger Tile4 size, retry once at linear size */
+        if ((try_t4 || use_ccs) && q.err == ENOSPC && alloc_need > orig_need) { try_t4 = 0; use_ccs = 0; goto retry_import; }
         static unsigned n; if ((q.err != ENOENT && n++ < 8) || n % 1000 == 0)
             nvlog("item 7 (B580): surface %u %s refused (%d, errno %d) - private image + copies", surfaceID, create ? "VRAM backing" : "import", (int)vr, q.err);
         return -1;
     }
+    /* Defensive: if SAME_HANDLE hit an already-cached uncompressed/linear BO while we requested mt_comp, re-import
+       with mt_lin so VkDeviceMemory::type matches the uncompressed backing; never bind CCS modifier to linear memory. */
+    if (use_ccs && q.modifier != NVMTL_MOD_4_TILED_LNL_CCS) {
+        pvkFreeMemory(g_dev, m, NULL);
+        use_ccs = 0;
+        goto retry_import;
+    }
+    if (!use_ccs && q.modifier == NVMTL_MOD_4_TILED_LNL_CCS) {
+        pvkFreeMemory(g_dev, m, NULL);
+        if (mt_comp >= 0) { use_ccs = 1; goto retry_import; }
+        return -1;
+    }
+    need = alloc_need;
     /* A Tile4 backing holds whole tiles (128 B x 32 rows, 4 KiB): pitch x align32(height) bytes, more than the caller's
        linear need = bytesPerRow x height whenever the height is not a multiple of 32 (720 -> 736 rows). Learned only from
        this import (SURFACE_VRAM2), so the memory is imported again at the tiled size, which the backing (size_out) holds.
@@ -2947,6 +3199,7 @@ static int nvmtl_vk_surface_vram_anv(uint32_t surfaceID, uint32_t plane, size_t 
             imp.fd = nvmtl_devnull_fd(O_RDONLY | O_CLOEXEC);
             if (imp.fd < 0) return -1;
             mai.allocationSize = tsz;
+            mai.memoryTypeIndex = (uint32_t)mt;
             panv_vram_stage(g_dev, &q);
             vr = pvkAllocateMemory(g_dev, &mai, NULL, &m);
             panv_vram_stage(g_dev, NULL);
@@ -2957,8 +3210,9 @@ static int nvmtl_vk_surface_vram_anv(uint32_t surfaceID, uint32_t plane, size_t 
                 return -1;
             }
             static unsigned nr; if (nr++ < 8 || nr % 1000 == 0)
-                nvlog("item 7 (B580): surface %u: Tile4 backing imported at %llu B (pitch %u x %u rows; linear need %llu)",
-                      surfaceID, (unsigned long long)tsz, q.pitch, (q.height + 31u) & ~31u, (unsigned long long)lin);
+                nvlog("item 7 (B580): surface %u: %s backing imported at %llu B (pitch %u x %u rows; linear need %llu)",
+                      surfaceID, q.modifier == NVMTL_MOD_4_TILED_LNL_CCS ? "Tile4+CCS" : "Tile4",
+                      (unsigned long long)tsz, q.pitch, (q.height + 31u) & ~31u, (unsigned long long)lin);
         }
     }
     VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, need,
@@ -2977,8 +3231,9 @@ static int nvmtl_vk_surface_vram_anv(uint32_t surfaceID, uint32_t plane, size_t 
         if (q.version >= 2 && q.modifier) {
             lay->modifier = q.modifier; lay->pitch = q.pitch; lay->cpp = q.cpp; lay->width = q.width; lay->height = q.height;
             static unsigned t; if (t++ < 8 || t % 1000 == 0)
-                nvlog("item 7 (B580): surface %u's backing is Tile4 (%ux%u, cpp %u, pitch %u): read through a Tile4 image",
-                      surfaceID, q.width, q.height, q.cpp, q.pitch);
+                nvlog("item 7 (B580): surface %u's backing is %s (%ux%u, cpp %u, pitch %u): read through a %s image",
+                      surfaceID, q.modifier == NVMTL_MOD_4_TILED_LNL_CCS ? "Tile4+CCS" : "Tile4",
+                      q.width, q.height, q.cpp, q.pitch, q.modifier == NVMTL_MOD_4_TILED_LNL_CCS ? "Tile4+CCS" : "Tile4");
         }
     }
     static unsigned k; if (k++ < 8 || k % 1000 == 0)
@@ -2989,24 +3244,27 @@ int nvmtl_vk_surface_vram_ex(uint32_t surfaceID, uint32_t plane, size_t need, in
 {
     return nvmtl_vk_surface_vram_layout(surfaceID, plane, need, create, out, NULL);
 }
-/* lay: the caller reads tiled backings (it gets their layout); NULL: linear backings only (IntelXe.kext refuses a tiled one) */
-int nvmtl_vk_surface_vram_layout(uint32_t surfaceID, uint32_t plane, size_t need, int create, nvk_buffer *out, nvmtl_vram_layout *lay)
+int nvmtl_vk_surface_vram_layout_ex(uint32_t surfaceID, uint32_t plane, size_t need, int create, int want_tile4,
+                                    uint32_t w, uint32_t h, uint32_t cpp, uint32_t lin_pitch,
+                                    nvk_buffer *out, nvmtl_vram_layout *lay)
 {
     memset(out, 0, sizeof *out);
     if (lay) memset(lay, 0, sizeof *lay);
     if (!nvmtl_vk_surface_share_on() || !need) return -1;
-    /* B580 level 2 allows WindowServer to create the same shared off-screen backing as other GPU writers. Captures
-       then import it instead of copying through CPU pages. Existing framebuffer/scan-out allocations are refused
-       by NMX_SV_OTHER_BACKING and keep their private-image path. No diagnostic file is needed; the existing
-       surface-share prerequisites and debug.intelxe.surfvram gate above still apply. */
-    if (!pnvk_stage_import) return nvmtl_vk_anv_vram() ? nvmtl_vk_surface_vram_anv(surfaceID, plane, need, create, out, lay) : -1;
+    if (!pnvk_stage_import) return nvmtl_vk_anv_vram()
+        ? nvmtl_vk_surface_vram_anv(surfaceID, plane, need, create, want_tile4, w, h, cpp, lin_pitch, out, lay) : -1;
     return nvmtl_vk_surface_vram(surfaceID, plane, need, out);
+}
+/* lay: the caller reads tiled backings (it gets their layout); NULL: linear backings only (IntelXe.kext refuses a tiled one) */
+int nvmtl_vk_surface_vram_layout(uint32_t surfaceID, uint32_t plane, size_t need, int create, nvk_buffer *out, nvmtl_vram_layout *lay)
+{
+    return nvmtl_vk_surface_vram_layout_ex(surfaceID, plane, need, create, 0, 0, 0, 0, 0, out, lay);
 }
 int nvmtl_vk_surface_vram(uint32_t surfaceID, uint32_t plane, size_t need, nvk_buffer *out)
 {
     memset(out, 0, sizeof *out);
     if (!nvmtl_vk_surface_share_on() || !need) return -1;
-    if (!pnvk_stage_import) return nvmtl_vk_anv_vram() ? nvmtl_vk_surface_vram_anv(surfaceID, plane, need, 1, out, NULL) : -1;
+    if (!pnvk_stage_import) return nvmtl_vk_anv_vram() ? nvmtl_vk_surface_vram_anv(surfaceID, plane, need, 1, 0, 0, 0, 0, 0, out, NULL) : -1;
     uint32_t all = g_memp.memoryTypeCount >= 32 ? 0xffffffffu : ((1u << g_memp.memoryTypeCount) - 1u);
     int mt = memtype(all, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (mt < 0) return -1;
@@ -4156,6 +4414,7 @@ static void nvmtl_bindless_drain(void)
     g_hdef_n = k; g_hdef_drained += nr;
     pthread_mutex_unlock(&g_hdef_lock);
     for (uint32_t i = 0; i < nr; i++) nvmtl_vk_bindless_drop_now(ready[i]);
+    nvmtl_svpark_reap_periodic();
 }
 void nvmtl_vk_bindless_drop(uint32_t slot)
 {
@@ -8752,6 +9011,7 @@ static void nvmtl_vk_cmd_retire_asq(nvk_cmdbuf *c);
 static void nvmtl_cmd_retire(nvk_cmdbuf *c)
 {
     free(c->fo_chk); c->fo_chk = NULL;   /* NVMTL_FETCH_OVERLAP diagnostic */
+    nvmtl_isync_free(&c->isync);
     if (c->life_live) { c->life_live = 0; atomic_fetch_sub(&g_cb_live, 1); }
     if (c->sparse) { nvmtl_sparse_batch_free((nvmtl_sparse_batch *)c->sparse); c->sparse = NULL; }   /* never submitted */
     nvmtl_gpt_retire(c->cb);
@@ -8965,7 +9225,8 @@ static void nvmtl_fence_put(VkFence f)
    on every import) and waits for them in the kernel's job queue, then attaches its own fence. NVMTL_IMPLICIT_SYNC=0, an
    older kernel (no INTELXE_CAP_SURFACE_FENCES), or a Mesa without the entry points: the CPU-side ordering (fix19). */
 static VkSemaphore g_isync_sem;
-static _Atomic unsigned long long g_isync_attached, g_isync_waited, g_isync_waits_added, g_isync_notready, g_isync_fail;
+static _Atomic unsigned long long g_isync_attached, g_isync_waited, g_isync_waits_added, g_isync_notready, g_isync_fail, g_isync_dropped;
+static _Atomic unsigned g_isync_peak;
 int nvmtl_vk_isync(void)
 {
     static int on = -1;
@@ -9000,9 +9261,13 @@ int nvmtl_vk_isync(void)
 int nvmtl_vk_cmd_surface_use(nvk_cmdbuf *c, uint32_t sid, int write)
 {
     if (!c || !sid || !nvmtl_vk_isync()) return -1;
-    for (unsigned i = 0; i < c->n_isync; i++) if (c->isync_sid[i] == sid) { c->isync_write[i] |= write ? 1 : 0; return 0; }
-    if (c->n_isync >= 8) return -1;
-    c->isync_sid[c->n_isync] = sid; c->isync_write[c->n_isync++] = write ? 1 : 0;
+    if (nvmtl_isync_add(&c->isync, sid, write) != 0) {
+        if (atomic_fetch_add(&g_isync_dropped, 1) < 8)
+            nvlog("implicit sync: failed to record surface %u (n=%u) - fence dropped", sid, c->isync.n);
+        return -1;
+    }
+    unsigned prev = atomic_load_explicit(&g_isync_peak, memory_order_relaxed);
+    while (c->isync.n > prev && !atomic_compare_exchange_weak_explicit(&g_isync_peak, &prev, c->isync.n, memory_order_relaxed, memory_order_relaxed)) {}
     return 0;
 }
 int nvmtl_vk_surface_cpu_wait(uint32_t sid, int writer, unsigned timeout_ms)
@@ -9016,10 +9281,12 @@ int nvmtl_vk_surface_cpu_wait(uint32_t sid, int writer, unsigned timeout_ms)
 static uint64_t nvmtl_isync_import(nvk_cmdbuf *c)
 {
     uint64_t wait = 0;
-    for (unsigned i = 0; i < c->n_isync; i++) {
+    const uint32_t *sids = nvmtl_isync_sids(&c->isync);
+    const uint8_t *writes = nvmtl_isync_writes(&c->isync);
+    for (unsigned i = 0; i < c->isync.n; i++) {
         uint64_t w = 0; uint32_t n = 0;
-        const VkResult r = panv_surf_import(g_dev, g_isync_sem, c->isync_sid[i], c->isync_write[i] ? 2u : 1u, &w, &n);
-        if (r != VK_SUCCESS) { if (atomic_fetch_add(&g_isync_fail, 1) < 8) nvlog("implicit sync: import for surface %u -> %d - not waited for", c->isync_sid[i], r); continue; }
+        const VkResult r = panv_surf_import(g_dev, g_isync_sem, sids[i], writes[i] ? 2u : 1u, &w, &n);
+        if (r != VK_SUCCESS) { if (atomic_fetch_add(&g_isync_fail, 1) < 8) nvlog("implicit sync: import for surface %u -> %d - not waited for", sids[i], r); continue; }
         if (n) { atomic_fetch_add(&g_isync_waits_added, n); if (w > wait) wait = w; }
     }
     if (wait) atomic_fetch_add(&g_isync_waited, 1);
@@ -9028,21 +9295,24 @@ static uint64_t nvmtl_isync_import(nvk_cmdbuf *c)
 /* After the submit: c's fence becomes the newest writer (or a reader) of its surfaces. */
 static void nvmtl_isync_attach(nvk_cmdbuf *c, VkFence fence)
 {
-    for (unsigned i = 0; i < c->n_isync; i++) {
+    const uint32_t *sids = nvmtl_isync_sids(&c->isync);
+    const uint8_t *writes = nvmtl_isync_writes(&c->isync);
+    for (unsigned i = 0; i < c->isync.n; i++) {
         VkResult r;
         for (int tries = 0; ; tries++) {   /* the driver submits at once; VK_NOT_READY (no fence yet) would be a deferred submit */
-            r = panv_surf_attach(g_dev, fence, VK_NULL_HANDLE, 0, c->isync_sid[i], c->isync_write[i] ? 1u : 2u);
+            r = panv_surf_attach(g_dev, fence, VK_NULL_HANDLE, 0, sids[i], writes[i] ? 1u : 2u);
             if (r != VK_NOT_READY || tries >= 200) break;
             if (!tries) atomic_fetch_add(&g_isync_notready, 1);
             usleep(50);
         }
         if (r == VK_SUCCESS) atomic_fetch_add(&g_isync_attached, 1);
-        else if (atomic_fetch_add(&g_isync_fail, 1) < 8) nvlog("implicit sync: attach to surface %u -> %d - its readers will not wait for it", c->isync_sid[i], r);
+        else if (atomic_fetch_add(&g_isync_fail, 1) < 8) nvlog("implicit sync: attach to surface %u -> %d - its readers will not wait for it", sids[i], r);
     }
     const unsigned long long n = atomic_load(&g_isync_attached);
     if (n && (n == 1 || n % 20000 == 0))
-        nvlog("implicit sync: %llu fences attached, %llu submissions waited on the GPU for %llu imported fences, %llu not ready at once, %llu failures",
-              n, atomic_load(&g_isync_waited), atomic_load(&g_isync_waits_added), atomic_load(&g_isync_notready), atomic_load(&g_isync_fail));
+        nvlog("implicit sync: %llu fences attached (peak %u/cmd, dropped %llu), %llu submissions waited on the GPU for %llu imported fences, %llu not ready at once, %llu failures",
+              n, atomic_load_explicit(&g_isync_peak, memory_order_relaxed), atomic_load(&g_isync_dropped),
+              atomic_load(&g_isync_waited), atomic_load(&g_isync_waits_added), atomic_load(&g_isync_notready), atomic_load(&g_isync_fail));
 }
 int nvmtl_vk_submit_wait_at(nvk_cmdbuf *c, const char *who)
 {
@@ -9125,7 +9395,7 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
     }
     cbs[ncb++] = c->cb;
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, ncb, cbs, 0, NULL };
-    const int isync = c->n_isync && nvmtl_vk_isync();
+    const int isync = c->isync.n && nvmtl_vk_isync();
     uint64_t isync_wait = isync ? nvmtl_isync_import(c) : 0;
     /* NVMTL_SPARSE_TEXTURES: the tile binds this recording carries go first, ordered after every earlier submission, and
        it waits for them (as later submissions do until they are seen done): nvmtl_sparse_vk.c */
@@ -9402,6 +9672,7 @@ void nvmtl_vk_res1_stats(uint64_t out[6]) { out[0] = g_res1_off; out[1] = g_res1
     out[3] = g_res1_off_b >> 20; out[4] = g_res1_on_b >> 20; out[5] = g_res1_calls; }
 int nvmtl_vk_image_reback(nvk_image *i, int to_sysmem, int a8)
 {
+    if (g_integrated) return 1;   /* unified memory: single pool, no VRAM<->sysmem migration */
     if (g_state != 1 || !i || !i->img || i->placed || !i->usage || i->vfl || i->samples > 1 || i->mtl_type == 4 || i->mtl_type > 7
         || (i->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) return -1;
     nvmtl_vk_image_upload_barrier(i);   // migrating the image recreates its memory: drain a pending upload first
@@ -9447,7 +9718,7 @@ int nvmtl_vk_image_reback(nvk_image *i, int to_sysmem, int a8)
 
 static uint64_t g_res2_off, g_res2_on, g_res2_off_b, g_res2_on_b, g_res2_fail;
 void nvmtl_vk_res2_stats(uint64_t out[5]) { out[0] = g_res2_off; out[1] = g_res2_on; out[2] = g_res2_off_b >> 20; out[3] = g_res2_on_b >> 20; out[4] = g_res2_fail; }
-int nvmtl_vk_vram_room(uint64_t want) { g_budget_stale = 1; return !nvmtl_vk_vram_wall0(want, NULL, NULL, NULL, NULL); }
+int nvmtl_vk_vram_room(uint64_t want) { if (g_integrated) return 1; g_budget_stale = 1; return !nvmtl_vk_vram_wall0(want, NULL, NULL, NULL, NULL); }
 uint64_t nvmtl_vk_vram_free_now(void) { uint64_t f = 0; g_budget_stale = 1; (void)nvmtl_vk_vram_wall0(0, &f, NULL, NULL, NULL); return f; }
 uint64_t nvmtl_vk_vram_headroom(void) { return NVMTL_VRAM_HEADROOM; }
 void nvmtl_vk_bindless_rewrite(uint32_t slot, void *view)
@@ -9482,6 +9753,7 @@ int nvmtl_vk_mig_batch_end(void)
 }
 int nvmtl_vk_image_migrate(nvk_image *i, int to_sysmem, int a8, nvk_image *old_out)
 {
+    if (g_integrated) return 1;   /* unified memory: single pool, no VRAM<->sysmem migration */
     if (g_state != 1 || !i || !i->img || i->placed || !i->usage || i->vfl || i->samples > 1 || i->mtl_type == 4 || i->mtl_type > 7
         || (i->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) return -1;
     if (!to_sysmem == !i->sysmem) return 1;
@@ -9553,6 +9825,7 @@ fail:
 
 int nvmtl_vk_buffer_migrate(nvk_buffer *b, int to_sysmem)
 {
+    if (g_integrated) return 1;   /* unified memory: single pool, no VRAM<->sysmem migration */
     if (g_state != 1 || !b || !b->sparse || !b->buf || !b->mem) return -1;
     if (!to_sysmem == !b->sysmem) return 1;
     VkMemoryRequirements mr; pvkGetBufferMemoryRequirements(g_dev, (VkBuffer)b->buf, &mr);
@@ -9700,9 +9973,9 @@ static int nvmtl_host_rows_fit(const nvk_image *img, const nvk_buffer *hb, size_
 static int nvmtl_host_stage_on(void)
 {
     static int env = -1;
-    if (env < 0) { const char *e = getenv("NVMTL_HOST_STAGE"); env = !(e && e[0] == '0');
-        nvlog("vk: host copies of IOSurface pages %s (NVMTL_HOST_STAGE=%s; /tmp/nvmtl-nohoststage turns it off at run time)",
-              env ? "staged through a linear VRAM buffer" : "direct (image <-> system memory)", e ? e : "unset"); }
+    if (env < 0) { const char *e = getenv("NVMTL_HOST_STAGE"); env = (e && *e) ? (e[0] != '0') : !g_integrated;
+        nvlog("vk: host copies of IOSurface pages %s (NVMTL_HOST_STAGE=%s, integrated=%d; /tmp/nvmtl-nohoststage turns it off at run time)",
+              env ? "staged through a linear VRAM buffer" : "direct (image <-> system memory)", e ? e : "unset", g_integrated); }
     return env && !nvmtl_diag_flag("nohoststage");
 }
 static pthread_mutex_t g_hst_lk = PTHREAD_MUTEX_INITIALIZER;
@@ -9967,6 +10240,99 @@ int nvmtl_vk_cmd_image_to_host_scan(nvk_cmdbuf *c, nvk_image *img, nvk_buffer *h
     return 0;
 }
 
+/* Pooled host-visible staging ring for tiny IOSurfaces (<= 128 KiB on unified memory):
+   permanently mapped & VM_BOUND once per slot (at most 32 x 128 KiB = 4 MiB) so Chromium/Electron's
+   120/s transient 64 KiB overlays avoid surfvram adopt/import, userptr VM_BIND, and GuC TLB storms. */
+#define NVMTL_TINY_STAGE_MAX   (131072u)
+#define NVMTL_TINY_STAGE_SLOTS (32u)
+typedef struct {
+    nvk_buffer buf;
+    int in_use;
+} nvmtl_tiny_stage_slot;
+static pthread_mutex_t g_tiny_stage_lk = PTHREAD_MUTEX_INITIALIZER;
+static nvmtl_tiny_stage_slot g_tiny_stage[NVMTL_TINY_STAGE_SLOTS];
+
+void *nvmtl_vk_tiny_stage_acquire(size_t bytes)
+{
+    if (!bytes || bytes > NVMTL_TINY_STAGE_MAX || g_state != 1) return NULL;
+    nvmtl_tiny_stage_slot *slot = NULL;
+    int need_alloc = 0;
+    pthread_mutex_lock(&g_tiny_stage_lk);
+    for (unsigned i = 0; i < NVMTL_TINY_STAGE_SLOTS; i++) {
+        if (!g_tiny_stage[i].in_use && g_tiny_stage[i].buf.buf && g_tiny_stage[i].buf.map) {
+            g_tiny_stage[i].in_use = 1;
+            slot = &g_tiny_stage[i];
+            break;
+        }
+    }
+    if (!slot) {
+        for (unsigned i = 0; i < NVMTL_TINY_STAGE_SLOTS; i++) {
+            if (!g_tiny_stage[i].in_use && !g_tiny_stage[i].buf.buf) {
+                g_tiny_stage[i].in_use = 1;
+                slot = &g_tiny_stage[i];
+                need_alloc = 1;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_tiny_stage_lk);
+    if (!slot) return NULL;
+    if (need_alloc) {
+        nvk_buffer b = {0};
+        if (nvmtl_vk_buffer_create(NVMTL_TINY_STAGE_MAX, 1, &b) != 0 || !b.buf || !b.map) {
+            if (b.buf) nvmtl_vk_buffer_destroy(&b);
+            pthread_mutex_lock(&g_tiny_stage_lk);
+            slot->in_use = 0;
+            pthread_mutex_unlock(&g_tiny_stage_lk);
+            return NULL;
+        }
+        pthread_mutex_lock(&g_tiny_stage_lk);
+        slot->buf = b;
+        pthread_mutex_unlock(&g_tiny_stage_lk);
+    }
+    return slot;
+}
+
+void nvmtl_vk_tiny_stage_release(void *p)
+{
+    if (!p) return;
+    nvmtl_tiny_stage_slot *slot = (nvmtl_tiny_stage_slot *)p;
+    pthread_mutex_lock(&g_tiny_stage_lk);
+    slot->in_use = 0;
+    pthread_mutex_unlock(&g_tiny_stage_lk);
+}
+
+void *nvmtl_vk_tiny_stage_map(void *p)
+{
+    nvmtl_tiny_stage_slot *slot = (nvmtl_tiny_stage_slot *)p;
+    return slot ? slot->buf.map : NULL;
+}
+
+int nvmtl_vk_cmd_image_to_tiny_stage(nvk_cmdbuf *c, nvk_image *img, void *p)
+{
+    nvmtl_tiny_stage_slot *slot = (nvmtl_tiny_stage_slot *)p;
+    if (!c || !c->cb || c->in_rp || !img || !img->img || !slot || !slot->buf.buf || !slot->buf.map) return -1;
+    const size_t bpp = img->bpp ? img->bpp : 4;
+    const uint32_t cols = nvmtl_blocks(img->w, img->bw), rows = nvmtl_blocks(img->h, img->bh);
+    const size_t bytes = (size_t)cols * (size_t)rows * bpp;
+    if (!bytes || bytes > slot->buf.size) return -1;
+    nvmtl_vk_image_upload_barrier(img);
+    VkImageSubresourceRange range = { nvmtl_barrier_aspect(img), 0, 1, 0, 1 };
+    VkImageMemoryBarrier toSrc = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+        VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+        (VkImageLayout)img->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)img->img, range };
+    pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &toSrc);
+    img->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    VkBufferImageCopy bic = { 0, 0, 0, { nvmtl_copy_aspect(img), 0, 0, 1 }, { 0, 0, 0 }, { img->w, img->h, 1 } };
+    pvkCmdCopyImageToBuffer(c->cb, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (VkBuffer)slot->buf.buf, 1, &bic);
+    VkMemoryBarrier after = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT,
+                              VK_ACCESS_HOST_READ_BIT | VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
+    pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                          0, 1, &after, 0, NULL, 0, NULL);
+    return 0;
+}
+
 static int nvmtl_copy_has_image(const char *what, const nvk_image *img)
 {
     if (img && img->img) return 1;
@@ -10181,6 +10547,51 @@ int nvmtl_vk_image_write_host_buf_isync(nvk_queue *q, nvk_image *img, nvk_buffer
     au->rel = rel; au->relctx = ctx; au->img = img;
     /* left in flight: queue order and the barrier above put it before every later draw that samples img */
     if (nvmtl_vk_submit_begin_at(c, &au->infl, "surface upload (imported pages, implicit sync)")) { free(au); if (rel) rel(ctx); return -1; }
+    nvmtl_asyncup_store(img, (uint64_t)(uintptr_t)au);
+    pthread_mutex_lock(&g_aulist_mutex); au->next = g_aulist; g_aulist = au; au->listed = 1; pthread_mutex_unlock(&g_aulist_mutex);
+    return 0;
+}
+
+int nvmtl_vk_image_write_tiny_async(nvk_queue *q, nvk_image *img, const void *src, size_t row_bytes)
+{
+    if (!q || !img || !img->img || !src || g_state != 1) return -1;
+    const size_t bpp = img->bpp ? img->bpp : 4;
+    const uint32_t cols = nvmtl_blocks(img->w, img->bw), rows = nvmtl_blocks(img->h, img->bh);
+    const size_t tight = (size_t)cols * bpp;
+    if (!tight || !rows || row_bytes < tight) return -1;
+    const size_t bytes = tight * (size_t)rows;
+    if (!bytes || bytes > NVMTL_TINY_STAGE_MAX) return -1;
+    nvmtl_vk_asyncup_reap();
+    nvmtl_vk_image_upload_barrier(img);
+    nvmtl_tiny_stage_slot *slot = (nvmtl_tiny_stage_slot *)nvmtl_vk_tiny_stage_acquire(bytes);
+    if (!slot) return -1;
+    uint8_t *dst = (uint8_t *)slot->buf.map;
+    if (row_bytes == tight) nvmtl_copy_from_surface(dst, src, bytes);
+    else for (uint32_t y = 0; y < rows; y++)
+        nvmtl_copy_from_surface(dst + (size_t)y * tight, (const uint8_t *)src + (size_t)y * row_bytes, tight);
+    nvmtl_asyncup *au = (nvmtl_asyncup *)calloc(1, sizeof *au);
+    if (!au) { nvmtl_vk_tiny_stage_release(slot); return -1; }
+    nvk_cmdbuf *c = &au->cb;
+    if (nvmtl_vk_cmd_begin(q, c)) { nvmtl_vk_tiny_stage_release(slot); free(au); return -1; }
+    VkImageSubresourceRange range = { nvmtl_barrier_aspect(img), 0, 1, 0, 1 };
+    VkImageMemoryBarrier toDst = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+        nvmtl_surfin_ordered_on() ? (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_MEMORY_READ_BIT) : 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)img->img, range };
+    pvkCmdPipelineBarrier(c->cb, nvmtl_surfin_ordered_on() ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &toDst);
+    VkBufferImageCopy bic = { 0, 0, 0, { nvmtl_copy_aspect(img), 0, 0, 1 }, { 0, 0, 0 }, { img->w, img->h, 1 } };
+    pvkCmdCopyBufferToImage(c->cb, (VkBuffer)slot->buf.buf, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
+    VkImageMemoryBarrier toRead = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
+        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_MEMORY_READ_BIT,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)img->img, range };
+    pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &toRead);
+    img->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    au->rel = nvmtl_vk_tiny_stage_release; au->relctx = slot; au->img = img;
+    if (nvmtl_vk_submit_begin_at(c, &au->infl, "tiny surface upload")) {
+        nvmtl_vk_tiny_stage_release(slot); free(au); return -1;
+    }
     nvmtl_asyncup_store(img, (uint64_t)(uintptr_t)au);
     pthread_mutex_lock(&g_aulist_mutex); au->next = g_aulist; g_aulist = au; au->listed = 1; pthread_mutex_unlock(&g_aulist_mutex);
     return 0;
@@ -11828,7 +12239,7 @@ static int nvmtl_vk_image_create_buffer_alias_lifetime_body(uint32_t w, uint32_t
        that made it in is kept on the image so a view of an unlisted format stays refused. */
     uint32_t vmask = 0;
     const VkFormat *vtbl = NULL;
-    const uint32_t vtbln = (a8 || tiled) ? 0 : nvmtl_vk_view_group(bpp, &vtbl);
+    const uint32_t vtbln = a8 ? 0 : nvmtl_vk_view_group(bpp, &vtbl);
     VkFormat vlist[32];
     uint32_t nlist = 0;
     VkImageFormatListCreateInfo fl = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, ici.pNext, 0, vlist };
@@ -11838,7 +12249,8 @@ static int nvmtl_vk_image_create_buffer_alias_lifetime_body(uint32_t w, uint32_t
         for (uint32_t i = 0; i < vtbln && nlist < (uint32_t)(sizeof vlist / sizeof *vlist); i++) {
             VkFormatProperties pp; memset(&pp, 0, sizeof pp);
             if (gfp) gfp(g_pdev, vtbl[i], &pp);
-            if ((pp.linearTilingFeatures & need) != need) continue;
+            const VkFormatFeatureFlags pf = tiled ? pp.optimalTilingFeatures : pp.linearTilingFeatures;
+            if ((pf & need) != need) continue;
             if ((uint32_t)vtbl[i] == vkfmt) self_listed = 1;
             vlist[nlist++] = vtbl[i];
             vmask |= 1u << i;
@@ -11847,8 +12259,8 @@ static int nvmtl_vk_image_create_buffer_alias_lifetime_body(uint32_t w, uint32_t
            group cannot describe it, so fall through to a single-format image rather than build a
            list the driver will reject. */
         if (!self_listed || nlist < 2) {
-            if (nlist) nvlog("buffer texture: VkFormat %u stays single-format - only %u of its %u same-size format(s) are supported LINEAR for usage 0x%x%s",
-                             vkfmt, nlist, vtbln, (unsigned)ici.usage, self_listed ? "" : " and its own format is not among them");
+            if (nlist) nvlog("buffer texture: VkFormat %u stays single-format - only %u of its %u same-size format(s) are supported %s for usage 0x%x%s",
+                             vkfmt, nlist, vtbln, tiled ? "Tile4" : "LINEAR", (unsigned)ici.usage, self_listed ? "" : " and its own format is not among them");
             vmask = 0; nlist = 0;
         }
     }
@@ -11857,8 +12269,8 @@ static int nvmtl_vk_image_create_buffer_alias_lifetime_body(uint32_t w, uint32_t
             pvkGetInstanceProcAddr(g_inst, "vkGetPhysicalDeviceImageFormatProperties2");
         VkImageFormatListCreateInfo qfl = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, NULL, nlist, vlist };
         VkPhysicalDeviceImageDrmFormatModifierInfoEXT qmi = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT, &qfl,
-            0 , VK_SHARING_MODE_EXCLUSIVE, 0, NULL };
-        VkPhysicalDeviceImageFormatInfo2 qi = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2, g_linmod ? (void *)&qmi : (void *)&qfl,
+            drmmod ? modifier : 0, VK_SHARING_MODE_EXCLUSIVE, 0, NULL };
+        VkPhysicalDeviceImageFormatInfo2 qi = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2, drmmod ? (void *)&qmi : (void *)&qfl,
             ici.format, ici.imageType, ici.tiling, ici.usage, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT };
         VkImageFormatProperties2 qo; memset(&qo, 0, sizeof qo); qo.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
         VkResult qr = gif ? gif(g_pdev, &qi, &qo) : VK_ERROR_EXTENSION_NOT_PRESENT;
@@ -11884,8 +12296,16 @@ static int nvmtl_vk_image_create_buffer_alias_lifetime_body(uint32_t w, uint32_t
     /* The image must accept the memory type the buffer actually lives in. Requiring every type (NVK's linear images
        accept all) refused every buffer texture on ANV/Xe2, whose images leave out the compressed and protected types;
        newTiledTextureWithDescriptor: then handed CoreAnimation a one-time COPY of the app's pages, and WindowServer kept
-       drawing that copy after the app redrew its backing store in place (stale text fields, 2026-10-28). */
-    const int typeok = b->mtype1 ? (int)((mr.memoryTypeBits >> (b->mtype1 - 1)) & 1u) : (mr.memoryTypeBits & all) == all;
+       drawing that copy after the app redrew its backing store in place (stale text fields, 2026-10-28).
+       For I915_FORMAT_MOD_4_TILED_LNL_CCS on Xe2 iGPU, ANV intentionally omits the compressed type from mr.memoryTypeBits
+       (anv_image.c:2726) to match uncompressed modifiers, while binding compressed memory (mt[0], !g_linear_types) works
+       directly (anv_image.c:3325 checks bo->alloc_flags & ANV_BO_ALLOC_COMPRESSED). Require that compressed type! */
+    const int ccs_mod = (modifier == NVMTL_MOD_4_TILED_LNL_CCS);
+    const int typeok = ccs_mod
+        ? (g_integrated && b->mtype1 && b->mtype1 <= g_memp.memoryTypeCount &&
+           (g_memp.memoryTypes[b->mtype1 - 1].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+           !(g_linear_types & (1u << (b->mtype1 - 1))))
+        : (b->mtype1 ? (int)((mr.memoryTypeBits >> (b->mtype1 - 1)) & 1u) : (mr.memoryTypeBits & all) == all);
     const char *why = !typeok ? "memory types" : (mr.alignment && at % mr.alignment) ? "alignment" : NULL;
     if (why) {
         nvlog("buffer texture: refused on %s - image types 0x%x of 0x%x, bind at %zu (buffer %zu + %zu) vs alignment %llu",
@@ -11902,7 +12322,7 @@ static int nvmtl_vk_image_create_buffer_alias_lifetime_body(uint32_t w, uint32_t
     VKCK(nvmtl_opaque_CreateImageView(g_dev, &vci, NULL, &out->view), "vkCreateImageView(buffer texture)");
 
     nvlog("buffer texture: %ux%u VkFormat %u pitch %zu bound at %zu (%s, align %llu, size %llu, storage %d, render %d, view formats 0x%x)", w, h, vkfmt, row_pitch, at,
-          tiled ? "DRM Tile4" : g_linmod ? "DRM linear" : "LINEAR", (unsigned long long)mr.alignment, (unsigned long long)mr.size, storage, render, out->vfl);
+          ccs_mod ? "DRM Tile4+CCS" : tiled ? "DRM Tile4" : g_linmod ? "DRM linear" : "LINEAR", (unsigned long long)mr.alignment, (unsigned long long)mr.size, storage, render, out->vfl);
     return 0;
 }
 

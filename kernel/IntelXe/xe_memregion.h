@@ -124,3 +124,102 @@ static inline XeStolenIgfx xeStolenDecodeIgfx(uint32_t ggc, uint64_t stolenReser
 	s.size = size;
 	return s;
 }
+
+// ─── PPGTT PTE / PDE encoding helpers (host-tested in tests/platform_test.cpp) ──────────────────────────────────
+// Page directory entry (xe_pde_encode): PRESENT | RW | PAT 3 (UC non-coherent; matches both BMG VRAM PTs and LNL
+// CPU-WC system-memory PTs). No DM bit on system-memory page tables.
+static inline uint64_t xePdeEncode(uint64_t addr) { return (addr & ~0xfffull) | 1ull | 2ull | (1ull << 3) | (1ull << 4); }
+// NULL leaf PTE (XE_PTE_NULL, xe_pt.c:78): huge (PS) at levels 1 and 2; DM (bit 11) set only on discrete GPUs.
+static inline uint64_t xeNullLeafEncode(int level, bool isDgfx) {
+	return (1ull << 9) | (isDgfx ? (1ull << 11) : 0ull) | (1ull << 4) | 2ull | 1ull | (level ? (1ull << 7) : 0ull);
+}
+
+// ─── stolen DSM range manager over XeStolenIgfx (header-only, host-tested) ──────────────────────────────────────
+// Manages sub-allocations and reservations inside the usable DSM [0, size) behind the integrated LMEMBAR (BAR2 + 8 MB).
+// Used to reserve the firmware's initial framebuffer (pipe A GOP plane) and allocate stolen objects (e.g. GSC 4 MB BO).
+struct XeStolenRange {
+	uint64_t off;   // byte offset from start of usable DSM (gpuAddr = gpuBase + off, ioAddr = ioBase + off)
+	uint64_t len;   // byte length (page-aligned, nonzero while active)
+};
+
+struct XeStolenMgr {
+	static constexpr uint32_t kMaxRanges = 32;
+	XeStolenIgfx info {};
+	XeStolenRange used[kMaxRanges] {};
+	uint32_t nUsed {0};
+
+	void init(const XeStolenIgfx &s) {
+		info = s;
+		nUsed = 0;
+	}
+	bool valid() const { return info.size > 0; }
+	uint64_t totalBytes() const { return info.size; }
+	uint64_t usedBytes() const {
+		uint64_t t = 0;
+		for (uint32_t i = 0; i < nUsed; i++) t += used[i].len;
+		return t;
+	}
+	uint64_t freeBytes() const { return info.size > usedBytes() ? info.size - usedBytes() : 0; }
+
+	bool overlaps(uint64_t off, uint64_t len) const {
+		const uint64_t end = off + len;
+		for (uint32_t i = 0; i < nUsed; i++) {
+			const uint64_t u0 = used[i].off, u1 = u0 + used[i].len;
+			if (off < u1 && end > u0) return true;
+		}
+		return false;
+	}
+
+	bool insertSorted(uint64_t off, uint64_t len) {
+		if (nUsed >= kMaxRanges) return false;
+		uint32_t pos = 0;
+		while (pos < nUsed && used[pos].off < off) pos++;
+		for (uint32_t i = nUsed; i > pos; i--) used[i] = used[i - 1];
+		used[pos] = {off, len};
+		nUsed++;
+		return true;
+	}
+
+	// Reserve a fixed DSM range [off, off + len), e.g. the firmware's active GOP framebuffer.
+	bool reserve(uint64_t off, uint64_t len) {
+		if (!valid() || !len) return false;
+		const uint64_t aOff = off & ~0xfffull;
+		const uint64_t end = (off + len + 0xfffull) & ~0xfffull;
+		if (end <= aOff || end > info.size) return false;
+		const uint64_t aLen = end - aOff;
+		if (overlaps(aOff, aLen)) return false;
+		return insertSorted(aOff, aLen);
+	}
+
+	// First-fit aligned allocation inside [0, info.size). align must be 0 or power-of-two >= 4096.
+	bool alloc(uint64_t len, uint64_t align, uint64_t *offOut, uint64_t *gpuAddrOut = nullptr, uint64_t *ioAddrOut = nullptr) {
+		if (!valid() || !len || nUsed >= kMaxRanges) return false;
+		const uint64_t aLen = (len + 0xfffull) & ~0xfffull;
+		const uint64_t a = align < 0x1000ull ? 0x1000ull : align;
+		if (a & (a - 1)) return false;
+		uint64_t cur = 0;
+		for (uint32_t i = 0; i <= nUsed; i++) {
+			const uint64_t limit = i < nUsed ? used[i].off : info.size;
+			const uint64_t cand = (cur + a - 1) & ~(a - 1);
+			if (cand >= cur && cand <= limit && limit - cand >= aLen) {
+				if (!insertSorted(cand, aLen)) return false;
+				if (offOut) *offOut = cand;
+				if (gpuAddrOut) *gpuAddrOut = info.gpuBase + cand;
+				if (ioAddrOut) *ioAddrOut = info.ioBase + cand;
+				return true;
+			}
+			if (i < nUsed) cur = used[i].off + used[i].len;
+		}
+		return false;
+	}
+
+	bool free(uint64_t off) {
+		for (uint32_t i = 0; i < nUsed; i++) {
+			if (used[i].off != off) continue;
+			for (uint32_t j = i; j + 1 < nUsed; j++) used[j] = used[j + 1];
+			nUsed--;
+			return true;
+		}
+		return false;
+	}
+};

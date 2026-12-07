@@ -4101,7 +4101,7 @@ static unsigned nmxScanOp(void *owner, task_t task, unsigned op, unsigned sid, u
             bzero(&pin, sizeof pin);
             pin.version = 2; pin.task = task; pin.va = va; pin.size = size; pin.maxRuns = runsCap; pin.runs = runs;
             pr = nmxIntelXeCall("intelxeScanoutPin", &pin);
-            if (pr == kIOReturnSuccess || pin.status != 7 /* E2BIG */ || pin.nRuns <= runsCap || pin.nRuns > 4096) break;
+            if (pr == kIOReturnSuccess || pin.status != 7 /* E2BIG */ || pin.nRuns <= runsCap || pin.nRuns > 8192) break;
             IOFree(runs, runsCap * sizeof(IntelXeDpaRun)); runs = nullptr;
             runsCap = pin.nRuns;   // the count IntelXe.kext needs; nothing was pinned
         }

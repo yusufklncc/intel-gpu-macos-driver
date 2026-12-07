@@ -648,8 +648,8 @@ __attribute__((constructor)) static void nvmtl_nvdec_in_decode_service(void)
 //
 // Exclusions: WindowServer; WebKit processes (the AV1 decoder only with the opt-in file below; the encoders never).
 // NVMTL_NO_INTELXEDEC=1 / NVMTL_NO_INTELXEVENC=1 (environment or diag flag) keep a process out.
-#define NVMTL_INTELXE_AV1DEC "/Library/GPUBundles/nvmtl/libintelxeav1dec.dylib"
-#define NVMTL_INTELXE_VENC "/Library/GPUBundles/nvmtl/libintelxevenc.dylib"
+#define NVMTL_INTELXE_AV1DEC nvmtl_companion("libintelxeav1dec.dylib")
+#define NVMTL_INTELXE_VENC nvmtl_companion("libintelxevenc.dylib")
 #define NVMTL_INTELXE_WEBKIT_OPTIN "/Library/GPUBundles/nvmtl/intelxedec-webkit"
 typedef OSStatus (*NvmtlCodecFactory)(FourCharCode, CFAllocatorRef, void *);
 static NvmtlCodecFactory nvmtl_codec_load(const char *lib, const char *sym)
@@ -1176,8 +1176,9 @@ static int nvmtl_managed_sysmem(void)
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("NVMTL_MANAGED_SYSMEM");
-        on = e && e[0] == '1';
-        if (e || on) nvlog("buffers: Managed buffers %s (NVMTL_MANAGED_SYSMEM=%s)", on ? "go to mapped system memory" : "keep VRAM + shadow", e ? e : "unset");
+        on = e ? (e[0] == '1') : nvmtl_vk_is_integrated();
+        if (e || on) nvlog("buffers: Managed buffers %s (%s)", on ? "go to mapped system memory" : "keep VRAM + shadow",
+                           e ? e : "integrated GPU default");
     }
     return on;
 }
@@ -1377,6 +1378,10 @@ static BOOL nvmtl_desc_fbo(MTLTextureDescriptor *d) {
     SEL s = sel_registerName("framebufferOnly");
     return d && [d respondsToSelector:s] && ((BOOL (*)(id, SEL))objc_msgSend)(d, s);
 }
+static int nvmtl_privpark_take_ex(uint32_t w, uint32_t h, uint32_t vkf, uint32_t bpp, int a8, int stex,
+                                  uint8_t depth, uint8_t samples, uint8_t aspect, uint8_t mips, nvk_image *out_img);
+static int nvmtl_privpark_take(uint32_t w, uint32_t h, uint32_t vkf, uint32_t bpp, int a8, int stex, nvk_image *out_img);
+static size_t nvmtl_sv_min_bytes(void);
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {
     if (nvmtl_vk_init()) return nil;
     // a placement sparse texture (Metal 4): tiles mapped later from a placement heap (NVMTLSparse.m); with
@@ -1400,8 +1405,20 @@ static BOOL nvmtl_desc_fbo(MTLTextureDescriptor *d) {
     if (nvmtl_depthfmt(d.pixelFormat, &dvk, &dasp) == 0) {
         t->_q = nvmtl_device_queue();
         const uint32_t dtt = (uint32_t)d.textureType, dms = (d.textureType == MTLTextureType2DMultisample || dtt == 8) ? (uint32_t)d.sampleCount : 1u;
-        if (nvmtl_vk_depth_create_full((uint32_t)d.width, (uint32_t)d.height, dvk, dasp, dms, dtt,
-                                       nvmtl_vk_layers_for_desc(dtt, (uint32_t)d.arrayLength, 1u), (uint32_t)(d.mipmapLevelCount ? d.mipmapLevelCount : 1), &t->_i)) { nvlog("depth texture FAILED (format %lu)", (unsigned long)d.pixelFormat); return nil; }
+        const uint32_t dlayers = nvmtl_vk_layers_for_desc(dtt, (uint32_t)d.arrayLength, 1u);
+        const uint32_t dmips = (uint32_t)(d.mipmapLevelCount ? d.mipmapLevelCount : 1);
+        const BOOL canDepthPark = ((d.textureType == MTLTextureType2D || d.textureType == MTLTextureType2DMultisample)
+                                   && dlayers == 1 && dmips == 1 && d.depth <= 1
+                                   && d.width > 0 && d.height > 0 && d.width <= UINT32_MAX && d.height <= UINT32_MAX
+                                   && dms <= UINT8_MAX && dasp <= UINT8_MAX);
+        if (canDepthPark && nvmtl_privpark_take_ex((uint32_t)d.width, (uint32_t)d.height, dvk, 0, 0, 0,
+                                                   1u, (uint8_t)dms, (uint8_t)dasp, 1u, &t->_i)) {
+            t->_privParkable = 2; t->_privSamples = (uint8_t)dms; t->_privAspect = (uint8_t)dasp;
+        } else {
+            if (nvmtl_vk_depth_create_full((uint32_t)d.width, (uint32_t)d.height, dvk, dasp, dms, dtt,
+                                           dlayers, dmips, &t->_i)) { nvlog("depth texture FAILED (format %lu)", (unsigned long)d.pixelFormat); return nil; }
+            if (canDepthPark) { t->_privParkable = 2; t->_privSamples = (uint8_t)dms; t->_privAspect = (uint8_t)dasp; }
+        }
         t->_usage = d.usage;
         nvlog("newTextureWithDescriptor: %lux%lu DEPTH32F type %lu layers %u mips %u -> %p", (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.textureType, t->_i.layers, t->_i.mips, (__bridge void *)t);
         return t;
@@ -1409,13 +1426,32 @@ static BOOL nvmtl_desc_fbo(MTLTextureDescriptor *d) {
     uint32_t vkf = 0, bpp = 0; int a8 = 0;
     if (nvmtl_pixfmt(d.pixelFormat, &vkf, &bpp, &a8)) return nil;
     int wantStex = (d.usage & MTLTextureUsageShaderWrite) != 0;
+    const uint32_t pmips = (uint32_t)(d.mipmapLevelCount ? d.mipmapLevelCount : 1);
+    const BOOL canPrivPark = (d.textureType == MTLTextureType2D && pmips >= 1 && pmips <= 16 && d.arrayLength <= 1 && d.depth <= 1
+                              && d.sampleCount <= 1 && d.storageMode == MTLStorageModePrivate
+                              && (d.usage & (MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite)) != 0
+                              && d.width > 0 && d.height > 0 && d.width <= UINT32_MAX && d.height <= UINT32_MAX);
+    const BOOL canMsPark = (d.textureType == MTLTextureType2DMultisample && d.mipmapLevelCount == 1 && d.arrayLength == 1 && d.depth == 1
+                            && d.storageMode == MTLStorageModePrivate && d.sampleCount > 1 && d.sampleCount <= UINT8_MAX
+                            && d.width > 0 && d.height > 0 && d.width <= UINT32_MAX && d.height <= UINT32_MAX);
     if (d.textureType == MTLTextureType2DMultisample || d.textureType == MTLTextureType2DMultisampleArray) {
         if (d.mipmapLevelCount != 1 || d.depth != 1) { nvlog("newTextureWithDescriptor: invalid multisample color descriptor"); return nil; }
         if (wantStex) { static _Atomic unsigned long msw; const unsigned long k = atomic_fetch_add(&msw, 1) + 1;
             if (!(k & (k - 1))) nvlog("newTextureWithDescriptor: %lu multisample texture(s) asked for ShaderWrite - created like Apple (M1/D300 create them); no storage view", k); }
-        if (nvmtl_vk_image_create_ms_full((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, (uint32_t)d.sampleCount, (uint32_t)d.textureType, (uint32_t)d.arrayLength, &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); nvlog("newTextureWithDescriptor: FAILED (multisample)"); return nil; }
-    } else
-    if (nvmtl_vk_image_create_typed((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, a8, (uint32_t)d.mipmapLevelCount, wantStex, (uint32_t)d.textureType, nvmtl_vk_layers_for_desc((uint32_t)d.textureType, (uint32_t)d.arrayLength, (uint32_t)d.depth), &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); nvlog("newTextureWithDescriptor: FAILED"); return nil; }
+        if (canMsPark && nvmtl_privpark_take_ex((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, 0, 0,
+                                                0u, (uint8_t)d.sampleCount, 0u, 1u, &t->_i)) {
+            t->_privParkable = 1; t->_privA8 = 0; t->_privStex = 0; t->_privSamples = (uint8_t)d.sampleCount; t->_privAspect = 0;
+        } else {
+            if (nvmtl_vk_image_create_ms_full((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, (uint32_t)d.sampleCount, (uint32_t)d.textureType, (uint32_t)d.arrayLength, &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); nvlog("newTextureWithDescriptor: FAILED (multisample)"); return nil; }
+            if (canMsPark) { t->_privParkable = 1; t->_privA8 = 0; t->_privStex = 0; t->_privSamples = (uint8_t)d.sampleCount; t->_privAspect = 0; }
+        }
+    } else if (canPrivPark && nvmtl_privpark_take_ex((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, a8, wantStex,
+                                                     0u, 1u, 0u, (uint8_t)pmips, &t->_i)) {
+        t->_privParkable = 1; t->_privA8 = (uint8_t)a8; t->_privStex = (uint8_t)(wantStex != 0); t->_privSamples = 1; t->_privAspect = 0;
+    } else {
+        if (nvmtl_vk_image_create_typed((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, a8, (uint32_t)d.mipmapLevelCount, wantStex, (uint32_t)d.textureType, nvmtl_vk_layers_for_desc((uint32_t)d.textureType, (uint32_t)d.arrayLength, (uint32_t)d.depth), &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); nvlog("newTextureWithDescriptor: FAILED"); return nil; }
+        if (canPrivPark) { t->_privParkable = 1; t->_privA8 = (uint8_t)a8; t->_privStex = (uint8_t)(wantStex != 0); t->_privSamples = 1; t->_privAspect = 0; }
+    }
     nvmtl_alloc_ok();
     t->_q = nvmtl_device_queue();
     t->_stex = t->_i.storage == 1;
@@ -1468,44 +1504,446 @@ static void nvmtl_vram_tag_set(IOSurfaceRef surf, NSUInteger plane, uint32_t see
     CFDataRef d = CFDataCreate(NULL, (const UInt8 *)&t, sizeof t); CFStringRef k = nvmtl_vram_tag_key(plane);
     IOSurfaceSetValue(surf, k, d); CFRelease(k); CFRelease(d);
 }
+#include "nvmtl_svpark.h"
+static nvmtl_svpark_table g_svpark;
+static int g_svpark_inited;
+static os_unfair_lock g_svpark_lock = OS_UNFAIR_LOCK_INIT;
+static _Atomic uint32_t g_svpark_live;
+static _Atomic uint64_t g_svpark_next_reap;
+
+static int nvmtl_svpark_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("NVMTL_SVPARK");
+        on = !(e && e[0] == '0');
+        nvlog("svpark: shared-VRAM IOSurface backing park %s (NVMTL_SVPARK=%s, slots %u, cap %zu MiB)",
+              on ? "ON" : "off", e ? e : "default", (unsigned)NVMTL_SVPARK_SLOTS, NVMTL_SVPARK_BYTES >> 20);
+    }
+    return on;
+}
+static long nvmtl_svpark_cf_refcnt(const void *surf)
+{
+    return surf ? (long)CFGetRetainCount((CFTypeRef)surf) : 0;
+}
+static void nvmtl_svpark_free_dead(nvmtl_svpark_ent *dead, uint32_t nd)
+{
+    for (uint32_t i = 0; i < nd; i++) {
+        if (dead[i].img.img && !nvmtl_vk_defer_image_free(&dead[i].img, &dead[i].buf)) {
+            nvmtl_vk_image_destroy(&dead[i].img);
+            if (dead[i].buf.buf) nvmtl_vk_buffer_destroy(&dead[i].buf);
+        } else if (!dead[i].img.img && dead[i].buf.buf) {
+            nvmtl_vk_buffer_destroy(&dead[i].buf);
+        }
+        if (dead[i].key.surf) CFRelease((IOSurfaceRef)dead[i].key.surf);
+    }
+}
+static void nvmtl_svpark_log_periodic(uint64_t hits, uint64_t misses, uint64_t parked, uint64_t evicted, uint32_t live, size_t bytes)
+{
+    const uint64_t total = hits + misses;
+    if (total == 1 || total == 16 || total == 256 || (total & 4095ull) == 0)
+        nvlog("svpark: %llu hits, %llu misses, %llu parked, %llu evicted (%u live, %zu MiB)",
+              (unsigned long long)hits, (unsigned long long)misses,
+              (unsigned long long)parked, (unsigned long long)evicted, live, bytes >> 20);
+}
+static void nvmtl_svpark_drain_all(void)
+{
+    if (!atomic_load_explicit(&g_svpark_live, memory_order_relaxed)) return;
+    nvmtl_svpark_ent dead[NVMTL_SVPARK_SLOTS];
+    uint32_t nd = 0;
+    os_unfair_lock_lock(&g_svpark_lock);
+    if (g_svpark_inited) nvmtl_svpark_drain_all_locked(&g_svpark, dead, &nd, NVMTL_SVPARK_SLOTS);
+    atomic_store_explicit(&g_svpark_live, g_svpark_inited ? g_svpark.count : 0u, memory_order_relaxed);
+    os_unfair_lock_unlock(&g_svpark_lock);
+    nvmtl_svpark_free_dead(dead, nd);
+}
+static void nvmtl_svpark_drop_sid(uint32_t sid)
+{
+    if (!sid || !atomic_load_explicit(&g_svpark_live, memory_order_relaxed)) return;
+    nvmtl_svpark_ent dead[NVMTL_SVPARK_SLOTS];
+    uint32_t nd = 0;
+    os_unfair_lock_lock(&g_svpark_lock);
+    if (g_svpark_inited) nvmtl_svpark_drop_sid_locked(&g_svpark, sid, dead, &nd, NVMTL_SVPARK_SLOTS);
+    atomic_store_explicit(&g_svpark_live, g_svpark_inited ? g_svpark.count : 0u, memory_order_relaxed);
+    os_unfair_lock_unlock(&g_svpark_lock);
+    nvmtl_svpark_free_dead(dead, nd);
+}
+static nvmtl_privpark_table g_privpark;
+static int g_privpark_inited;
+static os_unfair_lock g_privpark_lock = OS_UNFAIR_LOCK_INIT;
+static _Atomic uint32_t g_privpark_live;
+
+static int nvmtl_privpark_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("NVMTL_PRIVPARK");
+        on = !(e && e[0] == '0');
+        nvlog("privpark: private IOSurface VkImage park %s (NVMTL_PRIVPARK=%s, slots %u, cap %zu MiB)",
+              on ? "ON" : "off", e ? e : "default", (unsigned)NVMTL_PRIVPARK_SLOTS, NVMTL_PRIVPARK_BYTES >> 20);
+    }
+    return on;
+}
+static void nvmtl_privpark_free_dead(nvmtl_privpark_ent *dead, uint32_t nd)
+{
+    for (uint32_t i = 0; i < nd; i++) {
+        if (dead[i].img.img && !nvmtl_vk_defer_image_free(&dead[i].img, NULL))
+            nvmtl_vk_image_destroy(&dead[i].img);
+    }
+}
+static void nvmtl_privpark_log_periodic(uint64_t hits, uint64_t misses, uint64_t parked, uint64_t evicted, uint32_t live, size_t bytes)
+{
+    const uint64_t total = hits + misses;
+    if (total == 1 || total == 16 || total == 256 || (total & 2047ull) == 0)
+        nvlog("privpark: %llu hits, %llu misses, %llu parked, %llu evicted (%u live, %zu MiB)",
+              (unsigned long long)hits, (unsigned long long)misses,
+              (unsigned long long)parked, (unsigned long long)evicted, live, bytes >> 20);
+}
+static size_t nvmtl_sv_min_bytes(void)
+{
+    static ssize_t cached = -1;
+    if (cached < 0) {
+        (void)nvmtl_vk_init();
+        const char *e = getenv("NVMTL_SV_MIN_BYTES");
+        if (e && e[0]) {
+            char *end = NULL;
+            unsigned long long v = strtoull(e, &end, 0);
+            cached = (end != e && v <= 16777216ull) ? (ssize_t)v : 0;
+        } else {
+            /* On Intel unified memory (LNL), tiny transient IOSurfaces (<= 128 KiB, e.g. Chromium/Electron
+               64 KiB overlays) pay 500-2500 us of surfvram adopt/import + VM_BIND + GuC TLB round-trips
+               to save a <1 us memcpy. Discrete GPUs (BMG B580) keep 0 (unchanged). */
+            cached = (nvmtl_vk_vendor() == 0x8086 && nvmtl_vk_is_integrated()) ? 131072 : 0;
+        }
+        nvlog("svpark: surfvram min size = %zd bytes (NVMTL_SV_MIN_BYTES=%s)", cached, e ? e : "default");
+    }
+    return (size_t)cached;
+}
+static int nvmtl_is_ws_igpu(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        (void)nvmtl_vk_init();
+        const char *me = getprogname();
+        cached = (me && !strcmp(me, "WindowServer") && nvmtl_vk_vendor() == 0x8086 && nvmtl_vk_is_integrated()) ? 1 : 0;
+    }
+    return cached;
+}
+/* Negative cache for WindowServer full-screen composites rejected by kernel surfvram_wsfull=1 (ENOENT).
+   Avoids 120/s wasted open("/dev/null") + anv_AllocateMemory + SURFACE_VRAM2 ioctls while still retrying
+   every 2 s in case a client surface with the same sid gets adopted later. Intel iGPU WindowServer only. */
+#define NVMTL_SVNEG_SLOTS 16
+#define NVMTL_SVNEG_TTL_NS 2000000000ull
+typedef struct { uint32_t sid; uintptr_t surf; size_t bytes; uint64_t ts; } nvmtl_svneg_ent;
+static os_unfair_lock g_svneg_lock = OS_UNFAIR_LOCK_INIT;
+static nvmtl_svneg_ent g_svneg[NVMTL_SVNEG_SLOTS];
+static uint32_t g_svneg_next = 0;
+static int nvmtl_svneg_hit(uint32_t sid, IOSurfaceRef surf, size_t bytes)
+{
+    if (!nvmtl_is_ws_igpu() || !sid || bytes < (4u << 20)) return 0;
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const uintptr_t sp = (uintptr_t)surf;
+    int hit = 0;
+    os_unfair_lock_lock(&g_svneg_lock);
+    for (int i = 0; i < NVMTL_SVNEG_SLOTS; i++) {
+        if (g_svneg[i].sid == sid && g_svneg[i].surf == sp && g_svneg[i].bytes == bytes) {
+            if (now - g_svneg[i].ts < NVMTL_SVNEG_TTL_NS) hit = 1;
+            else g_svneg[i].sid = 0;
+            break;
+        }
+    }
+    os_unfair_lock_unlock(&g_svneg_lock);
+    return hit;
+}
+static void nvmtl_svneg_put(uint32_t sid, IOSurfaceRef surf, size_t bytes)
+{
+    if (!nvmtl_is_ws_igpu() || !sid || bytes < (4u << 20)) return;
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const uintptr_t sp = (uintptr_t)surf;
+    os_unfair_lock_lock(&g_svneg_lock);
+    for (int i = 0; i < NVMTL_SVNEG_SLOTS; i++) {
+        if (g_svneg[i].sid == sid && g_svneg[i].surf == sp) {
+            g_svneg[i].bytes = bytes; g_svneg[i].ts = now;
+            os_unfair_lock_unlock(&g_svneg_lock);
+            return;
+        }
+    }
+    const uint32_t slot = g_svneg_next++ & (NVMTL_SVNEG_SLOTS - 1);
+    g_svneg[slot] = (nvmtl_svneg_ent){ sid, sp, bytes, now };
+    os_unfair_lock_unlock(&g_svneg_lock);
+}
+static uint64_t nvmtl_privpark_idle_ns(void)
+{
+    static uint64_t idle_ns = 0;
+    if (!idle_ns) {
+        (void)nvmtl_vk_init();
+        const char *e = getenv("NVMTL_PRIVPARK_IDLE_S");
+        if (e && e[0]) {
+            char *end = NULL;
+            unsigned long long s = strtoull(e, &end, 0);
+            idle_ns = (end != e && s >= 1 && s <= 300) ? s * 1000000000ull : NVMTL_PRIVPARK_IDLE_NS;
+        } else {
+            /* Keep WindowServer's Liquid Glass / Dock menu intermediates warm for 45s on Intel unified memory
+               (still bounded by 128 slots / 512 MiB LRU). Normal apps and discrete GPUs stay at 4s. */
+            idle_ns = nvmtl_is_ws_igpu() ? 45000000000ull : NVMTL_PRIVPARK_IDLE_NS;
+        }
+        nvlog("privpark: idle TTL = %llu s (NVMTL_PRIVPARK_IDLE_S=%s)",
+              (unsigned long long)(idle_ns / 1000000000ull), e ? e : "default");
+    }
+    return idle_ns;
+}
+static int nvmtl_sv_tile4_on(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        (void)nvmtl_vk_init();
+        const char *e = getenv("NVMTL_SV_TILE4");
+        if (e && e[0]) {
+            cached = e[0] != '0';
+        } else {
+            /* On Intel unified memory (LNL), render app IOSurfaces directly in Tile4 (I915_FORMAT_MOD_4_TILED via
+               Mesa 0083) instead of untiled LINEAR: +35% faster GPU rendering and tiled WindowServer sampling.
+               Discrete GPUs (BMG) keep default 0 unless NVMTL_SV_TILE4=1 is set. */
+            cached = (nvmtl_vk_vendor() == 0x8086 && nvmtl_vk_is_integrated()) ? 1 : 0;
+        }
+        nvlog("surfvram: Tile4 creator backings %s (NVMTL_SV_TILE4=%s)", cached ? "ON" : "off", e ? e : "default");
+    }
+    return cached;
+}
+static int nvmtl_privpark_take_ex(uint32_t w, uint32_t h, uint32_t vkf, uint32_t bpp, int a8, int stex,
+                                  uint8_t depth, uint8_t samples, uint8_t aspect, uint8_t mips, nvk_image *out_img)
+{
+    if (!nvmtl_privpark_on() || !w || !h) return 0;
+    nvmtl_privpark_key key = { w, h, vkf, depth ? 0u : (bpp ? bpp : 4u),
+                               (uint8_t)a8, (uint8_t)(stex != 0),
+                               depth, samples ? samples : 1u, aspect, mips ? mips : 1u };
+    const uint64_t idle_ns = nvmtl_privpark_idle_ns();
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const uint64_t sub_wm = nvmtl_vk_sub_wm();
+    nvmtl_privpark_ent out, dead[NVMTL_PRIVPARK_SLOTS];
+    uint32_t nd = 0;
+    uint64_t hits = 0, misses = 0, parked = 0, evicted = 0; uint32_t live = 0; size_t bytes = 0;
+    os_unfair_lock_lock(&g_privpark_lock);
+    if (!g_privpark_inited) { nvmtl_privpark_init(&g_privpark); g_privpark.idle_ns = idle_ns; g_privpark_inited = 1; }
+    const int hit = nvmtl_privpark_take_ready_locked(&g_privpark, &key, now, sub_wm, &out, dead, &nd, NVMTL_PRIVPARK_SLOTS);
+    hits = g_privpark.hits; misses = g_privpark.misses; parked = g_privpark.parked; evicted = g_privpark.evicted;
+    live = g_privpark.count; bytes = g_privpark.bytes;
+    atomic_store_explicit(&g_privpark_live, live, memory_order_relaxed);
+    os_unfair_lock_unlock(&g_privpark_lock);
+    nvmtl_privpark_free_dead(dead, nd);
+    nvmtl_privpark_log_periodic(hits, misses, parked, evicted, live, bytes);
+    if (!hit) return 0;
+    *out_img = out.img;
+    /* Recycled texture contents are undefined by Metal contract; reset layout to VK_IMAGE_LAYOUT_UNDEFINED so
+       first transition cleanly covers all mip levels regardless of prior per-mip usage. */
+    out_img->layout = 0;
+    out_img->up_token = 0;
+    return 1;
+}
+static int nvmtl_privpark_take(uint32_t w, uint32_t h, uint32_t vkf, uint32_t bpp, int a8, int stex, nvk_image *out_img)
+{
+    return nvmtl_privpark_take_ex(w, h, vkf, bpp, a8, stex, 0u, 1u, 0u, 1u, out_img);
+}
+static int nvmtl_privpark_put_tex(NVMTLTexture *t)
+{
+    if (!nvmtl_privpark_on() || !t || !t->_privParkable || !t->_i.img || t->_i.placed || t->_i.sysmem) return 0;
+    const size_t bytes = t->_i.alloc ? t->_i.alloc : (size_t)t->_i.w * (size_t)t->_i.h * (size_t)(t->_i.bpp ? t->_i.bpp : 4);
+    if (!bytes) return 0;
+    nvmtl_vk_image_upload_barrier(&t->_i);   /* keyed by &t->_i: settle before moving the struct */
+    const uint8_t is_depth = (uint8_t)(t->_privParkable == 2);
+    nvmtl_privpark_ent in;
+    memset(&in, 0, sizeof in);
+    in.key.w = t->_i.w; in.key.h = t->_i.h; in.key.vkf = t->_i.fmt;
+    in.key.bpp = is_depth ? 0u : (t->_i.bpp ? t->_i.bpp : 4u);
+    in.key.a8 = is_depth ? 0u : t->_privA8;
+    in.key.stex = is_depth ? 0u : t->_privStex;
+    in.key.depth = is_depth;
+    in.key.samples = t->_privSamples ? t->_privSamples : 1u;
+    in.key.aspect = is_depth ? t->_privAspect : 0u;
+    in.key.mips = (uint8_t)(t->_i.mips ? t->_i.mips : 1u);
+    in.bytes = bytes;
+    in.seq = nvmtl_vk_sub_seq();
+    in.img = t->_i;
+    const uint64_t idle_ns = nvmtl_privpark_idle_ns();
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    nvmtl_privpark_ent dead[NVMTL_PRIVPARK_SLOTS];
+    uint32_t nd = 0;
+    os_unfair_lock_lock(&g_privpark_lock);
+    if (!g_privpark_inited) { nvmtl_privpark_init(&g_privpark); g_privpark.idle_ns = idle_ns; g_privpark_inited = 1; }
+    const int ok = nvmtl_privpark_put_locked(&g_privpark, &in, now, dead, &nd, NVMTL_PRIVPARK_SLOTS);
+    atomic_store_explicit(&g_privpark_live, g_privpark.count, memory_order_relaxed);
+    os_unfair_lock_unlock(&g_privpark_lock);
+    nvmtl_privpark_free_dead(dead, nd);
+    if (!ok) return 0;
+    memset(&t->_i, 0, sizeof t->_i);
+    t->_privParkable = 0;
+    return 1;
+}
+static void nvmtl_svpark_reap_periodic(void)
+{
+    const uint32_t svl = atomic_load_explicit(&g_svpark_live, memory_order_relaxed);
+    const uint32_t prl = atomic_load_explicit(&g_privpark_live, memory_order_relaxed);
+    if (!svl && !prl) return;
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const uint64_t next = atomic_load_explicit(&g_svpark_next_reap, memory_order_relaxed);
+    if (now < next) return;
+    atomic_store_explicit(&g_svpark_next_reap, now + NVMTL_SVPARK_REAP_NS, memory_order_relaxed);
+    if (svl) {
+        nvmtl_svpark_ent dead[NVMTL_SVPARK_SLOTS];
+        uint32_t nd = 0;
+        os_unfair_lock_lock(&g_svpark_lock);
+        if (g_svpark_inited) nvmtl_svpark_sweep_locked(&g_svpark, now, nvmtl_svpark_cf_refcnt, dead, &nd, NVMTL_SVPARK_SLOTS);
+        atomic_store_explicit(&g_svpark_live, g_svpark_inited ? g_svpark.count : 0u, memory_order_relaxed);
+        os_unfair_lock_unlock(&g_svpark_lock);
+        nvmtl_svpark_free_dead(dead, nd);
+    }
+    if (prl) {
+        nvmtl_privpark_ent pdead[NVMTL_PRIVPARK_SLOTS];
+        uint32_t pnd = 0;
+        os_unfair_lock_lock(&g_privpark_lock);
+        if (g_privpark_inited) nvmtl_privpark_sweep_locked(&g_privpark, now, pdead, &pnd, NVMTL_PRIVPARK_SLOTS);
+        atomic_store_explicit(&g_privpark_live, g_privpark_inited ? g_privpark.count : 0u, memory_order_relaxed);
+        os_unfair_lock_unlock(&g_privpark_lock);
+        nvmtl_privpark_free_dead(pdead, pnd);
+    }
+}
+static int nvmtl_svpark_take(IOSurfaceRef surf, uint32_t sid, uint32_t w, uint32_t h, uint32_t vkf, uint32_t bpp,
+                             size_t row, int a8, int stex, int reader_ok,
+                             nvk_buffer *out_buf, nvk_image *out_img, uint8_t *out_tiled, uint8_t *out_writable)
+{
+    if (!nvmtl_svpark_on() || !surf || !sid) return 0;
+    nvmtl_svpark_key key;
+    memset(&key, 0, sizeof key);
+    key.surf = (const void *)surf; key.sid = sid; key.plane = 0;
+    key.w = w; key.h = h; key.vkf = vkf; key.bpp = bpp;
+    key.row = row; key.a8 = (uint8_t)(a8 != 0); key.stex = (uint8_t)(stex != 0);
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    nvmtl_svpark_ent out, dead[NVMTL_SVPARK_SLOTS];
+    uint32_t nd = 0;
+    uint64_t hits = 0, misses = 0, parked = 0, evicted = 0; uint32_t live = 0; size_t bytes = 0;
+    os_unfair_lock_lock(&g_svpark_lock);
+    if (!g_svpark_inited) { nvmtl_svpark_init(&g_svpark); g_svpark_inited = 1; }
+    const int hit = nvmtl_svpark_take_locked(&g_svpark, &key, reader_ok, now, nvmtl_svpark_cf_refcnt, &out, dead, &nd, NVMTL_SVPARK_SLOTS);
+    hits = g_svpark.hits; misses = g_svpark.misses; parked = g_svpark.parked; evicted = g_svpark.evicted;
+    live = g_svpark.count; bytes = g_svpark.bytes;
+    atomic_store_explicit(&g_svpark_live, live, memory_order_relaxed);
+    os_unfair_lock_unlock(&g_svpark_lock);
+    nvmtl_svpark_free_dead(dead, nd);
+    nvmtl_svpark_log_periodic(hits, misses, parked, evicted, live, bytes);
+    if (!hit) return 0;
+    *out_buf = out.buf;
+    *out_img = out.img;
+    if (out_tiled) *out_tiled = out.tiled;
+    if (out_writable) *out_writable = out.writable;
+    CFRelease((IOSurfaceRef)out.key.surf);   /* caller holds surf and NVMTLTexture takes its own CFRetain */
+    return 1;
+}
+static int nvmtl_svpark_put_tex(NVMTLTexture *t)
+{
+    if (!nvmtl_svpark_on() || !t || !t->_surf || t->_plane != 0 || !t->_i.img || !t->_vramBuf.buf || !t->_vramBuf.size) return 0;
+    if (!nvmtl_vk_surface_share_on()) { nvmtl_svpark_drain_all(); return 0; }
+    const uint32_t sid = (uint32_t)IOSurfaceGetID(t->_surf);
+    if (!sid) return 0;
+    nvmtl_vk_image_upload_barrier(&t->_i);   /* keyed by &t->_i: settle before moving the struct */
+    nvmtl_svpark_ent in;
+    memset(&in, 0, sizeof in);
+    in.key.surf = (const void *)t->_surf;
+    in.key.sid = sid;
+    in.key.plane = 0;
+    in.key.w = t->_i.w;
+    in.key.h = t->_i.h;
+    in.key.vkf = t->_i.fmt;
+    in.key.bpp = t->_i.bpp;
+    in.key.row = t->_vramRow;
+    in.key.a8 = t->_vramA8;
+    in.key.stex = t->_vramStex;
+    in.tiled = t->_vramTiled;
+    in.writable = t->_vramWritable;
+    in.bytes = t->_vramBuf.size;
+    in.buf = t->_vramBuf;
+    in.img = t->_i;
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    nvmtl_svpark_ent dead[NVMTL_SVPARK_SLOTS];
+    uint32_t nd = 0;
+    os_unfair_lock_lock(&g_svpark_lock);
+    if (!g_svpark_inited) { nvmtl_svpark_init(&g_svpark); g_svpark_inited = 1; }
+    const int ok = nvmtl_svpark_put_locked(&g_svpark, &in, now, nvmtl_svpark_cf_refcnt, dead, &nd, NVMTL_SVPARK_SLOTS);
+    if (ok) CFRetain(t->_surf);
+    atomic_store_explicit(&g_svpark_live, g_svpark.count, memory_order_relaxed);
+    os_unfair_lock_unlock(&g_svpark_lock);
+    nvmtl_svpark_free_dead(dead, nd);
+    if (!ok) return 0;
+    memset(&t->_i, 0, sizeof t->_i);
+    memset(&t->_vramBuf, 0, sizeof t->_vramBuf);
+    return 1;
+}
 static int nvmtl_surface_image_create(NVMTLTexture *t, IOSurfaceRef surf, NSUInteger plane, uint32_t w, uint32_t h,
                                       uint32_t vkf, uint32_t bpp, int a8, int stex, int writer)
 {
-    if (surf && plane == 0 && IOSurfaceGetPlaneCount(surf) <= 1 && nvmtl_vk_surface_share_on()) {
+    const int share_on = nvmtl_vk_surface_share_on();
+    if (!share_on) nvmtl_svpark_drain_all();
+    int tiny_skip = 0;
+    if (surf && plane == 0 && IOSurfaceGetPlaneCount(surf) <= 1 && share_on) {
         size_t row = IOSurfaceGetBytesPerRow(surf), sh = IOSurfaceGetHeight(surf);
+        const size_t min_sv = nvmtl_sv_min_bytes();
+        if (min_sv && row * (size_t)h <= min_sv) {
+            tiny_skip = 1;
+        }
         // the row: NVK needs 32-byte units; on Intel a multiple of the texel size will do. WindowServer's composite of a
         // scaled mode whose width is not a multiple of 8 (1706x960 looks like: 3412 pixels, 13648 bytes a row) took the
         // private image with copies in and out of every frame: 2.8 instead of 0.56 ms per render-and-sample at that size.
         const size_t rowUnit = nvmtl_vk_vendor() == 0x8086 ? (bpp ? bpp : 4) : 32;
-        if ((size_t)w * (bpp ? bpp : 4) <= row && h <= sh && row % rowUnit == 0) {
+        if (!tiny_skip && (size_t)w * (bpp ? bpp : 4) <= row && h <= sh && row % rowUnit == 0) {
+            const uint32_t sid = (uint32_t)IOSurfaceGetID(surf);
+            // (WindowServer's wrappers of client contents come with MTLTextureUsageUnknown, counted as writers above
+            // for the backing's creation; it only composites them)
+            const int reader = !writer || (getprogname() && !strcmp(getprogname(), "WindowServer"));
             nvk_buffer vb;
+            uint8_t ptiled = 0, pwritable = 0;
+            if (nvmtl_svpark_take(surf, sid, w, h, vkf, bpp, row, a8, stex, reader, &vb, &t->_i, &ptiled, &pwritable)) {
+                t->_vramBuf = vb; t->_vramOn = YES; t->_vramRow = row;
+                t->_vramTiled = ptiled; t->_vramWritable = pwritable; t->_vramA8 = (uint8_t)(a8 != 0); t->_vramStex = (uint8_t)(stex != 0);
+                g_surf_vram++;
+                uint32_t seed = IOSurfaceGetSeed(surf);
+                int current = nvmtl_vram_tag_current(surf, 0, seed);
+                if (current) { t->_surfSeed = seed; t->_surfSynced = YES; }
+                return 0;
+            }
             nvmtl_vram_layout lay;
-            if (!nvmtl_vk_surface_vram_layout(IOSurfaceGetID(surf), 0, row * h, writer, &vb, &lay)) {
-                // A Tile4 backing (a Vulkan swapchain image, SURFACE_VRAM2) is read through a Tile4 image of exactly its
-                // size and texel size; any other wrapper of it (another size, a view of another texel size, a writer)
-                // keeps the private image and copies, whose CPU-lock page-off the kernel detiles.
+            const size_t sv_bytes = row * h;
+            const uint32_t cpp = bpp ? bpp : 4u;
+            const int sv_t4_on = nvmtl_sv_tile4_on();
+            const int want_t4 = (!reader && sv_t4_on && !a8 && cpp == 4u && w >= 64u && h >= 64u &&
+                                 w <= 16384u && h <= 16384u && row <= UINT32_MAX && row >= (size_t)w * 4u);
+            const int sv_neg = writer && nvmtl_svneg_hit(sid, surf, sv_bytes);
+            if (!sv_neg && !nvmtl_vk_surface_vram_layout_ex(sid, 0, sv_bytes, writer, want_t4, w, h, cpp, (uint32_t)row, &vb, &lay)) {
+                // A Tile4 backing (Mesa 0083 creator or Vulkan swapchain, SURFACE_VRAM2) is bound through a Tile4 image
+                // of exactly its size and texel size; readers sample it tiled, and writers render tiled when NVMTL_SV_TILE4
+                // is active. Any mismatch falls back to the private image (kernel detiles on CPU-lock page-off).
                 const int tiled = lay.modifier != 0;
-                // (WindowServer's wrappers of client contents come with MTLTextureUsageUnknown, counted as writers above
-                // for the backing's creation; it only composites them)
-                const int reader = !writer || (getprogname() && !strcmp(getprogname(), "WindowServer"));
-                const int fits = !tiled || (lay.width == w && lay.height == h && lay.cpp == (bpp ? bpp : 4) && reader && !a8);
+                const int fits = !tiled || (lay.width == w && lay.height == h && lay.cpp == cpp && !a8 && (reader || sv_t4_on));
                 if (tiled && !fits) {
                     static unsigned nt; if (nt++ < 8 || nt % 1000 == 0)
-                        nvlog("item 7: surface %u is Tile4 %ux%u cpp %u; a %ux%u cpp %u %s wrapper keeps a private image", (unsigned)IOSurfaceGetID(surf),
-                              lay.width, lay.height, lay.cpp, w, h, bpp ? bpp : 4, writer ? "writing" : "reading");
+                        nvlog("item 7: surface %u is Tile4 %ux%u cpp %u; a %ux%u cpp %u %s wrapper keeps a private image", (unsigned)sid,
+                              lay.width, lay.height, lay.cpp, w, h, cpp, writer ? "writing" : "reading");
                 }
-                if (fits && !(tiled ? nvmtl_vk_image_create_buffer_alias_tiled(w, h, vkf, bpp, a8, 0, 0, &vb, lay.modifier, lay.pitch, &t->_i)
+                if (fits && !(tiled ? nvmtl_vk_image_create_buffer_alias_tiled(w, h, vkf, bpp, a8, !reader ? stex : 0, !reader ? 1 : 0, &vb, lay.modifier, lay.pitch, &t->_i)
                                     : nvmtl_vk_image_create_buffer_alias(w, h, vkf, bpp, a8, stex, 1, &vb, 0, row, &t->_i))) {
-                    t->_vramBuf = vb; t->_vramOn = YES; g_surf_vram++;
+                    t->_vramBuf = vb; t->_vramOn = YES; t->_vramRow = row;
+                    t->_vramTiled = (uint8_t)(tiled != 0); t->_vramWritable = (uint8_t)(!tiled || !reader);
+                    t->_vramA8 = (uint8_t)(a8 != 0); t->_vramStex = (uint8_t)(stex != 0);
+                    g_surf_vram++;
                     uint32_t seed = IOSurfaceGetSeed(surf);
                     int current = nvmtl_vram_tag_current(surf, 0, seed);
                     if (current) { t->_surfSeed = seed; t->_surfSynced = YES; }
                     static unsigned n; if (n++ < 8 || n % 2000 == 0)
-                        nvlog("item 7: surface %u %ux%u pitch %zu -> the family's VRAM%s (vram %llu, private %llu)", (unsigned)IOSurfaceGetID(surf),
+                        nvlog("item 7: surface %u %ux%u pitch %zu -> the family's VRAM%s (vram %llu, private %llu)", (unsigned)sid,
                               w, h, row, current ? ", already current (no upload)" : "", g_surf_vram, g_surf_private);
                     return 0;
                 }
                 nvmtl_vk_buffer_destroy(&vb);
+            } else if (!sv_neg && writer) {
+                nvmtl_svneg_put(sid, surf, sv_bytes);
             }
         }
     }
@@ -1514,14 +1952,22 @@ static int nvmtl_surface_image_create(NVMTLTexture *t, IOSurfaceRef surf, NSUInt
     // (nvmtlNewSurfaceTexture caches it), or what one writes the other never sees. So it is made writable whenever the
     // format can be, whatever the first wrapper asked for.
     if (!stex && nvmtl_vk_format_is_storage(vkf)) stex = 1;
-    if (surf) {
+    if (nvmtl_privpark_take(w, h, vkf, bpp, a8, stex, &t->_i)) {
+        t->_privParkable = 1; t->_privA8 = (uint8_t)a8; t->_privStex = (uint8_t)(stex != 0); t->_privSamples = 1; t->_privAspect = 0;
+        return 0;
+    }
+    if (surf && !tiny_skip) {
         const size_t prow = IOSurfaceGetBytesPerRow(surf), pplanes = IOSurfaceGetPlaneCount(surf);
         nvlog("item 7: surface %u %ux%u plane %lu -> a private image, copied in and out (%s; row %zu bytes, %zu plane(s))",
               (unsigned)IOSurfaceGetID(surf), w, h, (unsigned long)plane,
               (plane != 0 || pplanes > 1) ? "more than one plane" : ((size_t)w * (bpp ? bpp : 4) > prow || h > IOSurfaceGetHeight(surf)) ? "image larger than the surface"
               : (prow % (nvmtl_vk_vendor() == 0x8086 ? (bpp ? bpp : 4) : 32)) ? "the row is not a multiple of the pitch unit" : "the family VRAM could not be used", prow, pplanes);
     }
-    return nvmtl_vk_image_create_typed(w, h, vkf, bpp, a8, 1, stex, 2u, 1u, &t->_i);
+    if (nvmtl_vk_image_create_typed(w, h, vkf, bpp, a8, 1, stex, 2u, 1u, &t->_i) == 0) {
+        t->_privParkable = 1; t->_privA8 = (uint8_t)a8; t->_privStex = (uint8_t)(stex != 0); t->_privSamples = 1; t->_privAspect = 0;
+        return 0;
+    }
+    return -1;
 }
 
 // A CAMetalLayer drawable with framebufferOnly=NO is, on real Metal, usable as a render target AND a compute/Core Image
@@ -2744,8 +3190,8 @@ static void nvmtl_log_compute_descriptor(MTLComputePipelineDescriptor *d) {
     nvlog("recommendedMaxWorkingSetSize -> %llu MB", (unsigned long long)(ws >> 20));
     return ws;
 }
-- (BOOL)hasUnifiedMemory { return NO; }
-- (uint64_t)dedicatedMemorySize { return nvmtl_vk_vram_bytes(); }
+- (BOOL)hasUnifiedMemory { (void)nvmtl_vk_init(); return nvmtl_vk_is_integrated() ? YES : NO; }
+- (uint64_t)dedicatedMemorySize { (void)nvmtl_vk_init(); return nvmtl_vk_is_integrated() ? 0 : nvmtl_vk_vram_bytes(); }
 
 // Metal's own answer when it has one (an "AAPL,slot-name" above the accelerator, or a GPU the kext calls removable);
 // otherwise the PCIe topology (nvmtl_pcie_place_of): a tunnelled GPU is external, one below a port with a slot is in a

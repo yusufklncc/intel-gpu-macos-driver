@@ -16,7 +16,9 @@ public:
 	// kSave: snapshot this output's registers (read only) for kRestore, the full modeset after system sleep cut the
 	// display's power (the registers it replays are then gone); kRestore replays the saved values instead of live ones
 	// regs: BAR0 MMIO; aux: AUX_CH_CTL the framebuffer's dpcd() talks to; dpcd(ctx, ...): native DPCD access over it
-	IntelXeLink(volatile uint8_t *regs, uint32_t aux, DpcdFn dpcd, void *ctx) : fRegs(regs), fAuxFb(aux), fDpcdFn(dpcd), fCtx(ctx) {}
+	// isLnl: Display 20.00 (Xe2_LPD / Lunar Lake) — PICA port remap, C10 PHY, D2D in DDI_BUF_CTL, eDP 1.4b + DSC 1.2 + PPS
+	IntelXeLink(volatile uint8_t *regs, uint32_t aux, DpcdFn dpcd, void *ctx, bool isLnl = false)
+		: fRegs(regs), fAuxFb(aux), fDpcdFn(dpcd), fCtx(ctx), fIsLnl(isLnl) {}
 	// action on the output that feeds pipe `pipe` (transcoder = pipe); planeOn: whether plane 1 should scan out at the end
 	// (display sleep keeps it off). Returns 0 or a negative step code; the text log is in logText().
 	int run(int action, int pipe, bool planeOn);
@@ -34,10 +36,28 @@ public:
 		bool enhanced = false;  // sink DPCD 0x002 bit 7
 		bool ssc = false;       // PORT_CLOCK_CTL SSC_ENABLE_PLLB as the GOP set it
 		bool tps3 = false, tps4 = false, postLtAdj = false;
+		bool isC10 = false;     // C10 PHY (LNL Port A/B) vs C20 PHY (BMG / TC1..4)
+		bool isEdp = false;     // eDP panel on LNL Port A (PPS0 + optional eDP 1.4 rate-set)
+		bool useEdpRateSet = false; // eDP 1.4+ DPCD 0x0115 link rate index instead of 0x0100
+		uint8_t edpRateIdx = 0;
 		uint8_t dpcd[16] = {};  // receiver caps 0x000-0x00F (extended caps 0x2200 if present)
 		uint8_t ts[4] = {};     // train_set per lane (DPCD 0x103-0x106 format)
 	};
 	struct C20Pll { uint16_t tx[3], cmn[4], mpll[11]; uint8_t width, serdes; };
+	struct C10Pll { uint8_t pll[20]; uint8_t cmn, tx; };
+	struct DscState {
+		bool enabled = false;
+		uint32_t dssCtl1 = 0, dssCtl2 = 0, pipeMisc2 = 0;
+		uint32_t rcRange[2][8] = {};
+		uint32_t rcThresh[2][4] = {};
+		uint32_t pps[2][19] = {};
+		uint32_t dipCtl = 0;
+		uint32_t dipPpsData[33] = {};
+	};
+	struct PpsState {
+		bool valid = false;
+		uint32_t status = 0, ctl = 0, onDelays = 0, offDelays = 0;
+	};
 
 	// An output nothing drives yet: the second pipe (docs/design/DESIGN-second-pipe.md). Every value the full modeset
 	// replays from the GOP's snapshot for pipe A is given here instead, computed by the caller (IntelXeDisplayPlan.h).
@@ -61,18 +81,32 @@ private:
 	uint32_t fAuxFb;
 	DpcdFn fDpcdFn;
 	void *fCtx;
+	bool fIsLnl = false;
+	bool fDoPps = false;
+	bool fFromRestore = false;
 	Out o;
 	int fPhyErrs = 0, fWarns = 0;
 	bool fPlaneOn = true;
 	C20Pll fReadback = {};
 	bool fReadbackOk = false;
+	C10Pll fC10Readback = {};
+	bool fC10ReadbackOk = false;
+	DscState fDsc = {};
+	PpsState fPps = {};
 	enum { kMaxRegs = 64 };
 	struct Reg { const char *name; uint32_t off, val; };
 	Reg fSnap[kMaxRegs] = {};
 
-	uint32_t rd(uint32_t off) const { return *(volatile uint32_t *)(fRegs + off); }
+	uint32_t rd(uint32_t off) const {
+		if (fIsLnl) {   // Wa_15015404425: four dummy writes to 0x130030 before every MMIO read on LNL
+			volatile uint32_t *wmb = (volatile uint32_t *)(fRegs + 0x130030);
+			*wmb = 0; *wmb = 0; *wmb = 0; *wmb = 0;
+		}
+		return *(volatile uint32_t *)(fRegs + off);
+	}
 	void wr(uint32_t off, uint32_t v) { *(volatile uint32_t *)(fRegs + off) = v; }
 	void rmw(uint32_t off, uint32_t clear, uint32_t set) { wr(off, (rd(off) & ~clear) | set); }
+	int cx0Port(int port) const { return fIsLnl ? (port >= 3 ? port : 7 + port) : port; }
 	bool waitBits(uint32_t off, uint32_t mask, uint32_t want, uint32_t us, uint32_t *last = nullptr);
 	bool waitOrWarn(const char *what, uint32_t off, uint32_t mask, uint32_t want, uint32_t us);
 	static void sleepUs(uint32_t us);
@@ -106,6 +140,9 @@ private:
 	void msgbusTimer();
 	bool c20Readout(C20Pll *p);
 	void logC20(const char *what, const C20Pll &p);
+	bool c10Readout(C10Pll *p);
+	bool c10Program(const C10Pll &p);
+	void logC10(const char *what, const C10Pll &p);
 	void logPhyLevels();
 
 	// PHY / PLL (intel_cx0_phy.c)
@@ -114,8 +151,19 @@ private:
 	bool c20Program(const C20Pll &p);
 	void programPhyLanes();
 	bool pllEnable(const C20Pll &p);
+	bool pllEnableC10(const C10Pll &p);
 	void pllDisable();
 	void setSignalLevels();
+
+	// eDP PPS & Pipe DSC 1.2 (intel_pps.c, intel_vdsc.c, intel_dp.c)
+	void ppsOff();
+	void ppsOn();
+	void ppsBacklightOn();
+	void dscDisable();
+	void dscEnable();
+	void writeDscPpsDip();
+	void enableD2d();
+	void disableD2d();
 
 	// DDI / transcoder / pipe (intel_ddi.c, intel_display.c)
 	uint32_t funcCtlValue() const;

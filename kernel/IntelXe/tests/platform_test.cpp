@@ -113,8 +113,9 @@ int main() {
 	for (uint32_t i = 0; i < kXePlatformCount; i++) {
 		const XePlatformDesc &d = kXePlatforms[i];
 		const bool g31 = d.platform == XE_BATTLEMAGE && !d.subplatform;
+		const bool lnl = d.platform == XE_LUNARLAKE;
 		CHECK(!d.supported || !d.testerBootArg, "%s: supported and a tester boot-arg", d.name);
-		CHECK(!d.testerBootArg == !g31, "%s: only BMG-G31 has a tester boot-arg", d.name);
+		CHECK(!d.testerBootArg == !(g31 || lnl), "%s: only BMG-G31 and LNL have a tester boot-arg", d.name);
 		CHECK(!d.testerBootArg || (d.testerBootArg[0] != '-' && strstr(d.missing, d.testerBootArg)),
 			"%s: tester boot-arg %s (no leading '-'), named in the refusal line", d.name, d.testerBootArg);
 	}
@@ -214,8 +215,9 @@ int main() {
 			l->gscMajor, l->gscMinor);
 		CHECK(same(l->dmcFw, "i915/xe2lpd_dmc.bin"), "LNL DMC %s", l->dmcFw);
 		CHECK(l->wa15015404425, "LNL: Wa_15015404425 (xe_device_wa_oob.rules PLATFORM(LUNARLAKE))");
-		CHECK(!l->supported && !l->testerBootArg && l->missing && !l->wa14022085890 && l->energySource == XE_ENERGY_NONE,
-			"LNL refused at start, no tester boot-arg, no BMG workaround or energy source");
+		CHECK(!l->supported && same(l->testerBootArg, "intelxe_allow_lnl") && l->missing && !l->wa14022085890 &&
+			l->energySource == XE_ENERGY_NONE,
+			"LNL refused by default, tester boot-arg -intelxe_allow_lnl, no BMG workaround or energy source");
 	}
 	// The GSC file is named by the compatibility major (xe_uc_fw.c fw_filename_gsc: "_" __stringify(b)), not the project
 	// version: i915/mtl_gsc_1.bin, xe/lnl_gsc_1.bin, xe/ptl_gsc_1.bin (linux-firmware has those names)
@@ -320,6 +322,53 @@ int main() {
 		CHECK(st.size == 56ull << 20 && !st.psmiBytes, "GSCPSMI at the WOPCM (outside the usable DSM): no change");
 		st = xeStolenDecodeIgfx(0x02c0, 3u << 7, bar, 256ull << 20, bar + (8ull << 20));
 		CHECK(!st.size && st.why, "GSCPSMI at the DSM's start: nothing left");
+	}
+
+	// 11. Stolen DSM range manager (XeStolenMgr) over xeStolenDecodeIgfx
+	{
+		const uint64_t bar = 0x2000000000ull;
+		// Real Lunar Lake hardware vector: GGC 0x04c0 (128 MB DSM), WOPCM 8 MB -> 120 MB usable at BAR2 + 8 MB
+		const XeStolenIgfx st = xeStolenDecodeIgfx(0x04c0, 0x800021c7ull, bar, 256ull << 20, 0);
+		CHECK(st.size == 120ull << 20 && st.gpuBase == 8ull << 20 && st.ioBase == bar + (8ull << 20), "LNL DSM 120 MB");
+		XeStolenMgr mgr;
+		mgr.init(st);
+		CHECK(mgr.valid() && mgr.totalBytes() == 120ull << 20 && mgr.usedBytes() == 0 && mgr.freeBytes() == 120ull << 20,
+			"mgr init");
+		// Reserve UEFI GOP 2880x1800x4 (~20.25 MB) at offset 0
+		const uint64_t gopBytes = 2880ull * 1800ull * 4ull;
+		CHECK(mgr.reserve(0, gopBytes), "reserve GOP FB");
+		CHECK(!mgr.reserve(0x1000, 0x1000), "overlapping reserve refused");
+		CHECK(!mgr.reserve(120ull << 20, 0x1000), "out-of-range reserve refused");
+		// Allocate 4 MB GSC BO aligned to 4 MB: 2880x1800x4 = 19.775 MiB (0x13c6800), so 4 MB aligned lands at 20 MB
+		uint64_t off1 = 0, gpu1 = 0, io1 = 0;
+		CHECK(mgr.alloc(4ull << 20, 4ull << 20, &off1, &gpu1, &io1), "alloc 4 MB aligned");
+		CHECK(off1 == (20ull << 20) && gpu1 == st.gpuBase + off1 && io1 == st.ioBase + off1,
+			"4 MB aligned past GOP: off 0x%llx", (unsigned long long)off1);
+		// Allocate 64 KB: fits in the gap between rounded GOP (0x13c7000) and 20 MB (0x1400000)
+		uint64_t off2 = 0;
+		CHECK(mgr.alloc(64ull << 10, 64ull << 10, &off2), "alloc 64 KB in gap");
+		CHECK(off2 >= gopBytes && off2 + (64ull << 10) <= off1 && (off2 & 0xffffull) == 0, "gap placement");
+		// Exhaustion check
+		CHECK(!mgr.alloc(100ull << 20, 0x1000, nullptr), "100 MB does not fit after 24 MB");
+		CHECK(mgr.free(off1) && !mgr.free(off1), "free once");
+		CHECK(mgr.alloc(90ull << 20, 4ull << 20, &off1), "90 MB fits after freeing GSC slot");
+		CHECK(mgr.free(off1) && mgr.free(off2) && mgr.free(0) && mgr.usedBytes() == 0, "all freed");
+	}
+
+	// 12. PPGTT PDE and NULL leaf encoding (DM bit only on discrete GPUs)
+	{
+		const uint64_t pde = xePdeEncode(0x123456000ull);
+		CHECK((pde & ~0xfffull) == 0x123456000ull, "PDE addr");
+		CHECK((pde & 0x1bull) == 0x1bull && !(pde & (1ull << 11)), "PDE PRESENT|RW|PAT3, no DM");
+		for (int lvl = 0; lvl <= 2; lvl++) {
+			const uint64_t d = xeNullLeafEncode(lvl, true);
+			const uint64_t i = xeNullLeafEncode(lvl, false);
+			CHECK((d & (1ull << 9)) && (i & (1ull << 9)), "lvl %d NULL bit", lvl);
+			CHECK((d & (1ull << 11)) != 0, "lvl %d dGPU NULL has DM", lvl);
+			CHECK((i & (1ull << 11)) == 0, "lvl %d iGPU NULL has no DM", lvl);
+			CHECK(((d & (1ull << 7)) != 0) == (lvl > 0) && ((i & (1ull << 7)) != 0) == (lvl > 0), "lvl %d PS bit", lvl);
+			CHECK((d & ~(1ull << 11)) == i, "lvl %d only DM differs", lvl);
+		}
 	}
 
 	printf("%s: %d checks, %d failed (%u ids, %u entries)\n", fails ? "FAIL" : "PASS", checks, fails, ids, kXePlatformCount);

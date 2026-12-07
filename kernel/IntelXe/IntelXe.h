@@ -340,9 +340,15 @@ extern int gGucRc, gRc6Ctl, gFwHold, gMmioAddr, gRangeInval, gHugePages, gCtxPol
 extern int gVcsSingle;
 extern int gTlbEveryBatch;   // rb7k
 extern int gTlbOp;           // tlblite: debug.intelxe.tlb_op (A/B test of the PPGTT TLB invalidation mode)
+extern int gWaSkip;          // waaudit: debug.intelxe.wa_skip (xe_waaudit.h kXeWaSkip*), IntelXe.cpp
+extern int gDefaultLrc;      // waaudit: debug.intelxe.default_lrc, IntelXe.cpp
+extern uint32_t gFuse4;      // waaudit: XEHP_FUSE4 (0x9114) as the last engine bring-up read it
 extern int gBindAsync;       // rb8f: debug.intelxe.bind_async (xe_core.cpp)
 extern int gBindTlbFence, gExecTlbDep, gDeferJobs, gGgttInvalWait;   // rb8cost: DESIGN-rb8-cost.md (xe_core.cpp)
 extern int gTlbInring;        // tlbinring: debug.intelxe.tlb_inring (xe_core.cpp, xe_tlbinring.h)
+extern int gGpgpuPreempt;     // catpatch: debug.intelxe.gpgpu_preempt (xe_core.cpp, xe_preempt.h)
+int xeGpgpuPreemptSet(int v);   // catpatch: EINVAL for a value the knob refuses
+int xeCtxPreemptString(char *b, size_t len);   // catpatch: debug.intelxe.ctxpreempt
 extern int gJobTime;         // debug.intelxe.jobtime (xe_core.cpp)
 int xeJobTimeSet(int on);
 int xeJobTimeString(char *b, size_t len, int fwHold);
@@ -388,11 +394,13 @@ struct IntelXeStats {
 	// rb8c: deferred frees whose TLB invalidation had completed while a job of their VM (sealed with them) still ran
 	uint32_t deferJobHeld;
 	uint32_t userptrRo;   // rb8c: MAP_USERPTR ranges the task could not write, bound read-only (a GPU write there faults)
+	uint32_t lrcFromDefault;   // waaudit: render contexts made from the golden image (debug.intelxe.default_lrc)
 };
 extern IntelXeStats gStats;
 // The last 64 H2G actions per GuC by CT fence (ctSend), to name the request a G2H failure reply refers to.
 struct H2gHistory { uint16_t fence[64]; uint16_t action[64]; uint32_t next; };
 extern H2gHistory gH2gHist[2];
+void xeDiagH2g(uint32_t gt, const uint32_t *action, uint32_t len);   // catdiag (xe_core.cpp): ctSend's scheduling H2Gs
 bool xeCoreInit();
 void xeCoreFini();
 int xeStatsString(char *out, size_t len);

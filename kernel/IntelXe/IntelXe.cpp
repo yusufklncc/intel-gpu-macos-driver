@@ -83,6 +83,7 @@ uint32_t xeGucSubmitVersion() {
 #include "xe_l2flush.h"   // presentcost: forcewake domains of the L2 flush
 #include "xe_waitlat.h"    // dispatchlat: the interrupt source choice (xeIrqFilterWanted)
 #include "xe_ggttwa.h"     // ggttwa: Wa_22019338487, the GGTT write counter
+#include "xe_waaudit.h"    // waaudit: Wa_16023588340's suspend half (debug.intelxe.wa_skip bit 2)
 #include "uapi/intelxe_bootguard.h"  // the boot guard's rules (shared with IntelXeFB.kext and tests/bootguard_test.cpp)
 
 OSDefineMetaClassAndStructors(IntelXe, IOService)
@@ -297,6 +298,29 @@ SYSCTL_INT(_debug_intelxe, OID_AUTO, defer_jobs, CTLFLAG_RW, &gDeferJobs, 0, "rb
 SYSCTL_INT(_debug_intelxe, OID_AUTO, tlb_inring, CTLFLAG_RW, &gTlbInring, 0, "tlbinring: 0 = an EXEC whose only pending in-fences are TLB invalidations waits in the FIFO (default); 1 = waits in the ring (MI_SEMAPHORE_WAIT) when its queue is armed, which stays armed; 2 = on the normal ring path too (DESIGN-rb8-cost.md)");
 SYSCTL_INT(_debug_intelxe, OID_AUTO, ggtt_inval_wait, CTLFLAG_RW, &gGgttInvalWait, 0, "rb8cost: 1 = GGTT invalidations through the GuC are waited for (rb8d, default); 0 = issued only (DESIGN-rb8-cost.md)");
 SYSCTL_INT(_debug_intelxe, OID_AUTO, tlb_every_batch, CTLFLAG_RW, &gTlbEveryBatch, 0, "rb7k: 1 = every batch on a scratch VM invalidates the TLB first (Linux xe batch_invalidate_tlb); 0 = only after page-table changes (default)");
+// catpatch: the GPGPU preemption level of render contexts (xe_preempt.h; Linux's debugfs gpgpu_preemption_level)
+static int gpgpuPreemptHandler SYSCTL_HANDLER_ARGS {
+	int v = gGpgpuPreempt, err = sysctl_handle_int(oidp, &v, 0, req);
+	if (err || !req->newptr) return err;
+	return xeGpgpuPreemptSet(v);
+}
+extern int gDsWmb;   // catpatch (xe_core.cpp dsMboxSet)
+SYSCTL_INT(_debug_intelxe, OID_AUTO, ds_wmb, CTLFLAG_RW, &gDsWmb, 0,
+	"dswmb/catpatch: 1 = direct submission runs xe_device_wmb (sfence + posted MMIO write) before the mailbox releases a job (Linux, default since rc018b); 2 = that and an MMIO read (posted BAR writes completed; not Linux); 0 = clflush + mfence of the mailbox only (0.1.7 and earlier, A/B only)");
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, gpgpu_preempt, CTLTYPE_INT | CTLFLAG_RW, &gGpgpuPreempt, 0, gpgpuPreemptHandler, "I",
+	"GPGPU preemption level of render contexts, set in the ring before every render batch: 0 = unchanged (the hardware's mid-thread; MEMORY_CAT_ERRORs without a system routine), 1 = mid-thread (refused if WMTP is fused off), 2 = thread-group (default), 3 = command (Linux debugfs gpgpu_preemption_level)");
+static int ctxPreemptHandler SYSCTL_HANDLER_ARGS {
+	if (req->p && proc_suser(req->p)) return EPERM;   // process names, as debug.intelxe.g2h
+	static constexpr size_t kLen = 4096;
+	char *buf = static_cast<char *>(IOMalloc(kLen));
+	if (!buf) return ENOMEM;
+	const int n = gDev ? xeCtxPreemptString(buf, kLen) : snprintf(buf, kLen, "no device\n");
+	int err = SYSCTL_OUT(req, buf, (size_t)(n > 0 ? (n < (int)kLen - 1 ? n : (int)kLen - 1) : 0) + 1);
+	IOFree(buf, kLen);
+	return err;
+}
+SYSCTL_PROC(_debug_intelxe, OID_AUTO, ctxpreempt, CTLTYPE_STRING | CTLFLAG_RD, nullptr, 0, ctxPreemptHandler, "A",
+	"catpatch: the knob, the WMTP fuse, CAT/reset counters and each render context's saved CS_CHICKEN1 and CONTEXT_CONTROL (root)");
 static int gtResetHandler SYSCTL_HANDLER_ARGS {
 	int v = 0, err = sysctl_handle_int(oidp, &v, 0, req);
 	if (err || !req->newptr) return err;
@@ -331,7 +355,7 @@ SYSCTL_PROC(_debug_intelxe, OID_AUTO, vcs, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG
 	"rb7o: video queues (logical masks, the engine each last job started on) and user interrupts per video engine");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, vcs_busy, CTLTYPE_STRING | CTLFLAG_RD, nullptr, 1, vcsHandler, "A",
 	"rb7o: video engine busy sampling over 250 ms (root; wakes the media GT while it samples)");
-extern char gG2hLog[4096];
+extern char gG2hLog[65536];   // catdiag: was 4 KB
 #if INTELXE_DEBUG
 // Batch dumps hold other processes' command dwords: debug builds only, and readable by root only (no CTLFLAG_ANYBODY).
 extern char gExecLog[16384];
@@ -351,6 +375,10 @@ static int g2hHandler SYSCTL_HANDLER_ARGS {
 	return err;
 }
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, g2h, CTLTYPE_STRING | CTLFLAG_RD, nullptr, 0, g2hHandler, "A", "unusual G2H messages (root)");
+// catdiag: a diagnostic build. The kext's bundle version is VERSION's (build.py takes no suffix, and a kext version must
+// parse as one), so this says which build is loaded: `sysctl debug.intelxe.build`.
+static char gBuildTag[] = "rc018d: rc018c + catnight (waaudit with the CONTEXT_CONTROL fix, catdiag timeline, catpatch knobs) + gpgpu_preempt 2 (thread-group) by default";
+SYSCTL_STRING(_debug_intelxe, OID_AUTO, build, CTLFLAG_RD | CTLFLAG_ANYBODY, gBuildTag, 0, "diagnostic build tag");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY, nullptr, 0, statsHandler, "A", "interrupt, scheduler and TLB counters");
 SYSCTL_PROC(_debug_intelxe, OID_AUTO, dispcheck, CTLTYPE_STRING | CTLFLAG_RD, nullptr, 0, dispCheckHandler, "A",
 	"display buffers read back by CPU, copy engine (raw, decompressed) and CPU after an L2 flush (root)");
@@ -862,6 +890,21 @@ SYSCTL_INT(_debug_intelxe, OID_AUTO, sync_spin_us, CTLFLAG_RW, &gSyncSpinUs, 0, 
 int gGgttWa = 1;
 SYSCTL_INT(_debug_intelxe, OID_AUTO, ggtt_wa, CTLFLAG_RW, &gGgttWa, 0,
 	"Wa_22019338487: 1 = dummy GMD_ID write after every 1100 GGTT entry writes on graphics 20.01 (Linux, default; -intelxe_noggttwa: 0); 0 = off");
+// debug.intelxe.wa_skip / default_lrc (waaudit, xe_waaudit.h, docs/design/DESIGN-wa-audit.md): the workarounds the
+// Linux audit of 4 Dec 2026 added, for A/B night tests. wa_skip is a bitmask of those to leave out (0 = all on, Linux):
+// bit 0 Wa_14019789679 (the SVG state in the golden render context; read when the golden contexts are recorded, at
+// bring-up), bit 1 lrc_setup DISABLE_WMTP_ON_UNSUPPORTED_HW (CS_CHICKEN1 thread-group preemption in render/compute
+// contexts when XEHP_FUSE4 bit 20 is set; read at each queue creation), bit 2 Wa_16023588340's suspend half
+// (CG_DIS_CNTLBUS cleared before system sleep). Boot-arg intelxe_wa_skip=N.
+// default_lrc 1 = render contexts start as a copy of the golden render context (Linux's default LRC); 0 (default) = the
+// empty image as before. Read at each queue creation; boot-arg -intelxe_default_lrc starts it at 1.
+int gWaSkip = 0;
+int gDefaultLrc = 0;
+uint32_t gFuse4;
+SYSCTL_INT(_debug_intelxe, OID_AUTO, wa_skip, CTLFLAG_RW, &gWaSkip, 0,
+	"waaudit: workarounds to leave out, bit 0 = Wa_14019789679 SVG state in the golden render context (next bring-up), bit 1 = CS_CHICKEN1 WMTP-fuse LRI (next queue), bit 2 = Wa_16023588340 CG_DIS_CNTLBUS clear at suspend; 0 = all on (Linux, default)");
+SYSCTL_INT(_debug_intelxe, OID_AUTO, default_lrc, CTLFLAG_RW, &gDefaultLrc, 0,
+	"waaudit: 1 = new render contexts are copies of the golden render context (Linux's default LRC: restored at the first switch-in); 0 = empty image, engine state not restored at the first switch-in (default)");
 static int waitLatStatsHandler SYSCTL_HANDLER_ARGS {
 	char buf[320];
 	const int n = xeWaitLatString(buf, sizeof buf);
@@ -897,6 +940,7 @@ static int dumpHandler SYSCTL_HANDLER_ARGS {
 		&sysctl__debug_intelxe_range_inval, &sysctl__debug_intelxe_tlb_op, &sysctl__debug_intelxe_ctx_policies, &sysctl__debug_intelxe_rc_yield, &sysctl__debug_intelxe_lrc_vram, &sysctl__debug_intelxe_usm,
 		&sysctl__debug_intelxe_job_timeout_ms, &sysctl__debug_intelxe_video, &sysctl__debug_intelxe_media_slpc, &sysctl__debug_intelxe_vcs_single,
 		&sysctl__debug_intelxe_nonpriv, &sysctl__debug_intelxe_direct_idle_us, &sysctl__debug_intelxe_irq_wake, &sysctl__debug_intelxe_sync_spin_us, &sysctl__debug_intelxe_ggtt_wa,
+		&sysctl__debug_intelxe_wa_skip, &sysctl__debug_intelxe_default_lrc, &sysctl__debug_intelxe_ds_wmb, &sysctl__debug_intelxe_gpgpu_preempt,
 		&sysctl__debug_intelxe_surfvram, &sysctl__debug_intelxe_surfvram_mb, &sysctl__debug_intelxe_surfvram_wsfull, &sysctl__debug_intelxe_display_irqs,
 		&sysctl__debug_intelxe_freq, &sysctl__debug_intelxe_freq_manual, &sysctl__debug_intelxe_slpc_min,
 		&sysctl__debug_intelxe_slpc_max, &sysctl__debug_intelxe_slpc_ignore_eff, &sysctl__debug_intelxe_slpc_strategy,
@@ -997,7 +1041,13 @@ bool IntelXe::start(IOService *provider) {
 	if (intelxeBootArg("IntelXe", "-intelxe_nowhitelist", dummy, sizeof(dummy))) gNonpriv = 0;   // rb7p: no NONPRIV slots (as rb7o)
 	if (intelxeBootArg("IntelXe", "-intelxe_unsafe_bindfence", dummy, sizeof(dummy))) gBindTlbFenceUnlock = true;   // rb8cost
 	if (intelxeBootArg("IntelXe", "-intelxe_noggttwa", dummy, sizeof(dummy))) gGgttWa = 0;   // ggttwa: Wa_22019338487 off
+	if (intelxeBootArg("IntelXe", "-intelxe_default_lrc", dummy, sizeof(dummy))) gDefaultLrc = 1;   // waaudit
+	{
+		int ws = 0;   // waaudit: debug.intelxe.wa_skip at boot
+		if (intelxeBootArg("IntelXe", "intelxe_wa_skip", &ws, sizeof(ws))) gWaSkip = ws;
+	}
 	if (!IOService::start(provider) || gDev) return false;
+	LOG("%s (debug.intelxe.build)", gBuildTag);   // catdiag
 	// debug.intelxe.surfvram at boot: the personality's IntelXeSurfVramDefault (Info.plist: build.py --surfvram N), then the
 	// boot-arg intelxe_surfvram=N, which wins. Neither: 0 (off), as before. 0-3 as the sysctl takes them.
 	if (OSNumber *d = OSDynamicCast(OSNumber, getProperty("IntelXeSurfVramDefault"))) gSurfVram = (int)d->unsigned32BitValue();
@@ -1092,6 +1142,7 @@ bool IntelXe::start(IOService *provider) {
 	sysctl_register_oid(&sysctl__debug_intelxe_freq);
 	sysctl_register_oid(&sysctl__debug_intelxe_freq_manual);
 	sysctl_register_oid(&sysctl__debug_intelxe_g2h);
+	sysctl_register_oid(&sysctl__debug_intelxe_build);   // catdiag
 	sysctl_register_oid(&sysctl__debug_intelxe_irq);
 	sysctl_register_oid(&sysctl__debug_intelxe_video);
 	sysctl_register_oid(&sysctl__debug_intelxe_media_slpc);
@@ -1107,6 +1158,9 @@ bool IntelXe::start(IOService *provider) {
 	sysctl_register_oid(&sysctl__debug_intelxe_range_inval);
 	sysctl_register_oid(&sysctl__debug_intelxe_tlb_op);   // tlblite
 	sysctl_register_oid(&sysctl__debug_intelxe_tlb_every_batch);
+	sysctl_register_oid(&sysctl__debug_intelxe_gpgpu_preempt);   // catpatch
+	sysctl_register_oid(&sysctl__debug_intelxe_ds_wmb);          // catpatch
+	sysctl_register_oid(&sysctl__debug_intelxe_ctxpreempt);      // catpatch
 	sysctl_register_oid(&sysctl__debug_intelxe_bind_async);
 	// rb8cost knobs (DESIGN-rb8-cost.md); WAS defined but never registered, so `sysctl debug.intelxe.exec_tlb_dep` etc.
 	// were unknown and the night's phase_rb8cost skipped itself
@@ -1134,6 +1188,8 @@ bool IntelXe::start(IOService *provider) {
 	sysctl_register_oid(&sysctl__debug_intelxe_irq_wake);
 	sysctl_register_oid(&sysctl__debug_intelxe_sync_spin_us);
 	sysctl_register_oid(&sysctl__debug_intelxe_ggtt_wa);
+	sysctl_register_oid(&sysctl__debug_intelxe_wa_skip);
+	sysctl_register_oid(&sysctl__debug_intelxe_default_lrc);
 	sysctl_register_oid(&sysctl__debug_intelxe_waitlat_stats);
 	sysctl_register_oid(&sysctl__debug_intelxe_surfvram);
 	sysctl_register_oid(&sysctl__debug_intelxe_surfvram_mb);
@@ -1279,6 +1335,8 @@ void IntelXe::stop(IOService *provider) {
 	sysctl_unregister_oid(&sysctl__debug_intelxe_waitlat_stats);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_ggtt_wa);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_sync_spin_us);
+	sysctl_unregister_oid(&sysctl__debug_intelxe_wa_skip);
+	sysctl_unregister_oid(&sysctl__debug_intelxe_default_lrc);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_irq_wake);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_direct_idle_us);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_direct);
@@ -1286,6 +1344,9 @@ void IntelXe::stop(IOService *provider) {
 	sysctl_unregister_oid(&sysctl__debug_intelxe_stats);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_unbind_async);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_tlb_every_batch);
+	sysctl_unregister_oid(&sysctl__debug_intelxe_gpgpu_preempt);   // catpatch
+	sysctl_unregister_oid(&sysctl__debug_intelxe_ds_wmb);          // catpatch
+	sysctl_unregister_oid(&sysctl__debug_intelxe_ctxpreempt);      // catpatch
 	sysctl_unregister_oid(&sysctl__debug_intelxe_bind_async);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_bind_tlb_fence);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_exec_tlb_dep);
@@ -1314,6 +1375,7 @@ void IntelXe::stop(IOService *provider) {
 	sysctl_unregister_oid(&sysctl__debug_intelxe_video);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_irq);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_g2h);
+	sysctl_unregister_oid(&sysctl__debug_intelxe_build);   // catdiag
 	sysctl_unregister_oid(&sysctl__debug_intelxe_freq_manual);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_freq);
 	sysctl_unregister_oid(&sysctl__debug_intelxe_hwconfig);
@@ -2348,8 +2410,12 @@ void IntelXe::gpuSuspend() {
 	if (forcewake(true)) {
 		uint32_t a[1] = {0x5507}, reply = 0;   // XE_GUC_ACTION_CLIENT_SOFT_RESET
 		const int err = mmioSend(a, 1, &reply);
+		// waaudit: xe_gt_suspend -> xe_gt_disable_host_l2_vram after xe_uc_suspend (Wa_16023588340, primary GT):
+		// CG_DIS_CNTLBUS cleared; gpuResume / GT reset set it again. debug.intelxe.wa_skip bit 2 leaves it set.
+		const bool l2v = !((uint32_t)gWaSkip & kXeWaSkipL2VramSuspend) && xeWa16023588340({gXePlat->graphicsVerx100, 0, false});
+		if (l2v) wr(kXeGamreqstrmCtrl, rd(kXeGamreqstrmCtrl) & ~kXeCgDisCntlbus);
 		forcewake(false);
-		say("suspend: GuC soft reset %d\n", err);
+		say("suspend: GuC soft reset %d%s\n", err, l2v ? "; XE2_GAMREQSTRM_CTRL CG_DIS_CNTLBUS cleared (Wa_16023588340)" : "");
 	}
 	if (irqOn) wr(0x190008, 0);   // DG1_MSTR_TILE_INTR
 	IOLockLock(gFwLock);
@@ -2965,6 +3031,7 @@ int IntelXe::ctSend(const uint32_t *action, uint32_t len, uint32_t gt, bool requ
 	h.fence[h.next % 64] = (uint16_t)f;
 	h.action[h.next % 64] = (uint16_t)action[0];
 	h.next++;
+	xeDiagH2g(gi, action, len);   // catdiag: scheduling H2Gs for the CAT dump's timeline (xe_core.cpp)
 	IOLockUnlock(gH2gLock[gi]);
 	return 0;
 }
@@ -3262,7 +3329,8 @@ int IntelXe::firstBatchSetupOnly() {
 	// Engines: RCS0, BCS0 (BCS8 is Linux's USM reserve) and the CCS instances XEHP_FUSE4 CCS_EN_MASK leaves on of those
 	// the platform's engine mask has (read_compute_fuses_from_reg), then hw_engine_setup_default_state +
 	// xe_hw_engine_enable_ring for each, before the GuC load as in xe_gt_init.
-	uint32_t ccs = (rd(0x9114) >> 16) & 0xf & xePlatformEngines(gXePlat, XE_HW_ENGINE_CCS0, 4);
+	gFuse4 = rd(0x9114);   // XEHP_FUSE4: CCS_EN_MASK 19:16, CFEG_WMTP_DISABLE 20 (waaudit: lrc_setup, xe_waaudit.h)
+	uint32_t ccs = (gFuse4 >> 16) & 0xf & xePlatformEngines(gXePlat, XE_HW_ENGINE_CCS0, 4);
 	gNumEngines = 0;
 	gEngines[gNumEngines++] = {0, 0, 0, 0, 0x2000, 0x4000, 0x2000};       // RENDER: PPHWSP + 3 pages
 	gEngines[gNumEngines++] = {1, 0, 0, 3, 0x22000, 0x2000, hwspOff};      // COPY: PPHWSP + 1 page

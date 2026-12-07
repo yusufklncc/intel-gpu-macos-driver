@@ -49,10 +49,13 @@
 #include "xe_direct.h"   // rb8e: direct submission's post-stubs (user fences)
 #include "xe_tlbinring.h"   // tlbinring: EXECs wait for TLB-invalidation in-fences in the ring
 #include "xe_lr.h"       // lrmode: long-running VMs
+#include "xe_waaudit.h"   // waaudit: Wa_14019789679, lrc_setup WMTP, debug.intelxe.default_lrc
 #include "xe_slpcboost.h"   // slpcboost: debug.intelxe.slpc_boost, the ten-second floor lease
 #include "xe_engact.h"      // engact: the GuC's engine activity statistics (sensors_raw v2)
 #include "xe_barrevoke.h"   // bar_revoke: CPU-mapped BOs leave the BAR window, their mappings redirected
 #include "xe_waitlat.h"     // dispatchlat: sync_spin_us, irq_wake
+#include "xe_catdiag.h"     // catdiag: the CAT dump's event timeline (diagnostic build)
+#include "xe_preempt.h"     // catpatch: debug.intelxe.gpgpu_preempt, the saved CS_CHICKEN1 of render contexts
 
 static IOLock *gResLock, *gSchedLock, *gClientsLock, *gTlbLock, *gWaitLock;
 static IOLock *gFaultLock;   // rb7j: gFaultVms, every XeVm::faults, gFaultRing (taken alone, never with another lock)
@@ -158,6 +161,10 @@ static volatile uint32_t gBanReq[2][kMaxGucIds / 32];
 // GT resets for a job that never started within Linux's 5 s (xeNotStartedLimitMs)
 static uint64_t gDomResetNs[16];
 static struct { uint32_t catErrors, domResets, stuckResets, stuckOff, notStartedResets; } gRecSt;
+// catpatch (xe_preempt.h; debug.intelxe.gpgpu_preempt and ctxpreempt, next to gTlbEveryBatch below)
+static bool gWmtpFused;
+static uint64_t gGpgpuLris;   // LRIs built into render jobs (a job rebuilt after a full ring counts twice)
+static uint32_t gGoldenCc1Reg, gGoldenCc1;   // the recorded render golden image's CS_CHICKEN1 pair (CONTEXT_CONTROL: gGoldenCtxCtl)
 static inline uint32_t gtIdx(uint32_t gt) { return gt ? 1 : 0; }
 
 // ─── device-wide state ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -167,6 +174,10 @@ static constexpr uint64_t vramUserStart = 32ull << 20;   // below: firmware fram
 static uint64_t vramEnd = 0x2c0000000ull;
 static int scratchInit();
 static int recordGolden();
+// waaudit: the golden context of each GuC class (0 render, 4 compute) recorded and usable as a default image
+// (debug.intelxe.default_lrc); cleared while recordGolden runs, so its own queues start from an empty image
+static bool gGoldenOk[5];
+static uint32_t gGoldenCtxCtl;   // the render golden image's CONTEXT_CONTROL as the hardware saved it (bring-up log)
 static void vramClearInit();
 
 // VRAM for BOs: two buddies (xe_vram.cpp), the CPU-visible window [vramUserStart, vramVisible) and the rest
@@ -206,7 +217,9 @@ static uint64_t gL3Mask;
 static IOBufferMemoryDescriptor *gSeqnoMem;
 static constexpr uint32_t kSlotBytes = 16;
 static volatile uint32_t gTlbSeq;
-char gG2hLog[4096];
+// catdiag: 64 KB (was 4 KB, wrapped at 3500): one CAT dump with its timeline (diagTimeline) is 5-10 KB, and the first
+// one of a burst is the one that matters
+char gG2hLog[65536];
 uint32_t gG2hLen;
 
 static uint64_t nowNs() {
@@ -214,6 +227,82 @@ static uint64_t nowNs() {
 	clock_get_uptime(&abs);
 	absolutetime_to_nanoseconds(abs, &ns);
 	return ns;
+}
+
+// ─── catdiag (diagnostic build; xe_catdiag.h): what the driver did around a GuC MEMORY_CAT_ERROR ───────────────────
+// Fixed-size records in four rings, put with one atomic increment and plain stores from wherever the event happens (the
+// G2H reader and the H2G writer included); diagTimeline prints the ones around the error in the CAT dump. Rings: TLB
+// invalidations (gTlbLock order, so by seqno), other driver events (SLPC requests, GGTT MMIO invalidations), VRAM clears,
+// GuC scheduling H2Gs and their G2Hs. Default behaviour is unchanged: nothing here is read outside the dump.
+enum : uint16_t {
+	kDgTlb = 1,     // a TLB invalidation to the GuC: a start, b length (0: full), c seqno, d ASID, e the op dword;
+	                // flags bit 0 sent to the primary GuC (not during a GT reset), bit 1 to the media GuC too
+	kDgGgttMmio,    // a GGTT invalidation by MMIO (no GuC): c the GT
+	kDgSlpc,        // an SLPC parameter: c the id (6 min, 7 max), d MHz, e the cause (kDgSlpc*), a askedMhz << 32 |
+	                // disp lease mhz, b dispadapt mhz << 32 | step, x dispadapt steps
+	kDgClrSub,      // a fresh-VRAM clear (MEM_SET) queued: a DPA, b bytes, c fence slot, d seqno, e gen; flags bit 1: the
+	                // BO was freed before it landed (vramFree)
+	kDgClrFree,     // a BO freed with its clear pending: a DPA, b bytes, x when the clear was queued (0: not in the ring),
+	                // c/d/e the clear's fence; flags bit 0: its VRAM deferred (else leaked)
+	kDgClrBack,     // that VRAM back to the buddy (the deferred entry's clear landed): a DPA
+	kDgH2g,         // a scheduling H2G: c action, d guc_id, e runnable (SCHED_CONTEXT_MODE_SET); flags: the GT
+	kDgG2h,         // a scheduling / error G2H: c action, d first dword (guc_id), e second; flags: the GT
+	// catpatch, ring gDgDs: direct submission (debug.intelxe.direct). c guc_id, d seqno, e the entry (dsEntry), a the
+	// mailbox value written (or 0), b the batch VA; flags bit 0 TLB flush in the stub, bit 1 deviceWmb before the mailbox
+	// (debug.intelxe.ds_wmb)
+	kDgDsArm,       // dsEnter: the queue armed behind job d (mailbox a = d: the slot for d + 1 waits)
+	kDgDsSubmit,    // dsSubmit: job d released through the armed slot (mailbox a = d)
+	kDgDsExit,      // dsExit: the slot's no-op d (mailbox a = d); x the exit reason (0 idle, 1 contention, 2 other, 3 ban)
+};
+enum : uint32_t { kDgSlpcRaw = 0, kDgSlpcParams, kDgSlpcBoost, kDgSlpcKnob, kDgSlpcStep17 };
+static XeDiagEv gDgTlbEv[512], gDgMiscEv[256], gDgClrEv[256], gDgGucEv[256];
+static XeDiagRing gDgTlb = {0, 511, gDgTlbEv, 0}, gDgMisc = {0, 255, gDgMiscEv, 0}, gDgClr = {0, 255, gDgClrEv, 0},
+	gDgGuc = {0, 255, gDgGucEv, 0};
+static XeDiagEv gDgDsEv[512];   // catpatch: direct submission (one record per armed job: its own ring, so it cannot
+static XeDiagRing gDgDs = {0, 511, gDgDsEv, 0};   // push the scheduling and TLB records out)
+static constexpr uint32_t kDgTlbDoneN = 1024;
+static XeDiagTlbDone gDgTlbDone[kDgTlbDoneN];   // the primary GuC's TLB_INVALIDATION_DONE times (G2H reader)
+static uint64_t gDgErrNs[kMaxGucIds];           // primary GT: when the last CAT / CONTEXT_RESET of a guc_id arrived
+static uint32_t gDgErrAct[kMaxGucIds], gDgErrType[kMaxGucIds];   // its action (0x6000 / 0x1008) and CAT type
+static volatile uint64_t gDgLastErrNs;          // the last one of any guc_id
+static volatile uint32_t gDgLastErrGuc;
+static volatile uint64_t gDgHeavyNs, gDgGgttNs;   // the last HEAVY PPGTT and the last GGTT invalidation issued (gTlbLock)
+static volatile uint32_t gDgHeavySeq, gDgGgttSeq;
+// What the next SLPC min/max is sent for (kDgSlpc*; gDevLock, as every caller of slpcSet): set before, cleared after
+static struct { uint32_t cause; uint64_t a, b, x; } gDgSlpcWhy;
+static void dgPut(XeDiagRing &r, uint16_t kind, uint16_t flags, uint64_t a, uint64_t b, uint64_t x, uint32_t c,
+	uint32_t d, uint32_t e, uint64_t ns = 0) {
+	const XeDiagEv v = {ns ? ns : nowNs(), a, b, x, c, d, e, proc_selfpid(), kind, flags, 0};
+	xeDiagPut(r, v);
+}
+// A TLB invalidation as it goes to the GuC(s) (gTlbLock: records and seqnos in the same order)
+static void dgTlb(uint32_t seq, uint32_t op, uint32_t asid, uint64_t start, uint64_t len, bool sent, bool media) {
+	const uint64_t ns = nowNs();
+	dgPut(gDgTlb, kDgTlb, (uint16_t)((sent ? 1 : 0) | (media ? 2 : 0)), start, len, 0, seq, asid, op, ns);
+	if ((op & 0xff) == 3) {
+		gDgGgttNs = ns;
+		gDgGgttSeq = seq;
+	} else if (!(op >> 8 & 0xf)) {
+		gDgHeavyNs = ns;
+		gDgHeavySeq = seq;
+	}
+}
+// catdiag: the H2Gs of a context's scheduling (IntelXe::ctSend, with that GuC's H2G lock held; returns at once for the
+// others, SCHED_CONTEXT of every submission included)
+void xeDiagH2g(uint32_t gt, const uint32_t *a, uint32_t len) {
+	const uint32_t act = a[0] & 0xffff;
+	uint32_t id;
+	switch (act) {
+		case 0x1001: case 0x4503: case 0x100b:   // SCHED_CONTEXT_MODE_SET, DEREGISTER_CONTEXT, UPDATE_CONTEXT_POLICIES
+			id = len > 1 ? a[1] : ~0u;
+			break;
+		case 0x4502: case 0x4601:   // REGISTER_CONTEXT(_MULTI_LRC) {flags, guc_id, ...}
+			id = len > 2 ? a[2] : ~0u;
+			break;
+		default:
+			return;
+	}
+	dgPut(gDgGuc, kDgH2g, (uint16_t)(gt ? 1 : 0), 0, 0, 0, act, id, act == 0x1001 && len > 2 ? a[2] : 0);
 }
 
 // Every waiter sleeps on one generation counter; anything that may complete a wait bumps it (interrupt, G2H, syncobj
@@ -243,7 +332,7 @@ static void g2hLog(const char *fmt, ...) {
 	vsnprintf(line, sizeof(line), fmt, ap);
 	va_end(ap);
 	IOLockLock(gSayLock);
-	if (gG2hLen >= 3500) gG2hLen = 0;
+	if (gG2hLen >= sizeof(gG2hLog) - 600) gG2hLen = 0;   // catdiag: 64 KB (was 4 KB, wrapped at 3500)
 	gG2hLen += (uint32_t)snprintf(gG2hLog + gG2hLen, sizeof(gG2hLog) - gG2hLen, "%s", line);
 	IOLockUnlock(gSayLock);
 	LOG("%s", line);
@@ -695,6 +784,21 @@ static bool vramAllocBo(XeBo *bo, uint64_t size, bool visible, bool contiguous =
 }
 
 static bool vramDeferUntil(VBlock *blocks, bool hi, const XeFence &f);   // after deferAdd
+// catdiag: a BO freed with its clear pending: its clear's record is marked (the timeline prints it) and the free
+// recorded with the time the clear was queued
+static void dgClrFreed(const XeBo *bo, uint64_t dpa, bool deferred) {
+	const XeFence &f = bo->clear;
+	const uint32_t head = xeDiagHead(gDgClr), old = xeDiagOldest(gDgClr, head);
+	uint64_t subNs = 0;
+	XeDiagEv e;
+	for (uint32_t i = head; i > old; i--)
+		if (xeDiagGet(gDgClr, i - 1, &e) && e.kind == kDgClrSub && e.c == f.slot && e.d == f.seqno && e.e == f.gen) {
+			subNs = e.ns;
+			__atomic_fetch_or(&gDgClr.ev[(i - 1) & gDgClr.mask].flags, (uint16_t)2, __ATOMIC_RELAXED);
+			break;
+		}
+	dgPut(gDgClr, kDgClrFree, deferred ? 1 : 0, dpa, bo->size, subNs, f.slot, f.seqno, f.gen);
+}
 static uint32_t gVramClearHeld;   // BOs whose VRAM was kept until its clear landed (gResLock)
 // tlblite: a BO's blocks go back to the buddy only once the copy-engine clear of its fresh VRAM (bo->clear, queued at
 // GEM_CREATE on the migrate queue) has landed: until then they become a deferred kDefVram entry that waits for that
@@ -706,7 +810,9 @@ static uint32_t gVramClearHeld;   // BOs whose VRAM was kept until its clear lan
 static void vramFree(XeBo *bo) {
 	uint64_t total = 0;
 	if (bo->blocks && !fenceSignaled(bo->clear)) {
+		const uint64_t dpa = bo->blocks->off;   // catdiag
 		const bool deferred = vramDeferUntil(bo->blocks, bo->hi, bo->clear);
+		dgClrFreed(bo, dpa, deferred);   // catdiag
 		IOLockLock(gResLock);
 		const uint32_t n = ++gVramClearHeld;
 		IOLockUnlock(gResLock);
@@ -1193,6 +1299,8 @@ static uint32_t mhzOf(uint32_t raw) { return (raw * 50 + 1) / 3; }
 void IntelXe::slpcSet(uint32_t id, uint32_t value) {
 	uint32_t set[4] = {0x3003, 6u << 8 | 2, id, value};   // SLPC_EVENT(PARAMETER_SET, 2)
 	ctSend(set, 4);
+	if (id == 6 || id == 7)   // catdiag: GLOBAL_MIN / GLOBAL_MAX_GT_UNSLICE_FREQ_MHZ, and what asked for it
+		dgPut(gDgMisc, kDgSlpc, 0, gDgSlpcWhy.a, gDgSlpcWhy.b, gDgSlpcWhy.x, id, value, gDgSlpcWhy.cause);
 }
 
 // slpcboost (xe_slpcboost.h): the lease, the GT's limits as slpcParams last read them (MHz) and the timer. gDevLock.
@@ -1246,8 +1354,10 @@ void IntelXe::slpcParams() {
 	gSlpcRpe = rpe;
 	const XeSlpcBounds b = slpcBounds();
 	const uint32_t max = xeSlpcCeiling(b), min = xeBoostEffectiveMin(gBoost, b, nowNs());
+	gDgSlpcWhy = {kDgSlpcParams, 0, 0, 0};   // catdiag
 	slpcSet(7, max);
 	const uint32_t ignoreEff = slpcMinSet(min, rpe);
+	gDgSlpcWhy = {};
 	gBoost.sentMhz = min;
 	gBoost.sentMaxMhz = max;
 	slpcSet(26, (uint32_t)gSlpcStrategy);
@@ -1268,7 +1378,11 @@ static void boostSync(uint64_t now) {
 	const XeSlpcBounds b = slpcBounds();
 	if (const uint32_t m = xeBoostToSend(gBoost, b, now)) {
 		if (boostReady()) {
+			// catdiag: the leases behind it (slpc_boost's, the display's plain one, dispadapt's step)
+			gDgSlpcWhy = {kDgSlpcBoost, (uint64_t)gBoost.askedMhz << 32 | gBoost.disp.mhz,
+				(uint64_t)gBoost.disp.a.mhz << 32 | gBoost.disp.a.step, gBoost.disp.a.cfg.nSteps};
 			gDev->slpcMinSet(m, gSlpcRpe);
+			gDgSlpcWhy = {};
 			gBoost.sentMhz = m;
 			gBoost.sends++;
 		} else if (!gDev || !gDev->up || gWedged || !gSlpcUp) {
@@ -1330,7 +1444,9 @@ int xeSlpcKnobWrite(bool isMax, int mhz) {
 		xeBoostExpire(gBoost, now);
 		if (boostReady()) {
 			if (const uint32_t max = xeSlpcMaxToSend(gBoost, slpcBounds())) {
+				gDgSlpcWhy = {kDgSlpcKnob, 0, 0, 0};   // catdiag
 				gDev->slpcSet(7, max);   // SLPC_PARAM_GLOBAL_MAX_GT_UNSLICE_FREQ_MHZ (pc_set_max_freq)
+				gDgSlpcWhy = {};
 				gBoost.sentMaxMhz = max;
 				gBoost.maxSends++;
 			}
@@ -1759,7 +1875,9 @@ int IntelXe::slpcStep() {
 			ctSend(unset, 3);
 			say("SLPC param %d unset\n", gSlpcParamId);
 		} else {
+			gDgSlpcWhy = {kDgSlpcStep17, 0, 0, 0};   // catdiag
 			slpcSet((uint32_t)gSlpcParamId, (uint32_t)gSlpcParamVal);
+			gDgSlpcWhy = {};
 			say("SLPC param %d = %d\n", gSlpcParamId, gSlpcParamVal);
 		}
 	}
@@ -1913,6 +2031,7 @@ int IntelXe::bringUp() {
 	if (!bar2) bar2 = pci->mapDeviceMemoryWithRegister(0x18, kIOMapWriteCombineCache);
 	if (!bar2) return ENXIO;
 	if (!forcewake(true)) return ETIMEDOUT;
+	gWmtpFused = rd(kXeFuse4) & kXeCfegWmtpDisable;   // catpatch (xe_gt.c has_wmtp_disabled)
 	vramEnd = vramUsableEnd();
 	// rb7j: the GuC's UM queues at the top stay out of the BO allocator (set here too, in case no full GuC load came
 	// first; the GuC loads that follow use the same range)
@@ -2042,12 +2161,14 @@ void IntelXe::gucPollGt(uint32_t gt) {
 				case 0x7001:   // TLB_INVALIDATION_DONE {seqno}: completions arrive in order (xe_tlb_inval_done_handler)
 					if ((int32_t)(d0 - (gt ? mTlbDone : tlbDone)) > 0) {
 						if (!gt) costTlbDone(d0);   // rb8cost: issue to TLB_INVALIDATION_DONE
+						if (!gt) xeDiagTlbDoneMark(gDgTlbDone, kDgTlbDoneN, tlbDone, d0, nowNs());   // catdiag
 						(gt ? mTlbDone : tlbDone) = d0;
 						xeTlbWordPublish();   // tlbinring: jobs waiting in the ring go on without the worker
 					}
 					wake = kick = true;
 					break;
 				case 0x1002:   // SCHED_CONTEXT_MODE_DONE {guc_id, runnable}: only a disable is waited for
+					dgPut(gDgGuc, kDgG2h, (uint16_t)g, 0, 0, 0, action, d0, d1);   // catdiag
 					if (d0 < kMaxGucIds && !d1) {
 						gGucState[g][d0] |= kSchedOff;
 						if (gTdrWait[g][d0]) watch = true;   // the job watchdog waits for it
@@ -2056,12 +2177,25 @@ void IntelXe::gucPollGt(uint32_t gt) {
 					wake = true;
 					break;
 				case 0x4600:   // DEREGISTER_CONTEXT_DONE {guc_id}
+					dgPut(gDgGuc, kDgG2h, (uint16_t)g, 0, 0, 0, action, d0, d1);   // catdiag
 					if (d0 < kMaxGucIds) gGucState[g][d0] |= kDeregDone;
 					wake = true;
 					break;
 				case 0x1008:   // CONTEXT_RESET_NOTIFICATION {guc_id}
 				case 0x6000:   // NOTIFY_MEMORY_CAT_ERROR {guc_id, type}
 					if (action == 0x6000) gRecSt.catErrors++;
+					{   // catdiag: when it arrived, for the dump's timeline (diagTimeline)
+						const uint64_t now = nowNs();
+						const uint32_t catType = action == 0x6000 && len > 3 ? d1 : 0xdeadbeefu;
+						dgPut(gDgGuc, kDgG2h, (uint16_t)g, 0, 0, 0, action, d0, catType, now);
+						if (!gt && d0 < kMaxGucIds) {
+							gDgErrAct[d0] = action;
+							gDgErrType[d0] = catType;
+							gDgErrNs[d0] = now;
+							gDgLastErrGuc = d0;
+							gDgLastErrNs = now;
+						}
+					}
 					// The GuC stopped that context: as xe_guc_exec_queue_reset_trigger_cleanup, the submit worker takes
 					// the queue off the engine and the watchdog bans it once the GuC confirms (queueKickOff): what it had
 					// pending completes, waiters return and Mesa reads the ban as a lost device.
@@ -2086,6 +2220,7 @@ void IntelXe::gucPollGt(uint32_t gt) {
 					}
 					break;
 				case 0x1009:   // ENGINE_FAILURE_NOTIFICATION {guc_class, instance, reason}
+					dgPut(gDgGuc, kDgG2h, (uint16_t)g, 0, 0, 0, action, d0, d1);   // catdiag
 					// xe_guc_exec_queue_reset_failure_handler: the GuC could not reset the engine -> xe_gt_reset_async
 					g2hLog("G2H%s ENGINE_FAILURE class %u instance %u reason 0x%x\n", gt ? " media" : "", d0, d1,
 						len > 4 ? cmds[(head + 4) % size] : 0);
@@ -2215,6 +2350,7 @@ static uint32_t tlbInvalidateIssue(bool lite = false) {
 	// reset with it, so its TLBs are still invalidated.
 	if (!gResetting) gDev->guc(a, 3);
 	if (gDev->mediaOn()) gDev->guc(a, 3, MEDIA_GT_GSI_OFFSET);
+	dgTlb(seq, a[2], 0, 0, 0, !gResetting, gDev->mediaOn());   // catdiag
 	IOLockUnlock(gTlbLock);
 	gStats.tlbInvals++;
 	return seq;
@@ -2228,6 +2364,24 @@ int gRangeInval = 1;
 // does for a VM with scratch pages (xe_vm.c: vm->batch_invalidate_tlb for XE_VM_FLAG_SCRATCH_PAGE; xe_sched_job_arm hands it
 // to the ring ops). 0 (default): only the first batch of a queue after the VM's page tables changed (rb7j and before).
 int gTlbEveryBatch = 0;
+// catpatch: debug.intelxe.gpgpu_preempt (xe_preempt.h): 0 writes nothing; 1-3 set CS_CHICKEN1's GPGPU
+// preemption level (mid-thread, thread-group, command) by an LRI in the ring before every batch of a user render queue
+// (jobPre). gWmtpFused: XEHP_FUSE4 CFEG_WMTP_DISABLE, read at bring-up (xe_gt.c has_wmtp_disabled).
+// Default 2 (thread-group), 7 Dec 2026: with the hardware's mid-thread level a GPGPU walker switched out for another
+// render context (WindowServer) needs a system routine (STATE_SIP), and neither ANV nor IntelXe provides one; the EUs then
+// fetched from the shader heap base + 256 MB (0x210000000, unbound) and the GuC reported MEMORY_CAT_ERROR. On the B580:
+// first Geekbench 7 OpenCL run after boot, level 0: CAT in 4 of 5 boots (about 17 of 19 before); levels 2 and 3: 0 of 6.
+// Linux keeps the platform default unless WMTP is fused off, where it sets thread-group (xe_hw_engine.c
+// DISABLE_WMTP_ON_UNSUPPORTED_HW); its userspace that uses mid-thread provides the SIP.
+int gGpgpuPreempt = 2;
+int xeGpgpuPreemptSet(int v) {
+	if (!xeGpgpuKnobOk(v, gWmtpFused)) return EINVAL;
+	IOLockLock(gSchedLock);
+	gGpgpuPreempt = v;
+	IOLockUnlock(gSchedLock);
+	g2hLog("catpatch: gpgpu_preempt = %d (%s)%s\n", v, xeGpgpuName(v), v ? ", from the next render batch on" : ": nothing written from now on");
+	return 0;
+}
 static uint32_t tlbInvalidateRange(uint32_t asid, uint64_t start, uint64_t end, bool lite = false) {
 	uint32_t lg = 0;
 	if (!gRangeInval || !xeTlbInvalRange(start, end, &start, &lg)) return tlbInvalidateIssue(lite);   // xe_tlbinval.h
@@ -2240,6 +2394,7 @@ static uint32_t tlbInvalidateRange(uint32_t asid, uint64_t start, uint64_t end, 
 	uint32_t a[7] = {0x7000, seq, 1u | tlbOpBits(lite), asid, (uint32_t)start, (uint32_t)(start >> 32), lg - 12};
 	if (!gResetting) gDev->guc(a, 7);   // as tlbInvalidateIssue
 	if (gDev->mediaOn()) gDev->guc(a, 7, MEDIA_GT_GSI_OFFSET);
+	dgTlb(seq, a[2], asid, start, 1ull << lg, !gResetting, gDev->mediaOn());   // catdiag
 	IOLockUnlock(gTlbLock);
 	gStats.tlbInvals++;
 	gStats.tlbRanged++;
@@ -2306,10 +2461,14 @@ uint32_t xeGgttInvalidate(uint32_t gt) {
 	if (!viaGuc) {
 		gDev->ggttInvalidateMmio(gt);
 		gGgttSt.mmio++;
+		dgPut(gDgMisc, kDgGgttMmio, 0, 0, 0, 0, gt, 0, 0);   // catdiag
 		return 0;
 	}
 	const bool media = gDev->mediaOn();
-	if (gt && !media) gDev->ggttInvalidateMmio(gt);   // a media GT whose GuC is being loaded: its MMIO path
+	if (gt && !media) {
+		gDev->ggttInvalidateMmio(gt);   // a media GT whose GuC is being loaded: its MMIO path
+		dgPut(gDgMisc, kDgGgttMmio, 0, 0, 0, 0, gt, 0, 0);   // catdiag
+	}
 	gTlbIssueNs = nowNs();
 	IOLockLock(gTlbLock);
 	const uint32_t seq = ++gTlbSeq;
@@ -2318,10 +2477,12 @@ uint32_t xeGgttInvalidate(uint32_t gt) {
 	uint32_t a[3] = {0x7000, seq, xeTlbInvalOp(kXeTlbInvalGuc)};   // XE_GUC_ACTION_TLB_INVALIDATION, the GGTT
 	const int err = gDev->guc(a, 3);
 	if (media) gDev->guc(a, 3, MEDIA_GT_GSI_OFFSET);
+	dgTlb(seq, a[2], 0, 0, 0, !err, media);   // catdiag
 	IOLockUnlock(gTlbLock);
 	if (err) {   // the H2G did not go out: the MMIO path for this one; a later completion covers the seqno
 		gDev->ggttInvalidateMmio(0);
 		gGgttSt.mmio++;
+		dgPut(gDgMisc, kDgGgttMmio, 0, 0, 0, 0, 0, 0, 0);   // catdiag
 		return 0;
 	}
 	gGgttSt.guc++;
@@ -2668,7 +2829,11 @@ static void deferReap() {
 		for (uint32_t i = 0; i < n; i++) {
 			if (ready[i].kind == kDefVm) vmFreeNow(static_cast<XeVm *>(ready[i].obj));
 			else if (ready[i].kind == kDefPt) ptTreeFree(static_cast<PtNode *>(ready[i].obj));
-			else if (ready[i].kind == kDefVram) vramListFree(static_cast<VramList *>(ready[i].obj));
+			else if (ready[i].kind == kDefVram) {
+				auto *l = static_cast<VramList *>(ready[i].obj);
+				if (ready[i].noTlb) dgPut(gDgClr, kDgClrBack, 0, l->blocks ? l->blocks->off : 0, 0, 0, 0, 0, 0);   // catdiag
+				vramListFree(l);
+			}
 			else if (ready[i].kind == kDefSys) sysListFree(static_cast<SysList *>(ready[i].obj));
 			else boPut(static_cast<XeBo *>(ready[i].obj));
 		}
@@ -3476,9 +3641,21 @@ static int queueCreate(XeVm *vm, uint16_t cls, uint16_t inst, XeQueue **out, con
 	}
 	auto *ring = reinterpret_cast<uint32_t *>(l);
 	auto *regs = reinterpret_cast<uint32_t *>(l + ringSize + 0x1000);
-	lrcSetOffsets(regs, eng->drmClass == 0 ? xe2_rcs_offsets : eng->drmClass == 1 ? xe2_bcs_offsets : xe2_xcs_offsets,
-		eng->base);
-	regs[CTX_CONTEXT_CONTROL] = (1u << 3 | 1u) << 16 | (1u << 3 | 1u);
+	// waaudit: debug.intelxe.default_lrc 1 = a render context starts as a copy of the golden one (xe_lrc_ctx_init with
+	// gt->default_lrc[class]: PPHWSP zero, the rest copied, no set_offsets), restored at its first switch-in; it then
+	// carries the context workarounds and Wa_14019789679's SVG instruction headers (xe_waaudit.h). 0: an empty image
+	// with the engine-state restore inhibited, as before.
+	const bool fromDefault = gDefaultLrc == 1 && eng->drmClass == 0 && !eng->gt && gGoldenOk[0] &&
+		q->lrcLen >= ringSize + eng->lrcSize;
+	if (fromDefault) {
+		memcpy(l + ringSize + 0x1000, gDev->miscBytes() + goldenRcsOff + 0x1000, eng->lrcSize - 0x1000);
+		xeLrcFromDefault(regs);
+		gStats.lrcFromDefault++;
+	} else {
+		lrcSetOffsets(regs, eng->drmClass == 0 ? xe2_rcs_offsets : eng->drmClass == 1 ? xe2_bcs_offsets : xe2_xcs_offsets,
+			eng->base);
+		regs[CTX_CONTEXT_CONTROL] = kXeCtxCtrlEmpty;
+	}
 	regs[CTX_RING_START] = q->lrcGgtt;
 	regs[CTX_RING_CTL] = (ringSize - 0x1000) | 1;
 	regs[CTX_PDP0_UDW] = (uint32_t)(pdeOf(vm->root) >> 32);
@@ -3510,6 +3687,14 @@ static int queueCreate(XeVm *vm, uint16_t cls, uint16_t inst, XeQueue **out, con
 			ring[n++] = 0x7304;                  // COMMON_SLICE_CHICKEN3
 			ring[n++] = (1u << 13) * 0x10001;    // DISABLE_STATE_CACHE_PERF_FIX (masked)
 		}
+	}
+	// waaudit: lrc_setup DISABLE_WMTP_ON_UNSUPPORTED_HW (xe_hw_engine.c:361-367, in the default LRC of render and
+	// compute when XEHP_FUSE4 CFEG_WMTP_DISABLE is set): CS_CHICKEN1(base) GPGPU preemption at thread-group level. Here in
+	// the ring prologue like the other context workarounds (debug.intelxe.wa_skip bit 1 leaves it out).
+	if (!((uint32_t)gWaSkip & kXeWaSkipWmtpLrc) && xeWmtpLrc({gXePlat->graphicsVerx100, 0, eng->gt != 0}, eng->drmClass, gFuse4)) {
+		ring[n++] = MI_LOAD_REGISTER_IMM | MI_LRI_NUM_REGS(1);
+		ring[n++] = eng->base + kXeCsChicken1;
+		ring[n++] = kXeCsChicken1WmtpVal;
 	}
 	if (n & 1) ring[n++] = MI_NOOP;
 	q->tail = n * 4;
@@ -3670,8 +3855,10 @@ static uint32_t dsTlbWordG();
 // preparser-disabled part before the invalidating PIPE_CONTROL / MI_FLUSH_DW, so nothing after it (the TLB flush, the
 // start seqno, the batch and its prefetch, the post-job part) runs before those invalidations have completed. 5 dwords:
 // render/compute with job timing and a batch is then 32 dwords, a direct-submission stub's size (kDsStubBytes).
+// catpatch: preemptLri false (a direct-submission stub, which has room for 32 dwords only): no CS_CHICKEN1 write
+// (debug.intelxe.gpgpu_preempt then applies from the queue's next normal-path job).
 static uint32_t jobPre(const XeQueue *q, uint64_t batch, uint32_t seq, bool flush, uint32_t jt, uint32_t *dw, uint32_t n,
-	uint32_t tlbWait = 0) {
+	uint32_t tlbWait = 0, bool preemptLri = true) {
 	const uint32_t seqAddr = seqnoG + q->slot * kSlotBytes;
 	const bool rc = q->eng->drmClass == 0 || q->eng->drmClass == 4, compute = q->eng->drmClass == 4;
 	if (jt) jtSrm(dw, n, jt);
@@ -3682,6 +3869,11 @@ static uint32_t jobPre(const XeQueue *q, uint64_t batch, uint32_t seq, bool flus
 			PC_STORE_INDEX | PC_CS_STALL | (flush ? PC_TLB_INV : 0);
 		if (compute) f1 &= ~PC_3D_ENGINE;
 		n = pipeControl(dw, n, f1 & PC_VF_INV ? PC0_L3_RO_INV : 0, f1, 0x34 * 4, 0);
+		// catpatch: the GPGPU preemption level, with the command streamer stalled by the PIPE_CONTROL above (3 dwords)
+		if (preemptLri && gGpgpuPreempt && !compute && !q->kernel) {
+			n = xeGpgpuLri(dw, n, gGpgpuPreempt);
+			gGpgpuLris++;
+		}
 		dw[n++] = MI_INSTR(0x5) | 1u << 8;       // preparser enable
 	} else if (flush || tlbWait) {
 		dw[n++] = MI_INSTR(0x5) | 1u << 8 | 1;
@@ -3958,13 +4150,27 @@ void xeTlbWordPublish() {
 		}
 }
 
-// The mailbox, out of the CPU cache (the semaphore polls memory) after everything written before it. dswmb: first
-// xe_device_wmb (sfence + posted MMIO write), so that writes into VRAM through the BAR (the job's batch and descriptors,
-// write-combined) reach the device before the mailbox releases the job, as Linux orders the ring contents its migration
-// ULLS semaphore releases (xe_lrc.c: the xe_device_wmb at the end of xe_lrc_write_ring, then the semaphore write and
-// another xe_device_wmb). WAS clflush + mfence of the mailbox only: ordered for system memory, not for posted BAR writes.
+// The mailbox, out of the CPU cache (the semaphore polls memory) after everything written before it.
+// dswmb (f05c175, in rc018b/rc018c always) and catpatch's knob, debug.intelxe.ds_wmb: 1 (default, rc018c's behaviour)
+// first runs xe_device_wmb (sfence + a posted MMIO write, IntelXe::deviceWmb), so writes into VRAM through the
+// write-combined BAR made before the job was released (its batch and descriptors) reach the device before the mailbox
+// does, as Linux orders what its migration ULLS semaphore releases (xe_lrc.c xe_lrc_write_ring ends with xe_device_wmb;
+// the semaphore write is followed by another xe_device_wmb; xe_device.c xe_device_wmb: wmb() + a VF_CAP_REG write on
+// dGFX). 0 (A/B only, the behaviour before dswmb, 0.1.7 and earlier): clflush + mfence of the system-memory mailbox only.
+// 2 (not Linux): deviceWmb, then a read of the same register. The mailbox is in system memory, which the GPU reads by
+// DMA, so a posted MMIO write orders nothing against that read (Linux's ULLS semaphore lives in the LRC); a non-posted
+// read completes only after the earlier posted BAR writes have reached the device (PCIe: a completion does not pass
+// posted writes), so the mailbox is written after the batch is in VRAM. About a microsecond per direct job. Linux uses
+// the same read as a barrier before a GGTT invalidation (xe_ggtt.c xe_ggtt_invalidate: "blindly do a mmio read").
+// Read at every mailbox write, so it acts at once.
+int gDsWmb = 1;
+static uint64_t gDsWmbN;   // mailbox writes that ran it
 static void dsMboxSet(const XeQueue *q, uint32_t v) {
-	gDev->deviceWmb();
+	if (gDsWmb) {
+		gDev->deviceWmb();
+		if (gDsWmb >= 2) (void)gDev->mmio(0x1901f8);   // VF_CAP_REG, the register deviceWmb writes
+		gDsWmbN++;
+	}
 	volatile uint32_t *m = dsCpu(dsMboxG(q));
 	*m = v;
 	flushRange(const_cast<uint32_t *>(m), 4);
@@ -3978,7 +4184,7 @@ static void dsStubWrite(const XeQueue *q, uint32_t s, uint64_t batch, bool flush
 	uint32_t tlbWait = 0) {
 	uint32_t *p = dsCpu(dsStubG(q, s));
 	uint32_t n = 0;
-	if (!noop) n = jobPre(q, batch, s, flush, jobTimeAddr(q), p, 0, tlbWait);
+	if (!noop) n = jobPre(q, batch, s, flush, jobTimeAddr(q), p, 0, tlbWait, false);   // catpatch: no LRI in a stub
 	if (noop || !batch) p[n++] = MI_BATCH_BUFFER_END;
 	flushRange(p, n * 4);
 	uint32_t *pp = dsCpu(dsPostG(q, s));
@@ -4047,12 +4253,15 @@ static void dsExit(XeQueue *q, uint32_t *why) {
 		// the fences right whatever seqno the slot stores)
 		dsStubWrite(q, q->submitted + 1, 0, false, true);
 		dsMboxSet(q, q->submitted + 1);
+		dgPut(gDgDs, kDgDsExit, 0, q->submitted + 1, 0, 3, q->gucId, q->submitted + 1, q->dsEntry);   // catpatch
 		queueBan(q);
 		return;
 	}
 	const uint32_t s = q->submitted + 1;
 	dsStubWrite(q, s, 0, false, true);
 	dsMboxSet(q, s);
+	dgPut(gDgDs, kDgDsExit, 0, s, 0, why == &gStats.dsIdleExits ? 0 : why == &gStats.dsContendExits ? 1 : 2, q->gucId, s,
+		q->dsEntry);   // catpatch
 	q->submitted = q->seqno = s;
 	if (gJobTimeoutMs > 0) watchArm();
 	dsDisarm(q);
@@ -4080,6 +4289,7 @@ static bool dsSubmit(XeQueue *q, uint64_t batch, uint32_t seq, const XeUfence *u
 	}
 	jtSubmit(q, seq);
 	dsMboxSet(q, seq);   // the job starts: the latency path ends here
+	dgPut(gDgDs, kDgDsSubmit, (uint16_t)((flush ? 1 : 0) | (gDsWmb ? 2 : 0)), seq, batch, 0, q->gucId, seq, q->dsEntry);   // catpatch
 	q->submitted = seq;
 	if (gJobTimeoutMs > 0) watchArm();
 	gStats.dsSubmits++;
@@ -4093,6 +4303,7 @@ static bool dsSubmit(XeQueue *q, uint64_t batch, uint32_t seq, const XeUfence *u
 		!dsRoom(q, m, done)) {
 		dsDisarm(q);
 		gStats.dsOtherExits++;
+		dgPut(gDgDs, kDgDsExit, 0, 0, 0, 4, q->gucId, seq, q->dsEntry);   // catpatch: left with job seq (no slot after it)
 		return true;
 	}
 	ringCopy(q, sdw, m);
@@ -4140,6 +4351,7 @@ static bool dsEnter(XeQueue *q, const uint32_t *dw, uint32_t n, uint32_t seq, ui
 	q->dsArmed = true;
 	gDsQ = q;
 	gStats.dsArms++;
+	dgPut(gDgDs, kDgDsArm, (uint16_t)(gDsWmb ? 2 : 0), seq, 0, 0, q->gucId, seq, q->dsEntry);   // catpatch
 	uint64_t deadline;
 	nanoseconds_to_absolutetime(now + idle, &deadline);
 	thread_call_enter_delayed(gDsCall, deadline);
@@ -4238,7 +4450,8 @@ static bool queueEmitEx(XeQueue *q, uint64_t batch, const uint32_t *inl, uint32_
 }
 
 static bool queueEmit(XeQueue *q, uint64_t batch, uint32_t seq, const XeUfence *uf = nullptr, uint32_t tlbWait = 0) {
-	uint32_t dw[64];   // jobDwords: at most 55 (render with job timing and a user fence), 60 with a TLB wait (tlbinring)
+	uint32_t dw[64];   // jobDwords: at most 55 (render with job timing and a user fence), 60 with a TLB wait (tlbinring),
+	                   // 62 with catpatch's CS_CHICKEN1 LRI (35 + 27, user render queues only)
 	return queueEmitEx(q, batch, nullptr, 0, seq, dw, uf, tlbWait);
 }
 
@@ -4708,7 +4921,315 @@ static void ptVerifyDump(const XeVm *vm) {
 	g2hLog("  tables: %u checked%s, %u entries differ from the shadow\n", pages, pages >= 256 ? " (limit)" : "", diffs);
 }
 
+// ─── catdiag: the timeline around the error (the rings near gG2hLog; xe_catdiag.h) ───────────────────────────────────
+// The reference: when the CAT / CONTEXT_RESET G2H of fq's guc_id arrived (primary GT), else the last one of any guc_id,
+// either if less than 30 s ago; else now. Printed: the records from 50 ms before it to 50 ms after it (the dump runs a
+// little after the error), and of the scheduling H2Gs/G2Hs the last 8 and fq's last 6 whenever they were; clears only
+// for BOs freed before theirs landed (the others are counted). At most kDgMaxLines records, the newest kept. A dump
+// within 2 s of the last one prints only records newer than those it printed (a burst of errors: the first dump's
+// context stays in the 64 KB log). Lines are "  tl <time relative to the reference> <event>". Reads only: no wait, no
+// fault, no allocation (the queue names: gSchedLock, as the dump's callers hold it).
+static constexpr uint64_t kDgBeforeNs = 50000000ull, kDgAfterNs = 50000000ull, kDgRecentNs = 30000000000ull;
+static constexpr uint32_t kDgMaxLines = 64;
+static uint64_t gDgPrintedNs, gDgPrintedAt;   // the newest record the last timeline printed, and when it ran (gSchedLock)
+
+static const char *dgQueueName(uint32_t g, uint32_t id) {
+	if (g > 1 || id >= kMaxGucIds) return "?";
+	const XeQueue *q = gQueueByGuc[g][id];
+	if (!q) return "-";
+	if (isBindQ(q)) return "bind";
+	return q->kernel ? "kernel" : q->name;
+}
+// The process of a queue on a VM with that ASID (the first found; 8 cached per dump)
+struct DgAsidCache { uint32_t asid[8]; const char *name[8]; uint32_t n; };
+static const char *dgAsidName(DgAsidCache &c, uint32_t asid) {
+	for (uint32_t i = 0; i < c.n; i++)
+		if (c.asid[i] == asid) return c.name[i];
+	const char *who = "no queue";
+	for (uint32_t k = 0; k < kMaxGucIds; k++) {
+		const XeQueue *q = gQueueByGuc[0][k];
+		if (q && !isBindQ(q) && q->vm && q->vm->asid == asid) {
+			who = q->kernel ? "kernel" : q->name;
+			break;
+		}
+	}
+	c.asid[c.n % 8] = asid;
+	c.name[c.n % 8] = who;
+	c.n++;
+	return who;
+}
+static const char *dgRel(uint64_t t, uint64_t ref, char *b, size_t n) {
+	if (!t) snprintf(b, n, "never");
+	else snprintf(b, n, "%+lldus", (long long)xeDiagRelUs(t, ref));
+	return b;
+}
+static const char *dgH2gName(uint32_t act, uint32_t runnable) {
+	switch (act) {
+		case 0x1001: return runnable ? "schedule enable" : "schedule disable";
+		case 0x4502: return "register context";
+		case 0x4601: return "register context (multi-LRC)";
+		case 0x4503: return "deregister context";
+		case 0x100b: return "context policies";
+		default: return "?";
+	}
+}
+static void dgPrint(const XeDiagEv &e, uint32_t ring, uint64_t ref, DgAsidCache &ac) {
+	char t[24], u[24];
+	const long long rel = (long long)xeDiagRelUs(e.ns, ref);
+	switch (e.kind) {
+		case kDgTlb: {
+			const uint32_t type = e.e & 0xff;
+			const uint64_t done = xeDiagTlbDoneAt(gDgTlbDone, kDgTlbDoneN, e.c);
+			const char *dn = done ? dgRel(done, ref, u, sizeof(u)) : tlbSeqDone(e.c) ? "yes(no time)" : "PENDING";
+			const char *ns = (e.flags & 1) ? "" : " NOT SENT (GT reset or H2G error)";
+			if (type == 1)
+				g2hLog("  tl %+lldus tlb %u PPGTT %s asid %u (%s) 0x%llx+0x%llx issued %+lldus done %s pid %d%s\n", rel, e.c,
+					xeDiagTlbMode(e.e), e.d, dgAsidName(ac, e.d), e.a, e.b, rel, dn, e.pid, ns);
+			else
+				g2hLog("  tl %+lldus tlb %u %s %s issued %+lldus done %s pid %d%s\n", rel, e.c, xeDiagTlbType(e.e),
+					xeDiagTlbMode(e.e), rel, dn, e.pid, ns);
+			break;
+		}
+		case kDgGgttMmio:
+			g2hLog("  tl %+lldus ggtt invalidation by MMIO, gt %u, pid %d\n", rel, e.c, e.pid);
+			break;
+		case kDgSlpc: {
+			const uint32_t asked = (uint32_t)(e.a >> 32), disp = (uint32_t)e.a, amhz = (uint32_t)(e.b >> 32), step = (uint32_t)e.b;
+			char why[64];
+			switch (e.e) {
+				case kDgSlpcParams: snprintf(why, sizeof(why), "SLPC start (bring-up, GT reset, resume)"); break;
+				case kDgSlpcKnob: snprintf(why, sizeof(why), "slpc_min/slpc_max write"); break;
+				case kDgSlpcStep17: snprintf(why, sizeof(why), "step 17 raw parameter"); break;
+				case kDgSlpcBoost:
+					if (amhz) snprintf(why, sizeof(why), "disp_boost dispadapt step %u/%llu (%u MHz)", step, e.x, amhz);
+					else if (disp) snprintf(why, sizeof(why), "disp_boost lease (%u MHz)", disp);
+					else if (asked) snprintf(why, sizeof(why), "slpc_boost lease (%u MHz)", asked);
+					else snprintf(why, sizeof(why), "lease ended: the floor");
+					break;
+				default: snprintf(why, sizeof(why), "?"); break;
+			}
+			g2hLog("  tl %+lldus slpc %s %u MHz: %s\n", rel, e.c == 6 ? "min" : "max", e.d, why);
+			break;
+		}
+		case kDgClrSub: {
+			const XeFence f = {0, e.c, e.e, e.d};
+			g2hLog("  tl %+lldus clear (MEM_SET) queued: dpa 0x%llx %llu KB, fence slot %u seqno %u (done %u now: %s)\n", rel,
+				e.a, e.b >> 10, e.c, e.d, e.c < kSlots ? seqnoOf(e.c) : 0, fenceSignaled(f) ? "landed" : "NOT landed");
+			break;
+		}
+		case kDgClrFree: {
+			const XeFence f = {0, e.c, e.e, e.d};
+			g2hLog("  tl %+lldus BO %llu KB dpa 0x%llx freed with its clear pending (queued %s, seqno %u, %s now): VRAM %s\n",
+				rel, e.b >> 10, e.a, e.x ? dgRel(e.x, ref, t, sizeof(t)) : "before the ring", e.d,
+				fenceSignaled(f) ? "landed" : "NOT landed", (e.flags & 1) ? "deferred" : "leaked");
+			break;
+		}
+		case kDgClrBack:
+			g2hLog("  tl %+lldus VRAM 0x%llx of a BO freed under its clear back to the buddy (the clear landed)\n", rel, e.a);
+			break;
+		case kDgH2g:
+			g2hLog("  tl %+lldus h2g%s %s guc_id %u (%s)\n", rel, e.flags ? " media" : "", dgH2gName(e.c, e.e), e.d,
+				dgQueueName(e.flags, e.d));
+			break;
+		case kDgG2h:
+			if (e.c == 0x6000)
+				g2hLog("  tl %+lldus g2h%s MEMORY_CAT_ERROR guc_id %u (%s) type 0x%x\n", rel, e.flags ? " media" : "", e.d,
+					dgQueueName(e.flags, e.d), e.e);
+			else if (e.c == 0x1009)
+				g2hLog("  tl %+lldus g2h%s ENGINE_FAILURE class %u instance %u\n", rel, e.flags ? " media" : "", e.d, e.e);
+			else
+				g2hLog("  tl %+lldus g2h%s %s guc_id %u (%s)\n", rel, e.flags ? " media" : "", e.c == 0x1002 ?
+					(e.e ? "SCHED_CONTEXT_MODE_DONE enable" : "SCHED_CONTEXT_MODE_DONE disable") : e.c == 0x4600 ?
+					"DEREGISTER_CONTEXT_DONE" : e.c == 0x1008 ? "CONTEXT_RESET" : "?", e.d, dgQueueName(e.flags, e.d));
+			break;
+		case kDgDsArm: case kDgDsSubmit: case kDgDsExit: {   // catpatch
+			static const char *const why[5] = {"idle", "another queue on the class", "other", "ban", "left with this job"};
+			if (e.kind == kDgDsArm)
+				g2hLog("  tl %+lldus direct: guc_id %u (%s) armed behind job %u, entry %u, mailbox %u\n", rel, e.c,
+					dgQueueName(0, e.c), e.d, e.e, (uint32_t)e.a);
+			else if (e.kind == kDgDsSubmit)
+				g2hLog("  tl %+lldus direct: guc_id %u (%s) job %u released, batch 0x%llx, entry %u, mailbox %u%s%s\n", rel, e.c,
+					dgQueueName(0, e.c), e.d, e.b, e.e, (uint32_t)e.a, (e.flags & 1) ? ", TLB flush" : "",
+					(e.flags & 2) ? ", deviceWmb first" : ", no deviceWmb");
+			else
+				g2hLog("  tl %+lldus direct: guc_id %u (%s) left direct mode at seqno %u (%s), entry %u\n", rel, e.c,
+					dgQueueName(0, e.c), e.d, e.x < 5 ? why[e.x] : "?", e.e);
+			break;
+		}
+		default:
+			g2hLog("  tl %+lldus ring %u kind %u ?\n", rel, ring, e.kind);
+	}
+}
+
+// gucOnly: the scheduling H2Gs/G2Hs alone (the "schedule disable not confirmed" GT reset, seconds after the error)
+static void diagTimeline(const XeQueue *fq, const char *why, bool gucOnly = false) {
+	const uint64_t now = nowNs();
+	const uint32_t g = fq ? gtIdx(fq->eng->gt) : 0, id = fq ? fq->gucId : ~0u;
+	uint64_t ref = now;
+	uint32_t refGuc = ~0u, refAct = 0, refType = 0;
+	if (fq && !g && id < kMaxGucIds && gDgErrNs[id] && now - gDgErrNs[id] < kDgRecentNs) {
+		ref = gDgErrNs[id];
+		refGuc = id;
+	} else if (gDgLastErrNs && now - gDgLastErrNs < kDgRecentNs) {
+		ref = gDgLastErrNs;
+		refGuc = gDgLastErrGuc;
+	}
+	if (refGuc < kMaxGucIds) {
+		refAct = gDgErrAct[refGuc];
+		refType = gDgErrType[refGuc];
+	}
+	const uint64_t lo0 = ref > kDgBeforeNs ? ref - kDgBeforeNs : 0, hi = ref + kDgAfterNs;
+	const bool burst = gDgPrintedAt && now - gDgPrintedAt < 2000000000ull && !gucOnly;
+	const uint64_t lo = burst && gDgPrintedNs >= lo0 ? gDgPrintedNs + 1 : lo0;
+	char a[24], b[24], c[24];
+	if (refGuc < kMaxGucIds)
+		g2hLog("  timeline (%s) vs %s guc_id %u%s%s: %s ms..+%llu ms, now %+lldus; tlb issued %u done %u%s\n", why,
+			refAct == 0x6000 ? "MEMORY_CAT_ERROR" : "CONTEXT_RESET", refGuc, refAct == 0x6000 ? " type " : "",
+			refAct == 0x6000 ? (snprintf(c, sizeof(c), "0x%x", refType), c) : "", lo == lo0 ? "-50" : "(after the last dump)",
+			kDgAfterNs / 1000000, (long long)xeDiagRelUs(now, ref), gTlbSeq, gDev ? gDev->tlbDone : 0,
+			gucOnly ? "; GuC scheduling only" : "");
+	else
+		g2hLog("  timeline (%s) vs now (no CAT / context reset in the last 30 s): -50 ms; tlb issued %u done %u\n", why,
+			gTlbSeq, gDev ? gDev->tlbDone : 0);
+	if (const uint32_t dr = gDgTlb.dropped + gDgMisc.dropped + gDgClr.dropped + gDgGuc.dropped + gDgDs.dropped)
+		g2hLog("  tl records dropped (slot busy): %u (tlb %u, misc %u, clear %u, guc %u, direct %u)\n", dr, gDgTlb.dropped,
+			gDgMisc.dropped, gDgClr.dropped, gDgGuc.dropped, gDgDs.dropped);
+	// the last invalidations before the reference, whatever their age (the morning's event: 641 ms)
+	if (!gucOnly) {
+		uint64_t lastPp = 0;
+		uint32_t lastPpSeq = 0, lastPpOp = 0, in5 = 0, clr = 0;
+		const uint32_t th = xeDiagHead(gDgTlb), to = xeDiagOldest(gDgTlb, th);
+		XeDiagEv e;
+		for (uint32_t i = th; i > to; i--) {
+			if (!xeDiagGet(gDgTlb, i - 1, &e)) break;
+			if (e.ns > ref) continue;
+			if (ref - e.ns <= 5000000ull) in5++;
+			if (!lastPp && (e.e & 0xff) != 3) {
+				lastPp = e.ns;
+				lastPpSeq = e.c;
+				lastPpOp = e.e;
+			}
+			if (lastPp && ref - e.ns > 5000000ull) break;
+		}
+		const uint32_t ch = xeDiagHead(gDgClr);
+		for (uint32_t i = xeDiagFrom(gDgClr, ch, lo0); i != ch; i++)
+			if (xeDiagGet(gDgClr, i, &e) && e.kind == kDgClrSub && e.ns <= hi) clr++;
+		const uint64_t heavy = gDgHeavyNs, ggtt = gDgGgttNs;
+		g2hLog("  tl last: PPGTT before it %s (tlb %u %s), HEAVY PPGTT %s (tlb %u), GGTT %s (tlb %u); %u invals in 5 ms before; "
+			"clears queued in the window %u\n", lastPp ? dgRel(lastPp, ref, a, sizeof(a)) : "older than the ring", lastPpSeq,
+			lastPp ? xeDiagTlbMode(lastPpOp) : "-", dgRel(heavy, ref, b, sizeof(b)), gDgHeavySeq, dgRel(ggtt, ref, c, sizeof(c)),
+			gDgGgttSeq, in5, clr);
+	}
+	// the rings' ranges: from the window's start (the scheduling ring: also its last 8, and fq's last 6) to now
+	const XeDiagRing *rings[5] = {&gDgTlb, &gDgMisc, &gDgClr, &gDgGuc, &gDgDs};   // catpatch: + direct submission
+	uint32_t from[5], to[5];
+	for (uint32_t k = 0; k < 5; k++) {
+		to[k] = xeDiagHead(*rings[k]);
+		from[k] = gucOnly && k != 3 ? to[k] : xeDiagFrom(*rings[k], to[k], lo);
+	}
+	// (not in a burst: the dump before printed them)
+	const uint32_t any8 = burst ? to[3] : xeDiagLastN(gDgGuc, to[3], 8, [](const XeDiagEv &) { return true; });
+	const uint32_t mine6 = burst ? to[3] : xeDiagLastN(gDgGuc, to[3], 6, [&](const XeDiagEv &e) { return e.d == id && e.flags == g; });
+	if ((int32_t)(any8 - from[3]) < 0) from[3] = any8;
+	if ((int32_t)(mine6 - from[3]) < 0) from[3] = mine6;
+	auto keep = [&](const XeDiagEv &e, uint32_t k) {
+		if (k == 3) {   // the scheduling ring's last 8 and fq's last 6, whenever they were
+			const uint32_t i = e.seq - 1;
+			if ((int32_t)(i - any8) >= 0 || ((int32_t)(i - mine6) >= 0 && e.d == id && e.flags == g)) return true;
+		}
+		if (e.ns < lo || e.ns > hi) return false;
+		if (e.kind == kDgClrSub) return (e.flags & 2) != 0;   // only clears of BOs freed before they landed
+		// catpatch: direct-submission releases of the faulting queue only (arms and exits of every queue), within 10 ms
+		// before the error, so they cannot push the other records out of the 64 lines
+		if (e.kind == kDgDsSubmit) return e.c == id && !g && e.ns + 10000000ull >= ref;
+		return true;
+	};
+	XeDiagMerge m;
+	XeDiagEv e;
+	uint32_t k, total = 0;
+	xeDiagMergeInit(m, rings, from, to, 5);
+	while (xeDiagMergeNext(m, &e, &k))
+		if (keep(e, k)) total++;
+	uint32_t skip = total > kDgMaxLines ? total - kDgMaxLines : 0;
+	if (skip) g2hLog("  tl ... %u earlier records not shown (at most %u)\n", skip, kDgMaxLines);
+	DgAsidCache ac = {};
+	uint64_t newest = 0;
+	xeDiagMergeInit(m, rings, from, to, 5);
+	while (xeDiagMergeNext(m, &e, &k)) {
+		if (!keep(e, k)) continue;
+		if (skip) {
+			skip--;
+			continue;
+		}
+		dgPrint(e, k, ref, ac);
+		if (e.ns > newest) newest = e.ns;
+	}
+	if (!gucOnly) {
+		if (newest > gDgPrintedNs) gDgPrintedNs = newest;
+		gDgPrintedAt = now;
+	}
+}
+
+// catpatch: whether q is in direct submission: armed (its ring ends in a slot polling the mailbox), its entry, the
+// mailbox value (the last job released through it), the last seqno of its last stretch, the age of its last direct
+// job; and the device's switches (the q line of the dump has its seqnos). gSchedLock.
+static int dsStateLine(const XeQueue *q, char *b, size_t len) {
+	const uint32_t mbox = gDsMem && q->dsEntry ? *dsCpu(dsMboxG(q)) : 0;
+	return snprintf(b, len, "  direct: on %d, ds_wmb %d (%llu), armed q %d; this q: %s, entry %u, mbox %u, stretch end %u, "
+		"last direct job %lldus ago\n", gDirect, gDsWmb, (unsigned long long)gDsWmbN,
+		gDsQ ? (int)gDsQ->gucId : -1, q->dsArmed ? "ARMED" : "not armed", q->dsEntry, mbox, q->dsEndSeq,
+		q->dsLastNs ? (long long)((nowNs() - q->dsLastNs) / 1000) : -1ll);
+}
+
+// catpatch: one render queue's saved CONTEXT_CONTROL and CS_CHICKEN1 (xe_preempt.h) into b; the image as the context
+// last saved it (a running context's is from its previous switch-out; a queue that never ran has the empty LRC's zeros).
+// A VRAM LRC is read through BAR2: the caller writes the GPU's L2 back first (ctxPreemptL2).
+static int ctxPreemptLine(XeQueue *q, char *b, size_t len, const char *tag) {
+	if (!q->lrcCpu) return snprintf(b, len, "  %s guc %u %s: no LRC mapping\n", tag, q->gucId, q->name);
+	const uint32_t *regs = lrcRegs(q);
+	lrcReadPrep(q, regs, (kXeCtxCsChicken1 + 1) * 4);
+	const uint32_t ctl = regs[kXeCtxContextControl], reg = regs[kXeCtxCsChicken1 - 1], v = regs[kXeCtxCsChicken1];
+	return snprintf(b, len, "  %s guc %u %s seqno %u: CONTEXT_CONTROL 0x%08x%s, CS_CHICKEN1 [0x%x] = 0x%08x: %s\n", tag,
+		q->gucId, q->kernel ? "kernel" : q->name, q->submitted, ctl, ctl & 1 ? " (RESTORE_INHIBIT set)" : "", reg, v,
+		(reg & 0x3ffffu) == kXeCsChicken1Rcs ? xeGpgpuName(xeCtxGpgpuLevel(regs)) : "slot not CS_CHICKEN1 (never saved?)");
+}
+// Whether any user render queue has its LRC in VRAM; then the GPU's L2 is written back (XE2_GLOBAL_INVAL, 1 ms at most)
+// so the BAR reads see the context saves. gSchedLock (the flush polls for up to 1 ms with it held: diagnostics only).
+static void ctxPreemptL2() {
+	bool vram = false;
+	for (uint32_t k = 0; k < kMaxGucIds && !vram; k++) {
+		const XeQueue *q = gQueueByGuc[0][k];
+		vram = q && !isBindQ(q) && q->cls == DRM_XE_ENGINE_CLASS_RENDER && q->lrcBlk;
+	}
+	if (vram) gDev->l2Flush();
+}
+int xeCtxPreemptString(char *b, size_t len) {
+	IOLockLock(gSchedLock);
+	ctxPreemptL2();
+	int k = snprintf(b, len, "gpgpu_preempt %d (%s); WMTP fuse (XEHP_FUSE4 CFEG_WMTP_DISABLE) %u%s; CS_CHICKEN1 LRIs %llu\n"
+		"golden render image: CONTEXT_CONTROL 0x%08x, CS_CHICKEN1 [0x%x] = 0x%08x\n"
+		"MEMORY_CAT_ERRORs %u, GuC context resets %u, GT resets %u\n"
+		"direct %d, ds_wmb %d (deviceWmb before %llu mailbox writes), armed queue %d; tlb_every_batch %d\n", gGpgpuPreempt, xeGpgpuName(gGpgpuPreempt),
+		gWmtpFused ? 1u : 0u, gWmtpFused ? " (Linux: thread-group on render and compute, DISABLE_WMTP_ON_UNSUPPORTED_HW)" : "",
+		(unsigned long long)gGpgpuLris, gGoldenCtxCtl, gGoldenCc1Reg, gGoldenCc1, gRecSt.catErrors, gStats.gucCtxResets,
+		gStats.gtResets, gDirect, gDsWmb, (unsigned long long)gDsWmbN, gDsQ ? (int)gDsQ->gucId : -1, gTlbEveryBatch);
+	for (uint32_t g = 0; g < kMaxGucIds && k > 0 && (size_t)k < len; g++) {
+		XeQueue *q = gQueueByGuc[0][g];
+		if (!q || isBindQ(q) || q->closed || q->cls != DRM_XE_ENGINE_CLASS_RENDER) continue;
+		k += ctxPreemptLine(q, b + k, len - (size_t)k, "rcs ctx");
+	}
+	IOLockUnlock(gSchedLock);
+	return k;
+}
+
+static void engineDumpBody(const char *why, const XeQueue *fq);
+// catdiag: the dump, then the timeline around the error
 static void engineDump(const char *why, const XeQueue *fq = nullptr) {
+	engineDumpBody(why, fq);
+	diagTimeline(fq, why);
+}
+
+static void engineDumpBody(const char *why, const XeQueue *fq) {
 	if (!gDev || !gDev->fwOn(true)) {
 		g2hLog("  dump (%s): no forcewake\n", why);
 		engineDumpMm(fq);
@@ -4717,7 +5238,11 @@ static void engineDump(const char *why, const XeQueue *fq = nullptr) {
 	bool walked = false;
 	uint64_t bbVa = 0, acthdVa = 0;
 	const uint32_t f = gDev->mmioRead(0xcec4), d0 = gDev->mmioRead(0xceb8), d1 = gDev->mmioRead(0xcebc);
-	g2hLog("  dump (%s): fault 0x%08x va 0x%llx\n", why, f, (uint64_t)(d1 & 0xf) << 44 | (uint64_t)d0 << 12);
+	// uptrdiag v4 (9523feb), ported for catdiag: XEHP_RING_FAULT_REG bit 0 is its valid bit; the TLB data registers belong
+	// to a fault only while it is set (i915's gen8_check_faults reads them only then; Linux xe does not read them at all).
+	// By the time this runs the GuC has handled the error, so a clear valid bit says nothing about this event's address.
+	g2hLog("  dump (%s): fault 0x%08x (%s) tlbdata 0x%08x 0x%08x -> va 0x%llx%s\n", why, f, f & 1 ? "VALID" : "not valid",
+		d0, d1, (uint64_t)(d1 & 0xf) << 44 | (uint64_t)d0 << 12, f & 1 ? "" : " (whatever was last latched there)");
 	for (uint32_t i = 0; i < gNumEngines; i++) {
 		const XeEngine &e = gEngines[i];
 		if (e.gt || (e.drmClass != 0 && e.drmClass != 4)) continue;
@@ -4762,6 +5287,34 @@ static void engineDump(const char *why, const XeQueue *fq = nullptr) {
 		const uint64_t pdp = (uint64_t)regs[CTX_PDP0_UDW] << 32 | regs[CTX_PDP0_LDW];
 		g2hLog("  ctx pdp0 0x%llx (vm root 0x%llx: %s), asid %u (vm %u)\n", pdp, pdeOf(fq->vm->root),
 			pdp == pdeOf(fq->vm->root) ? "same" : "DIFFERENT", regs[CTX_ASID], fq->vm->asid);
+	}
+	// catpatch: the GPGPU preemption level the faulting context and the other render contexts were saved with
+	// (xe_preempt.h; debug.intelxe.gpgpu_preempt), the faulting one first, at most 8 others
+	{
+		ctxPreemptL2();
+		char line[200];
+		dsStateLine(fq, line, sizeof line);   // catpatch: whether the faulting queue was in direct submission
+		g2hLog("%s", line);
+		if (walked && gDsMem) {   // the engine inside a direct-submission stub or post-stub (GGTT, first level)?
+			const uint64_t dsLo = gDsG, dsHi = gDsG + 0x1000ull + kDsEntries * (uint64_t)(kDsEntryBytes + kDsPostEntryBytes);
+			g2hLog("  direct: acthd 0x%llx %s, bbaddr 0x%llx %s (stubs 0x%llx-0x%llx)\n", acthdVa,
+				acthdVa >= dsLo && acthdVa < dsHi ? "IN THE STUBS" : "not in the stubs", bbVa,
+				bbVa >= dsLo && bbVa < dsHi ? "IN THE STUBS" : "not in the stubs", dsLo, dsHi);
+		}
+		g2hLog("  preemption: gpgpu_preempt %d, WMTP fuse %u, LRIs %llu; golden CS_CHICKEN1 0x%08x\n", gGpgpuPreempt,
+			gWmtpFused ? 1u : 0u, (unsigned long long)gGpgpuLris, gGoldenCc1);
+		if (fq->cls == DRM_XE_ENGINE_CLASS_RENDER) {
+			ctxPreemptLine(q, line, sizeof line, "faulting");
+			g2hLog("%s", line);
+		}
+		uint32_t others = 0;
+		for (uint32_t g = 0; g < kMaxGucIds && others < 8; g++) {
+			XeQueue *o = gQueueByGuc[0][g];
+			if (!o || isBindQ(o) || o == fq || o->closed || o->cls != DRM_XE_ENGINE_CLASS_RENDER) continue;
+			others++;
+			ctxPreemptLine(o, line, sizeof line, "other");
+			g2hLog("%s", line);
+		}
 	}
 	if (walked) {
 		ptWalkDump(fq->vm, bbVa & ~0xfffull, "bb");
@@ -4954,6 +5507,11 @@ static void watchRun(thread_call_param_t, thread_call_param_t) {
 						q->tdr = 0;
 					} else {
 						reset = "schedule disable not confirmed";
+						// catdiag: which queue, and the GuC scheduling messages around its error
+						g2hLog("queue guc_id %u (%s, class %u): schedule disable not confirmed in %llu ms (guc 0x%x%s): GT reset\n",
+							q->gucId, q->kernel ? "kernel" : q->name, q->cls, (now - q->tdrSince) / 1000000,
+							gGucState[g][q->gucId], q->schedOffSent ? ", disable sent" : ", disable NOT sent");
+						diagTimeline(q, "schedule disable not confirmed", true);
 					}
 				}
 				continue;
@@ -5494,6 +6052,8 @@ static int vramClear(XeBo *bo) {
 	}
 	IOFree(cmd, kMax * 4);
 	if (!err) gStats.clears++;
+	if (!err)   // catdiag: the clear's fence, for a BO freed before it lands (vramFree)
+		dgPut(gDgClr, kDgClrSub, 0, bo->dpa, bo->size, 0, bo->clear.slot, bo->clear.seqno, bo->clear.gen);
 	return err;
 }
 
@@ -6864,7 +7424,16 @@ static int recordGolden() {
 		done[e.gucClass] = true;
 		XeQueue *a = nullptr, *b = nullptr;
 		XeFence fa, fb;
-		if ((err = queueCreate(vm, e.drmClass, e.logical, &a)) || (err = queueSubmitKernel(a, 0, &fa))) break;
+		gGoldenOk[e.gucClass] = false;
+		// waaudit: Wa_14019789679 (xe_wa_oob.rules:35-36; xe_gt.c emit_wa_job -> xe_lrc_emit_hwe_state_instructions):
+		// the render golden context's job carries the SVG 3DSTATE instructions (zero payload), as the job's commands
+		// after its invalidating PIPE_CONTROL, where Linux's WA batch runs. debug.intelxe.wa_skip bit 0 leaves them out.
+		static uint32_t svg[xeSvgStateDwords()];   // once per class at bring-up, under gDevLock
+		uint32_t nSvg = 0;
+		if (!((uint32_t)gWaSkip & kXeWaSkipSvgState) && xeWa14019789679({gXePlat->graphicsVerx100, 0, false}, e.drmClass))
+			nSvg = xeSvgStateEmit(svg, xeSvgStateDwords(), gXePlat->graphicsVerx100);
+		if ((err = queueCreate(vm, e.drmClass, e.logical, &a)) || (err = queueSubmitKernel(a, 0, &fa, nSvg ? svg : nullptr, nSvg)))
+			break;
 		err = waitUntil(nullptr, (int64_t)(nowNs() + 1000000000ull), kWaitKernel, [&] { return fenceSignaled(fa); });
 		if (!err && !(err = queueCreate(vm, e.drmClass, e.logical, &b)) && !(err = queueSubmitKernel(b, 0, &fb)))
 			err = waitUntil(nullptr, (int64_t)(nowNs() + 1000000000ull), kWaitKernel, [&] { return fenceSignaled(fb); });
@@ -6875,8 +7444,21 @@ static int recordGolden() {
 			lrcReadPrep(a, src, e.lrcSize);
 			memcpy(dst, src, e.lrcSize);
 			flushRange(dst, e.lrcSize);
+			gGoldenOk[e.gucClass] = true;
+			if (e.gucClass == 0) {   // waaudit + catpatch: what a context saved from the engine's power-on state holds
+				const auto *r = reinterpret_cast<const uint32_t *>(dst + 0x1000);
+				gGoldenCtxCtl = r[CTX_CONTEXT_CONTROL];
+				gGoldenCc1Reg = r[kXeCtxCsChicken1 - 1];
+				gGoldenCc1 = r[kXeCtxCsChicken1];
+			}
 		}
-		say("golden context class %u: %s\n", e.drmClass, err ? "FAILED" : "recorded");
+		say("golden context class %u: %s%s\n", e.drmClass, err ? "FAILED" : "recorded",
+			!nSvg ? "" : " (Wa_14019789679: SVG state)");
+		if (!err && e.gucClass == 0)
+			say("golden render context: saved CONTEXT_CONTROL 0x%08x, CS_CHICKEN1 slot [0x%x] = 0x%08x (%s); "
+				"debug.intelxe.default_lrc %d\n", gGoldenCtxCtl, gGoldenCc1Reg, gGoldenCc1,
+				xeGpgpuName(xeCtxGpgpuLevel(reinterpret_cast<const uint32_t *>(gDev->miscBytes() + goldenRcsOff + 0x1000))),
+				gDefaultLrc);
 		if (b) queueTeardown(b);
 		if (a) queueTeardown(a);
 	}
@@ -11727,10 +12309,11 @@ int xeStatsString(char *out, size_t len) {
 		"without a backup, save copy %d; device resume %d, %u restored, restore copy %d; scan-out pins now %u (table full %u); "
 		"copy windows sealed with an awaited invalidation %u, timed out %u\n"
 		"LRCs: %u in VRAM, %u in system memory (debug.intelxe.lrc_vram %d), VRAM asked but not had %u; last sleep: %u saved, %u "
-		"without memory\n",
+		"without memory; render contexts from the golden image %u (debug.intelxe.default_lrc %d, golden %s, saved "
+		"CONTEXT_CONTROL 0x%08x); debug.intelxe.wa_skip 0x%x, XEHP_FUSE4 0x%08x\n",
 		gPmSt.suspends, gPmSt.resumes, gPmSt.bos, gPmSt.pinned, gPmSt.mb, gPmSt.lost, gPmSt.saveErr, gPmSt.devErr,
 		gPmSt.restored, gPmSt.restoreErr, pinsNow, gPinOverflow, gPmSt.sealWaits, gPmSt.sealTimeouts, gLrcVramN, gLrcSysN, gLrcVram, gLrcVramFallbacks, gLrcSaved,
-		gLrcSaveFails);
+		gLrcSaveFails, st.lrcFromDefault, gDefaultLrc, gGoldenOk[0] ? "recorded" : "none", gGoldenCtxCtl, (unsigned)gWaSkip, gFuse4);
 	if (head < 0 || (size_t)head >= len) return head;
 	out += head;
 	len -= (size_t)head;

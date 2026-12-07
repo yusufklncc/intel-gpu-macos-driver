@@ -256,6 +256,11 @@ int gScalerLateDetach = 0; // debug.intelxefb_scaler_late_detach (IntelXeFBScale
 int gVrrModes = 1;         // macOS Adaptive-Sync modes: IOFBTimingRange + programmable timings (see vrrModesInit); on by
                            // default since 0.1.3, off with intelxefb_vrrmodes=0 or NVRAM intelxefb-vrr-modes=0
 int gHwCursor = 1;         // debug.intelxefb_hwcursor: 0 = decline the hardware cursor (WindowServer draws it)
+// debug.intelxefb_wa_skip (waaudit, docs/design/DESIGN-wa-audit.md): display workarounds to leave out, 0 = all on (Linux).
+// Bit 0: Wa_22021048059 (intel_display_wa.c:160-161, display 14..35; intel_display_power_well.c:245-264), DSS clock
+// gating of a pipe re-enabled after its power well PW_A..D comes on (CLKGATE_DIS_DSSDSC 0x46548 bit 25 + 2 * pipe
+// cleared) and disabled again before it goes off; here on the second pipe's well. Boot-arg intelxefb_wa_skip=N.
+int gDispWaSkip = 0;
 int gDpms = 0;             // debug.intelxefb_dpms: display sleep powers the output down (see blank)
 int gVblPrecise = 1;       // debug.intelxefb_vbl_precise: wake in two legs (see early())
 // presentcost: debug.intelxefb_flip_first 1 = the VBL thread completes the flip in flight (flipCheck -> NMXAccel's
@@ -1802,6 +1807,7 @@ private:
 	bool pmdemandProgram(uint32_t r0, uint32_t r1, const char *why);
 	void dbufSlicesSet(uint8_t mask);
 	bool powerWellOn(int idx);
+	void dssPipeGating(int idx, bool disable);   // waaudit: Wa_22021048059
 	void pipeBGlobalsBack(int pipeB);
 	int pipeBOn(const char *why);
 	int pipeBOff(const char *why, bool tellFb = true);
@@ -1918,6 +1924,8 @@ SYSCTL_PROC(_debug, OID_AUTO, intelxefb_vrr_modes, CTLTYPE_INT | CTLFLAG_RW | CT
             "1 = publish IOFBTimingRange (adaptive sync) for CoreDisplay's 'Variable' refresh modes; takes effect when WindowServer starts");
 SYSCTL_INT(_debug, OID_AUTO, intelxefb_hwcursor, CTLFLAG_RW | CTLFLAG_LOCKED, &gHwCursor, 0,
             "1 = hardware cursor plane (0: declined at the next cursor image, WindowServer draws it; -intelxefb_nohwcursor: never)");
+SYSCTL_INT(_debug, OID_AUTO, intelxefb_wa_skip, CTLFLAG_RW | CTLFLAG_LOCKED, &gDispWaSkip, 0,
+            "waaudit: display workarounds to leave out, bit 0 = Wa_22021048059 (DSS clock gating with the second pipe's power well); 0 = all on (Linux, default)");
 static int intelxefb_pm SYSCTL_HANDLER_ARGS;
 SYSCTL_PROC(_debug, OID_AUTO, intelxefb_pm, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, intelxefb_pm, "I",
             "read: 1 = pagingState on; write 1 = restore a WindowServer stuck after a wake (paging off, framebuffer powered), "
@@ -4237,6 +4245,14 @@ bool IntelXeFramebuffer::start(IOService *provider)
 		const uint32_t cd = rd(0x46000) & 0x7FF;
 		fCdclkKhz = cd ? (cd + 2) * 500 : 0;
 		FBLOG("cdclk: %u kHz (CDCLK_CTL 0x%x)", fCdclkKhz, cd);
+		// waaudit: what the GOP left in the registers Linux's display 14.01 init and crtc enable program (read only;
+		// docs/design/DESIGN-wa-audit.md). Linux: CLKGATE_DIS_DSSDSC bit 25 + 2 * pipe clear while the pipe's well is
+		// on (Wa_22021048059); CHICKEN_MISC_2 rmw(clear bit 27 BMG_DARB_HALF_BLK_END_BURST, set 1) (power.c:1889-1891);
+		// DC_STATE_EN bits 20/21 HOLD_PHY_* clear (power.c:1865-1867); PIPE_CHICKEN bits 7, 15, 30 set
+		// (icl_set_pipe_chicken).
+		FBLOG("display WA state: CLKGATE_DIS_DSSDSC 0x%08x, CHICKEN_MISC_2 0x%08x, DC_STATE_EN 0x%08x, PIPE_CHICKEN(%c) 0x%08x; "
+		      "debug.intelxefb_wa_skip 0x%x", rd(0x46548), rd(0x42084), rd(0x45504), 'A' + fPipe, rd(0x70038 + 0x1000 * (uint32_t)fPipe),
+		      (unsigned)gDispWaSkip);
 	}
 	{
 		int v = 0;
@@ -4245,6 +4261,8 @@ bool IntelXeFramebuffer::start(IOService *provider)
 		if (intelxeBootArg("IntelXeFB", "intelxefb_gpuscale", &v, sizeof v)) gGpuScale = v == 1 ? intelxescale::kGpuScaler : intelxescale::kPlaneScaler;
 		v = 0;
 		if (intelxeBootArg("IntelXeFB", "intelxefb_scaler_late_detach", &v, sizeof v)) gScalerLateDetach = v == 1 ? 1 : 0;
+		v = 0;
+		if (intelxeBootArg("IntelXeFB", "intelxefb_wa_skip", &v, sizeof v)) gDispWaSkip = v;   // waaudit
 		if (IORegistryEntry *opt = IORegistryEntry::fromPath("/options", gIODTPlane)) {
 			if (OSObject *o = opt->copyProperty("intelxefb-hidpi")) {
 				OSData *d = OSDynamicCast(OSData, o); OSString *str = OSDynamicCast(OSString, o);
@@ -4385,7 +4403,7 @@ bool IntelXeFramebuffer::start(IOService *provider)
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrr_stamp_late); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_stamp); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_stats_reset);
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrr_tick_us); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_lfc); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_pace_lo_pct); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_pace_hi_pct);
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrrlog_on); sysctl_register_oid(&sysctl__debug_intelxefb_vrrlog);
-	sysctl_register_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_register_oid(&sysctl__debug_intelxefb_pacing); sysctl_register_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_register_oid(&sysctl__debug_intelxefb_flip_first); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_register_oid(&sysctl__debug_intelxefb_dpms); sysctl_register_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_register_oid(&sysctl__debug_intelxefb_irq); sysctl_register_oid(&sysctl__debug_intelxefb_gpuscale); sysctl_register_oid(&sysctl__debug_intelxefb_scaler_late_detach);
+	sysctl_register_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_register_oid(&sysctl__debug_intelxefb_pacing); sysctl_register_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_register_oid(&sysctl__debug_intelxefb_flip_first); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_register_oid(&sysctl__debug_intelxefb_dpms); sysctl_register_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_register_oid(&sysctl__debug_intelxefb_wa_skip); sysctl_register_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_register_oid(&sysctl__debug_intelxefb_irq); sysctl_register_oid(&sysctl__debug_intelxefb_gpuscale); sysctl_register_oid(&sysctl__debug_intelxefb_scaler_late_detach);
 	sysctl_register_oid(&sysctl__debug_intelxefb_pm); sysctl_register_oid(&sysctl__debug_intelxefb_pminfo); sysctl_register_oid(&sysctl__debug_intelxefb_pm_guard);
 	sysctl_register_oid(&sysctl__debug_intelxefb_vrr_window);
 	sysctl_register_oid(&sysctl__debug_intelxefb_hpd); sysctl_register_oid(&sysctl__debug_intelxefb_hpdinfo);
@@ -4483,7 +4501,7 @@ void IntelXeFramebuffer::stop(IOService *provider)
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_stamp_late); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_stamp); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_stats_reset);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_tick_us); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_lfc); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_pace_lo_pct); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_pace_hi_pct);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrlog_on); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrlog);
-		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_pacing); sysctl_unregister_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_unregister_oid(&sysctl__debug_intelxefb_flip_first); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_unregister_oid(&sysctl__debug_intelxefb_dpms); sysctl_unregister_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_unregister_oid(&sysctl__debug_intelxefb_irq); sysctl_unregister_oid(&sysctl__debug_intelxefb_gpuscale); sysctl_unregister_oid(&sysctl__debug_intelxefb_scaler_late_detach);
+		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrrinfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_pacing); sysctl_unregister_oid(&sysctl__debug_intelxefb_vbl_precise); sysctl_unregister_oid(&sysctl__debug_intelxefb_flip_first); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_floor_hz); sysctl_unregister_oid(&sysctl__debug_intelxefb_dpms); sysctl_unregister_oid(&sysctl__debug_intelxefb_hwcursor); sysctl_unregister_oid(&sysctl__debug_intelxefb_wa_skip); sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_modes); sysctl_unregister_oid(&sysctl__debug_intelxefb_irq); sysctl_unregister_oid(&sysctl__debug_intelxefb_gpuscale); sysctl_unregister_oid(&sysctl__debug_intelxefb_scaler_late_detach);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_pm); sysctl_unregister_oid(&sysctl__debug_intelxefb_pminfo); sysctl_unregister_oid(&sysctl__debug_intelxefb_pm_guard);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_vrr_window);
 		sysctl_unregister_oid(&sysctl__debug_intelxefb_hpd); sysctl_unregister_oid(&sysctl__debug_intelxefb_hpdinfo);
@@ -5336,7 +5354,23 @@ bool IntelXeFramebuffer::powerWellOn(int idx)
 	for (t = 0; t < 100 && on && !(rd(SKL_FUSE_STATUS) & pwFuse(idx)); t++) IODelay(10);
 	const bool fuse = rd(SKL_FUSE_STATUS) & pwFuse(idx);
 	FBLOG("second pipe: power well %d %s (HSW_PWR_WELL_CTL2 0x%08x, fuse %s)", idx, on ? "on" : "did NOT come on", rd(HSW_PWR_WELL_CTL2), fuse ? "ok" : "not set");
+	if (on) dssPipeGating(idx, false);   // hsw_power_well_post_enable
 	return on;
+}
+
+// Wa_22021048059 (waaudit; intel_display_power_well.c dss_pipe_gating_enable_disable, called from
+// hsw_power_well_post_enable / _pre_disable for the wells with an irq_pipe_mask, PW_A..D on display 14: power_map.c
+// xelpdp_power_wells_main): CLKGATE_DIS_DSSDSC 0x46548 DSS_PIPE_x_GATING_DISABLED (A 25, B 27, C 29, D 31) cleared once
+// the pipe's well is on (clock gating on), set again before it goes off. debug.intelxefb_wa_skip bit 0 leaves it out.
+void IntelXeFramebuffer::dssPipeGating(int idx, bool disable)
+{
+	using namespace intelxeplan;
+	const uint32_t bit = dssGatingBit(idx);
+	if ((gDispWaSkip & 1) || !bit) return;
+	const uint32_t v = rd(kClkgateDisDssdsc);
+	wr(kClkgateDisDssdsc, disable ? v | bit : v & ~bit);
+	FBLOG("second pipe: DSS clock gating %s for pipe %c (CLKGATE_DIS_DSSDSC 0x%08x -> 0x%08x, Wa_22021048059)",
+	      disable ? "disabled" : "enabled", 'A' + (idx - pipePowerWell(0)), v, rd(kClkgateDisDssdsc));
 }
 
 // The global registers back as they were before the second pipe (its own registers are the caller's): Linux's commit
@@ -5352,7 +5386,11 @@ void IntelXeFramebuffer::pipeBGlobalsBack(int pipeB)
 	wr(MBUS_CTL, (rd(MBUS_CTL) & ~mbusMask) | (v.mbusCtl & mbusMask));
 	wr(PIPE_MBUS_DBOX_CTL(fPipe), v.dboxA);
 	for (int s = 0; s < kNumSlices; s++) wr(DBUF_CTL_S(s), (rd(DBUF_CTL_S(s)) & ~DBUF_MIN_TRACKER_MASK) | (v.dbufCtl[s] & DBUF_MIN_TRACKER_MASK));
-	if (fPipeBPw) { wr(HSW_PWR_WELL_CTL2, rd(HSW_PWR_WELL_CTL2) & ~fPipeBPw); fPipeBPw = 0; }
+	if (fPipeBPw) {
+		dssPipeGating(pipePowerWell(pipeB), true);   // hsw_power_well_pre_disable, before the well goes
+		wr(HSW_PWR_WELL_CTL2, rd(HSW_PWR_WELL_CTL2) & ~fPipeBPw);
+		fPipeBPw = 0;
+	}
 	uint8_t slices = 0;
 	for (int s = 0; s < kNumSlices; s++) if (v.dbufCtl[s] & DBUF_POWER_REQUEST) slices = (uint8_t)(slices | (1u << s));
 	dbufSlicesSet(slices);

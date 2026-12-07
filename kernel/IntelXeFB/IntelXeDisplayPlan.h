@@ -74,6 +74,10 @@ constexpr int pipePowerWell(int pipe) { return 5 + pipe; }
 constexpr uint32_t pwReq(int idx) { return 2u << (idx * 2); }
 constexpr uint32_t pwState(int idx) { return 1u << (idx * 2); }
 constexpr uint32_t pwFuse(int idx) { return 1u << (27 - (idx + 1)); }
+// Wa_22021048059 (waaudit): CLKGATE_DIS_DSSDSC 0x46548, DSS_PIPE_A..D_GATING_DISABLED bits 25/27/29/31
+// (intel_display_regs.h:2464-2468), for the pipe of power well idx (PW_A..D = 5..8); 0 for any other well
+constexpr uint32_t kClkgateDisDssdsc = 0x46548;
+constexpr uint32_t dssGatingBit(int pwIdx) { return pwIdx >= 5 && pwIdx <= 8 ? 1u << (25 + 2 * (pwIdx - 5)) : 0; }
 
 // ---- the mode -------------------------------------------------------------------------------------------------------
 // drm_display_mode's crtc_* fields of a progressive mode (crtc_hblank_start = hdisplay, crtc_hblank_end = htotal)

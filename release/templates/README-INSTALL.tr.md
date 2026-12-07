@@ -771,12 +771,15 @@ durur: önce o ayarı kaldırın.
 Bir boyut ekranı siyah bırakırsa SSH üzerinden `sudo ./hidpi.sh --off` ile modları kapatıp yeniden başlatın;
 OpenCore'un açılış menüsündeki **Reset NVRAM** de modları kapatır (anahtar bir NVRAM değişkenidir).
 
-**Arka plan.** 2560x1440 bir monitörde boyutlar 2048x1152, 1920x1080, 1706x960, 1600x900 ve 1280x720. Bu boyutlar
-monitörün tam yenileme hızında çalışır (test monitöründe 180 Hz ve Değişken): macOS görüntüyü iki kat büyük çizer, GPU
-da her kareyi panelin çözünürlüğüne küçültür. Ekran ayarı, diğer HiDPI araçlarının kullandığı yere yazılır
-(`/Library/Displays/Contents/Resources/Overrides`).
+**Arka plan.** 2560x1440 bir monitörde boyutlar 2048x1152, 1920x1080, 1706x960, 1600x900 ve 1280x720; 3840x2160 (4K)
+bir monitörde 2560x1440, 2400x1350 ve 1920x1080. Bu boyutlar monitörün tam yenileme hızında çalışır (test monitöründe
+180 Hz ve Değişken): macOS görüntüyü iki kat büyük çizer, GPU da her kareyi panelin çözünürlüğüne küçültür. Bir boyut,
+iki katı 5120x2880'e sığıyorsa sunulur (0.1.8'e kadar 4096x2304'tü; 4K bir monitöre yalnızca 1920x1080 kalıyordu).
+Başka bir boyut eklemek için adını verin: `sudo ./hidpi.sh --on 2560x1440`. Ekran ayarı, diğer HiDPI araçlarının
+kullandığı yere yazılır (`/Library/Displays/Contents/Resources/Overrides`).
 
-**Ne kadar denendi:** yalnızca 2560x1440 bir monitörde; başka monitörlerde boyutlar denenmedi.
+**Ne kadar denendi:** 2560x1440 bir monitörde, 4096x2304'e kadar arka tamponlarla. Başka monitörlerde boyutlar ve
+5120x2880 arka tampon denenmedi.
 
 **Bilinen durum: yeniden başlattıktan sonraki ilk saniyeler.** Modlar açıkken macOS masaüstünü 1280x720 boyutunda
 başlatır, seçtiğiniz boyuta ancak oturum açıldığında geçer. Yaklaşık 10 saniye boyunca ekranın sol üst çeyreğinde,

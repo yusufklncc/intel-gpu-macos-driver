@@ -35,7 +35,7 @@ func renderSnapshots(into folder: String) {
     choosing.rebootNeeded = true
     // the Display page as on the B580 test machine: supported and off, and on after --on before the restart
     let hidpiOff = Manager(), hidpiPending = Manager()
-    hidpiOff.hidpi = HiDPIStatus(text: "hidpi_supported=1\nhidpi_nvram=0\nhidpi_override=none\nhidpi_windowserver=0\nhidpi_active=0\ndisplay=4c2d:750c\nnative=2560x1440\n")
+    hidpiOff.hidpi = HiDPIStatus(text: "hidpi_supported=1\nhidpi_nvram=0\nhidpi_override=none\nhidpi_windowserver=0\nhidpi_active=0\ndisplay=4c2d:750c\nnative=2560x1440\nhidpi_max=5120x2880\nhidpi_sizes=2048x1152 1920x1080 1706x960 1600x900 1280x720\n")
     hidpiPending.hidpi = HiDPIStatus(text: "hidpi_supported=1\nhidpi_nvram=1\nhidpi_override=ours\nhidpi_windowserver=1\nhidpi_active=0\ndisplay=4c2d:750c\nnative=2560x1440\n")
     // the setup assistant on its driver page and its last page, as on a working B580 machine
     let setupDone = Manager(), setupDriver = Manager()
@@ -370,6 +370,9 @@ func selfTest() {
     let hOld = HiDPIStatus(text: "hidpi_supported=0\nhidpi_nvram=0\nhidpi_override=none\nhidpi_active=0\ndisplay=\n")
     expect(hOn.on && hOn.active && !hOn.pending && hPending.on && hPending.pending && !hOther.on && hOther.foreignOverride
            && !hOld.supported && hOld.known && !HiDPIStatus().known, "hidpi.sh --status: on, waiting for a restart, another tool's override, a driver before 0.1.3")
+    let h4k = HiDPIStatus(text: "hidpi_supported=1\nhidpi_nvram=0\nhidpi_override=none\nhidpi_active=0\nnative=3840x2160\nhidpi_max=5120x2880\nhidpi_sizes=2560x1440 2400x1350 1920x1080\n")
+    expect(h4k.sizes == ["2560x1440", "2400x1350", "1920x1080"] && hOn.sizes.isEmpty
+           && HiDPIStatus(text: "hidpi_sizes=\n").sizes.isEmpty, "hidpi.sh --status: the sizes --on writes (a 4K monitor's under 5120x2880), none from an older hidpi.sh")
     if let script = Bundle.main.url(forResource: "hidpi", withExtension: "sh") {
         let here = hidpiStatus(script: script)
         print("hidpi here: \(here.values.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))")

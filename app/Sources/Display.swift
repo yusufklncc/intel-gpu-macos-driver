@@ -27,6 +27,9 @@ struct HiDPIStatus {
     var active: Bool { self["hidpi_active"] == "1" }
     /// --on or --off ran but the machine has not restarted since.
     var pending: Bool { on != active }
+    /// The "looks like" sizes --on writes for this monitor (their doubles fit the installed IntelXeFB's limit, hidpi_max:
+    /// 5120x2880 after 0.1.8, so a 4K monitor gets 2560x1440; 4096x2304 before). Empty from a hidpi.sh before it.
+    var sizes: [String] { self["hidpi_sizes"].split(separator: " ").map(String.init) }
 }
 
 /// The package's hidpi.sh, or the copy in this app (the same file) for packages made before it.
@@ -100,6 +103,9 @@ struct DisplayView: View {
                 if status.known {
                     LabeledContent("Monitor") { Text(monitorText(status)).textSelection(.enabled) }
                     LabeledContent("HiDPI modes") { Text(stateText(status)) }
+                    if status.supported && !status.sizes.isEmpty {
+                        LabeledContent("Sizes") { Text(status.sizes.joined(separator: ", ")).textSelection(.enabled) }
+                    }
                 } else {
                     Text("Reading the display settings…").foregroundStyle(.secondary)
                 }

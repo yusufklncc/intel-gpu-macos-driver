@@ -185,6 +185,16 @@ detaches it before the plane is armed, as through 0.1.7. `debug.intelxefb_scaler
 `intelxefb_scaler_late_detach=1`) detaches it after the arm, as Linux does (`commit_pipe_post_planes`); that order is
 also taken whenever `intelxefb_gpuscale=1` (`IntelXeFBScale.h`; host test `IntelXeFB/tests/scale_test.cpp`).
 
+HiDPI backings up to 5120x2880 (issue #10, in this tree, untested on hardware): the scaled timings' limit
+(`IOFBScalerInfo`, `progCheck`) was 4096x2304, the pipe scaler's source width on display 14 (`skl_scaler_max_src_size`).
+The HiDPI modes are accelerator backed and the plane runs them 1:1 at the panel's size, so that scaler never reads the
+backing; the limit is now 5120x2880 ("looks like 2560x1440" on a 4K panel, 56 MiB a WindowServer surface), with a
+factor below 3 as before. The plane scaler's own limit (`kScalerMaxW`: plane-scaled modes, the home surface, pipe B) is
+unchanged. The cursor descriptor is capped at 512 and its conversion buffer is 512x512 (it was 256x256 under a
+descriptor up to 409 at 4096x2304 on 2560x1440), and the programmable timing table holds 1024 (was 512). The property
+`IntelXeFBHiDPIMax` and the string `intelxefb-hidpi-max=` in the binary give the limit to `hidpi.sh` (`IntelXeFBHidpi.h`;
+host tests `IntelXeFB/tests/hidpi_test.cpp`, `release/test-hidpi.sh`).
+
 Workaround audit (waaudit, in this tree, untested on hardware; `docs/design/DESIGN-wa-audit.md`): every Linux xe
 workaround and tuning for BMG checked against IntelXe/IntelXeFB. Added: Wa_14019789679 (SVG state in the golden render
 context), the WMTP-fuse CS_CHICKEN1 LRI, Wa_16023588340's suspend half (`debug.intelxe.wa_skip` bits 0-2 leave them out,

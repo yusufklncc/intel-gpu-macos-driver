@@ -525,6 +525,10 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
 - Known (macOS, tested on 26.7.1): with the modes on, the first ~10 s after a restart show a half-size wallpaper in the
   top-left quarter (macOS starts in the 1280x720 2x default before login); no override change avoids it.
 - Open: sizes for monitors other than 2560×1440 are computed but untested.
+- **In this tree (branch `hidpi5k`, issue #10, untested on hardware):** HiDPI backings up to 5120x2880 (4096x2304
+  through 0.1.8, the pipe scaler's source width, which an accelerator-backed mode never uses): "looks like 2560x1440"
+  on a 4K panel. `IntelXeFBHidpi.h` (host test `IntelXeFB/tests/hidpi_test.cpp`), `hidpi.sh` reads the installed
+  IntelXeFB's limit and takes extra sizes (`--on 2560x1440`; host test `release/test-hidpi.sh`).
 
 ### GPU resets
 - **Much rarer in 0.1.8, not gone:** the GuC `MEMORY_CAT_ERROR` (see Submission cost and latency;

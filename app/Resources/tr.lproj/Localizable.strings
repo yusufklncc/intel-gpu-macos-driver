@@ -184,6 +184,7 @@
 "Turn HiDPI modes off" = "HiDPI modlarını kapat";
 "It takes effect after a restart. Then choose a size in System Settings > Displays. Turning them off takes back only what was written here, and a chosen HiDPI size goes back to the monitor's own." = "Yeniden başlattıktan sonra geçerli olur. Sonra Sistem Ayarları > Ekranlar'dan bir boyut seçin. Kapatmak yalnızca burada yazılanları geri alır; seçili bir HiDPI boyutu monitörün kendi çözünürlüğüne döner.";
 "Not found" = "Bulunamadı";
+"Sizes" = "Boyutlar";
 "On after a restart" = "Yeniden başlatınca açık";
 "Off after a restart" = "Yeniden başlatınca kapalı";
 

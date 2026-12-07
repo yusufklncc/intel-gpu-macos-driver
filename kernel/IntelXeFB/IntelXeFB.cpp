@@ -34,6 +34,7 @@
 #include "IntelXeDisplayPlan.h"
 #include "IntelXeFBPacing.h"   // debug.intelxefb_pacing: what paces the display, counted since the last wake
 #include "IntelXeFBScale.h"     // issue #10: plane scaler or GPU scaling for the driver's smaller modes
+#include "IntelXeFBHidpi.h"     // issue #10: the HiDPI (scaled) timings' size limit, the cursor descriptor
 #include "../IntelXe/uapi/intelxe_bootargs.h"   // the boot-arg names before the rename, for one release
 #include "../IntelXe/uapi/intelxe_bootguard.h"  // the boot guard's rules (shared with IntelXe.kext and the host test)
 #include "IntelXeFBVrrVbl.h"      // debug.intelxefb_vrr_vbl: when the VBL clients are called under VRR (host-tested)
@@ -348,7 +349,9 @@ constexpr uint32_t kSlotGgtt = 0xE0000000u, kSlotSpan = 0x4000000u;
 // HiDPI (0.1.3): a mode larger than the panel (CoreDisplay's scaled timings, horizontalScaled above the active width,
 // which the plane scaler shrinks to the panel) has its home surface in a display buffer from IntelXe.kext, mapped at
 // kHomeGgtt between the scan-out slots and the cursor; the firmware's surface holds the panel's size only. The largest
-// is 4096 wide: the scaler's source width limit on display 14 (skl_scaler_max_src_size), 4096x2304 at 16:9.
+// is 4096 wide: the scaler's source width limit on display 14 (skl_scaler_max_src_size), 4096x2304 at 16:9. Since the
+// HiDPI timings became accelerator backed (9fcfb39) the plane runs them at the panel's size and nothing scans out a
+// HiDPI backing: their limit is IntelXeFBHidpi.h's (5120x2880), and these bound only plane-scaled sizes and pipe B.
 constexpr uint32_t kHomeGgtt = 0xF8000000u, kScalerMaxW = 4096, kScalerMaxH = 2304, kHomeMax = kScalerMaxW * kScalerMaxH * 4;
 constexpr int kSlots = 6;
 constexpr uint32_t kGsm = 0x800000;    // GGTT PTEs: BAR0 + 8 MB, 8 bytes per 4 KB page (xe_ggtt_init_early)
@@ -675,7 +678,10 @@ class IntelXeFramebuffer : public IOFramebuffer {
 	// are taken: the firmware's active size, horizontal timing and syncs, any vertical total from the firmware's up (LRR),
 	// any pixel clock up to the firmware's (an M/N change on the trained link).
 	struct Prog { IODisplayModeID id; IODetailedTimingInformationV2 t; };
-	static constexpr int kMaxProg = 512;   // HiDPI adds CoreDisplay's scaled timings (and their variable twins) to these
+	// HiDPI adds CoreDisplay's scaled timings (and their variable twins) to these: 263 with 5 sizes on the 2560x1440 test
+	// monitor (b580-hidpi, 6 Nov); a full table left System Settings > Displays at "Gathering displays data". 1024: room
+	// for a sixth size there and for a 4K panel's sizes up to 5120x2880 (IOGraphics adds its own 4K list on a 4K panel).
+	static constexpr int kMaxProg = 1024;
 	Prog fProg[kMaxProg];
 	int fNumProg = 0;
 	uint32_t fProgRejects = 0;
@@ -1710,6 +1716,9 @@ public:
 			r->handle = b; r->kva = b->getBytesNoCopy(); r->phys = b->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
 			r->actualSize = len; r->allocationCookie = 0;
 			r->mappedTotal = (unsigned long long)OSAddAtomic64((SInt64)len, &fVramBytes) + len;
+			// a surface larger than the panel's (a HiDPI backing: 56 MiB at 5120x2880): logged with the running total
+			if (len > (uint64_t)fRowBytes * fHeight)
+				FBLOG("nvAllocVram: %llu KB (all such memory now %llu KB)", (unsigned long long)len >> 10, r->mappedTotal >> 10);
 			return kIOReturnSuccess;
 		}
 		// Stage 4: NMXAccel's display pipe hands over the pipe gamma table a transaction carried (CoreDisplay's EOTF /
@@ -3177,7 +3186,7 @@ bool IntelXeFramebuffer::cursorInit()
 	fCurDdb = end + 1;
 	fCurLock = IOSimpleLockAlloc();
 	fCurImgLock = IOLockAlloc();
-	fCurSrc = (uint32_t *)IOMalloc(kCurBytes);
+	fCurSrc = (uint32_t *)IOMalloc((vm_size_t)intelxehidpi::kCursorSrcBytes);   // a HiDPI mode's larger image
 	const bool own = cursorBufferAlloc(&fCurDpa, &fCurBo, &fCurMap);
 	if (!own) {
 		fCurDpa = kCurDpa;
@@ -3340,11 +3349,11 @@ IOReturn IntelXeFramebuffer::setCursorImage(void *cursorImage)
 		if (fCurLock) { IOSimpleLockLock(fCurLock); fCurHave = false; cursorWriteLocked(); IOSimpleLockUnlock(fCurLock); }
 		return kIOReturnUnsupported;
 	}
-	// the largest image that still fits 256 panel pixels after a scaled mode's factor
+	// the largest image that still fits 256 panel pixels after a scaled mode's factor, at most what fCurSrc holds
 	const uint32_t mw = fCurSpaceW ? fCurSpaceW : fWidth, mh = fCurSpaceH ? fCurSpaceH : fHeight;
 	IOHardwareCursorDescriptor d; bzero(&d, sizeof d);
 	d.majorVersion = kHardwareCursorDescriptorMajorVersion; d.minorVersion = kHardwareCursorDescriptorMinorVersion;
-	d.width = kCurDim * mw / fWidth; d.height = kCurDim * mh / fHeight;
+	d.width = intelxehidpi::cursorDescDim(kCurDim, mw, fWidth); d.height = intelxehidpi::cursorDescDim(kCurDim, mh, fHeight);
 	d.bitDepth = 32;
 	d.supportedSpecialEncodings = kTransparentEncodedPixel;
 	IOHardwareCursorInfo ci; bzero(&ci, sizeof ci);
@@ -3393,22 +3402,17 @@ const char *IntelXeFramebuffer::progCheck(const IODetailedTimingInformationV2 &t
 	if (t.horizontalBorderLeft || t.horizontalBorderRight || t.verticalBorderTop || t.verticalBorderBottom) return "borders";
 	// HiDPI: a scaled timing (horizontalScaled above the active width) is reported accelerator backed
 	// (validateDetailedTiming): WindowServer renders the larger image and scales it to the panel on the GPU, and the pipe
-	// runs the panel's size at this timing (setDisplayMode). The display engine's scaler is not used, so its display
-	// clock limit (icl_plane_min_cdclk) does not apply; the sizes stay within what was tested: at most 4096x2304, the
-	// plane scaler's source limit on display 14 (skl_scaler.c), and a factor below 3. WAS (first 0.1.3 builds): the plane
-	// scaler downscaled them, which the display clock held to about 100 Hz.
+	// runs the panel's size at this timing (setDisplayMode). The display engine's scaler is not used, so neither its
+	// display clock limit (icl_plane_min_cdclk) nor its source width (4096 on display 14, skl_scaler.c) applies: the
+	// backing goes up to IntelXeFBHidpi.h's limit (5120x2880: "looks like 2560x1440" on a 4K panel, issue #10), with a
+	// factor below 3. WAS: at most 4096x2304 (through 0.1.8); in the first 0.1.3 builds the plane scaler downscaled
+	// them, which the display clock held to about 100 Hz.
 	if (t.horizontalScaled || t.verticalScaled) {
 		const uint32_t sw = t.horizontalScaled, sh = t.verticalScaled;
 		if (sw != t.horizontalActive || sh != t.verticalActive) {
 			if (!fScalerPublished || fHomeOwned < 0) return "no HiDPI home surface";
-			if (!sw || !sh || sw < t.horizontalActive || sh < t.verticalActive) return "upscaled timing";
 			if (t.horizontalScaledInset || t.verticalScaledInset || t.scalerFlags) return "scaler inset or flags";
-			if (sw > kScalerMaxW || (uint64_t)((sw * 4 + 63) & ~63u) * sh > kHomeMax) return "scaled size above the scaler's";
-			const uint32_t hs = (uint32_t)(((uint64_t)sw << 16) / t.horizontalActive), vs = (uint32_t)(((uint64_t)sh << 16) / t.verticalActive);
-			if (hs >= 0x30000 || vs >= 0x30000) return "downscale of 3 or more";
-			const uint64_t hsc = (hs & ~0xFFFFu) + 2ull * (hs & 0xFFFFu);
-			const uint64_t rateK = ((t.pixelClock / 1000) * hsc * vs + (1ull << 32) - 1) >> 32;
-			(void)rateK;   // not the display engine's scaling (see above): its clock limit does not apply
+			if (const char *why = intelxehidpi::scaledCheck(sw, sh, t.horizontalActive, t.verticalActive)) return why;
 		}
 	}
 	if (t.signalConfig & kIOInterlacedCEATiming) return "interlaced";
@@ -3426,18 +3430,20 @@ const char *IntelXeFramebuffer::progCheck(const IODetailedTimingInformationV2 &t
 }
 
 // IOFBScalerInfo: CoreDisplay installs scaled timings (the HiDPI modes of a display override's scale-resolutions) only
-// with it (IOGraphicsLib IOFBInstallScaledModes, IOFBInstallScaledResolution). Downscaling only, up to the scaler's
-// source limit and the home surface; the upscaled sizes are the driver's own modes.
+// with it (IOGraphicsLib IOFBInstallScaledModes, IOFBInstallScaledResolution). Downscaling only, up to the HiDPI
+// backing limit (IntelXeFBHidpi.h; 4096x2304 through 0.1.8); the upscaled sizes are the driver's own modes.
 void IntelXeFramebuffer::publishScalerInfo()
 {
 	fScalerPublished = false;
+	// the HiDPI backing limit, whether the modes are on or not (hidpi.sh reads the same from the kext's binary)
+	setProperty("IntelXeFBHiDPIMax", intelxehidpi::kMaxTag + intelxehidpi::kMaxTagPrefix);
 	if (!gHidpi) { removeProperty(kIOFBScalerInfoKey); return; }   // opt-in: intelxefb-hidpi=1
 	if (!fScaling || fHomeOwned < 0 || !fCdclkKhz) { removeProperty(kIOFBScalerInfoKey); FBLOG("scaler: no HiDPI modes (scaling %d, home %d, cdclk %u)", (int)fScaling, fHomeOwned, fCdclkKhz); return; }
 	IODisplayScalerInformation si; bzero(&si, sizeof si);
 	si.scalerFeatures = kIOScaleCanDownSamplePixels;
-	si.maxHorizontalPixels = kScalerMaxW; si.maxVerticalPixels = kScalerMaxH;
+	si.maxHorizontalPixels = intelxehidpi::kMaxW; si.maxVerticalPixels = intelxehidpi::kMaxH;
 	if (OSData *d = OSData::withBytes(&si, sizeof si)) { setProperty(kIOFBScalerInfoKey, d); d->release(); fScalerPublished = true; }
-	FBLOG("scaler: IOFBScalerInfo published (downscale, up to %ux%u)", kScalerMaxW, kScalerMaxH);
+	FBLOG("scaler: IOFBScalerInfo published (downscale, up to %ux%u)", intelxehidpi::kMaxW, intelxehidpi::kMaxH);
 }
 
 // The HiDPI home surface: a zeroed display buffer from IntelXe.kext inside the BAR2 window, mapped write-combined and at
@@ -3519,17 +3525,20 @@ IOReturn IntelXeFramebuffer::validateDetailedTiming(void *description, IOByteCou
 IOReturn IntelXeFramebuffer::setDetailedTimings(OSArray *array)
 {
 	int n = 0;
-	for (unsigned i = 0; array && i < array->getCount() && n < kMaxProg; i++) {
+	unsigned dropped = 0;
+	for (unsigned i = 0; array && i < array->getCount(); i++) {
 		OSData *d = OSDynamicCast(OSData, array->getObject(i));
 		if (!d || d->getLength() < sizeof(IODetailedTimingInformationV2)) continue;
 		IODetailedTimingInformationV2 t;
 		bcopy(d->getBytesNoCopy(), &t, sizeof t);
 		const IODisplayModeID id = (IODisplayModeID)t.__reservedA[0];
 		if ((uint32_t)id < (uint32_t)kDriverModeIdLimit || progCheck(t)) continue;   // CoreDisplay's ids are 0x80000000 and up
+		if (n >= kMaxProg) { dropped++; continue; }
 		fProg[n].id = id; fProg[n].t = t; n++;
 	}
 	fNumProg = n;
 	FBLOG("detailed timings: %d of %u installed", n, array ? array->getCount() : 0);
+	if (dropped) FBLOG("detailed timings: table full (%d): %u acceptable timings dropped", kMaxProg, dropped);
 	return kIOReturnSuccess;
 }
 
@@ -4469,7 +4478,7 @@ void IntelXeFramebuffer::stop(IOService *provider)
 			if (const OSSymbol *f = OSSymbol::withCString("intelxeDispVramFree")) { b->callPlatformFunction(f, false, fCurBo, nullptr, nullptr, nullptr); f->release(); }
 		fCurBo = nullptr;
 	}
-	if (fCurSrc) { IOFree(fCurSrc, kCurBytes); fCurSrc = nullptr; }
+	if (fCurSrc) { IOFree(fCurSrc, (vm_size_t)intelxehidpi::kCursorSrcBytes); fCurSrc = nullptr; }
 	if (fEdidParse) { IOFree(fEdidParse, sizeof(*fEdidParse)); fEdidParse = nullptr; }
 	if (fCurImgLock) { IOLockFree(fCurImgLock); fCurImgLock = nullptr; }
 	fStopping = true;

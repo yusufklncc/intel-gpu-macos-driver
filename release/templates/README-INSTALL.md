@@ -744,12 +744,15 @@ and stops: remove it first.
 If a size leaves the screen black, turn the modes off over SSH with `sudo ./hidpi.sh --off` and restart; **Reset
 NVRAM** in the OpenCore picker turns them off as well (the switch is the NVRAM variable).
 
-**Background.** On a 2560x1440 monitor the sizes are 2048x1152, 1920x1080, 1706x960, 1600x900 and 1280x720. They run at
-the monitor's full refresh rate (180 Hz and Variable on the test monitor): macOS draws at twice the size and the GPU
-scales each frame down to the panel. The override goes where other HiDPI tools put theirs
+**Background.** On a 2560x1440 monitor the sizes are 2048x1152, 1920x1080, 1706x960, 1600x900 and 1280x720; on a
+3840x2160 (4K) monitor they are 2560x1440, 2400x1350 and 1920x1080. They run at the monitor's full refresh rate (180 Hz
+and Variable on the test monitor): macOS draws at twice the size and the GPU scales each frame down to the panel. A
+size is offered when its double fits 5120x2880 (up to 0.1.8: 4096x2304, which left a 4K monitor only 1920x1080). To add
+a size, name it: `sudo ./hidpi.sh --on 2560x1440`. The override goes where other HiDPI tools put theirs
 (`/Library/Displays/Contents/Resources/Overrides`).
 
-**How far this was tested:** on a 2560x1440 monitor only; sizes for other monitors are untested.
+**How far this was tested:** on a 2560x1440 monitor, with backings up to 4096x2304. Sizes for other monitors and the
+5120x2880 backing are untested.
 
 **Known: the first seconds after a restart.** While the modes are on, macOS starts the desktop in the 1280x720 size and
 switches to your chosen size only once you are logged in. For about 10 seconds a half-size copy of the wallpaper can sit

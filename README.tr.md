@@ -21,8 +21,8 @@ etmedik, ama bir kullanıcının bildirdiğine göre çalışıyor (issue #1, AM
 
 | | Arc B580'de (macOS 26.7.1) |
 |---|---|
-| Masaüstü | GPU'da çiziliyor; 180 Hz monitörde pencere sürüklerken 165 fps, VRR (0.1.7'ye kadar takılıyordu; 0.1.8'in düzeltmesi henüz doğrulanmadı: bilinen sorunlar), isteğe bağlı HiDPI modları |
-| Geekbench 7 | Metal **96,8k–99,5k** · OpenCL **87,1k–91,6k** (0.1.7, 16 Kasım; aynı kartın Windows'taki Vulkan / OpenCL skorlarının %87–90 / %80–84'ü) |
+| Masaüstü | GPU'da çiziliyor; 180 Hz monitörde pencere sürüklerken 165 fps, VRR (0.1.8'de düzeltildi: *Değişken*'de 180 fps, 913 karenin 0'ı gecikmeli), isteğe bağlı HiDPI modları |
+| Geekbench 7 | Metal **96 956** · OpenCL **90 448** (0.1.8, 6-7 Aralık; aynı kartın Windows'taki Vulkan / OpenCL skorlarının %87 / %83'ü) |
 | Video | H.264 / HEVC / AV1 / VP9 çözme bit bit doğru ve 4K'ya kadar Windows'tan hızlı; H.264 / HEVC / AV1 kodlama |
 | Vulkan uyumluluk testi | 3,15 milyon vaka, GPU hiç takılmadan: 1,77 milyonu geçti, 84'ü başarısız; 50 zaman aşımı GPU'dan değil, işlemcideki gölgelendirici derlemesinin süre sınırından |
 
@@ -38,14 +38,14 @@ etmedik, ama bir kullanıcının bildirdiğine göre çalışıyor (issue #1, AM
 | | Desteklenen | Not |
 |---|---|---|
 | Ekran kartı | Intel Arc **B580** (8086:E20B); 0.1.4'ten beri Arc **B570** (8086:E20C); 0.1.5'ten beri Arc **Pro B60** (8086:E211) ve **Pro B50** (8086:E212) | B570 bir kullanıcının bildirdiğine göre çalışıyor (issue #1), biz test etmedik; Pro B60 ve Pro B50 test edilmedi, raporlarınızı bekliyoruz. Arc **Pro B70** (8086:E223, BMG-G31) yalnızca test boot-arg'ı `-intelxe_allow_g31` ile başlıyor. Diğer Intel kartları için [Projenin durumu](#projenin-durumu) bölümüne bakın; bir kart gerçekten çalışmadan onun için hiçbir şey iddia etmiyoruz. |
-| macOS | **26 Tahoe** (26.7.1'de test edildi; bir test eden 0.1.4'ü 26.7.3'te kullanıyor, issue #3); 15 Sequoia (aynı kaynaktan derlendi, Tahoe'ya geçtikten sonra yeniden denenmedi) | Yalnızca x86_64 |
+| macOS | **26 Tahoe** (26.7.1'de test edildi; kullanıcılar 0.1.7'yi 26.7.3'te kullanıyor, issue #1 ve #10); 15 Sequoia (aynı kaynaktan derlendi, Tahoe'ya geçtikten sonra yeniden denenmedi) | Yalnızca x86_64 |
 | Bilgisayar | OpenCore ile çalışan bir PC (test edilen: Z790, i7-14700K; bir kullanıcı Ryzen 5 5600 + B550'de çalıştırıyor, issue #1) | Above 4G Decoding ve Resizable BAR açık olmalı; AMD, OpenCore'un AMD çekirdek yamalarını ister, Windows EFI oluşturucusu da şimdilik yalnızca Intel için EFI yapıyor |
 | Monitör | Karta DisplayPort ile bağlı tek monitör | İkinci monitör henüz desteklenmiyor |
 | Apple Silicon | Hayır | Apple Silicon Mac'lere PCIe ekran kartı takılamıyor |
 
 **Test edecek kişiler arıyoruz.** Biz bu sürücüyü yalnızca B580'de çalıştırıyoruz; bir kullanıcı onu bir B570'te çalıştırıyor (issue #1). B570, Pro B60 ve Pro B50 aynı
 BMG-G21 yongası ve aynı kodu kullanıyor; sürücü VRAM ve BAR boyutlarını karttan okuyor. Bu kartlardan biri sizde varsa
-kurulumu her zamanki gibi yapın ve her şey çalışsa bile `tools/report/` raporuyla bir issue açın. Pro B70 (BMG-G31) farklı
+kurulumu her zamanki gibi yapın ve her şey çalışsa bile IntelXe Manager'ın Rapor sayfasından bir raporla issue açın. Pro B70 (BMG-G31) farklı
 bir yonga: çekirdek tarafının açılışı `-intelxe_allow_g31` boot-arg'ıyla denenebilir (Metal henüz yok). Test eden kişinin
 adım adım neye bakacağı: [DESIGN-platforms.md, "How to enable another BMG card"](docs/design/DESIGN-platforms.md#how-to-enable-another-bmg-card).
 
@@ -150,13 +150,13 @@ Her şeyi kendiniz derlemek isterseniz: [Kaynaktan derleme](#kaynaktan-derleme).
   varsayılan olarak kapalı olan GuC düşük gecikme ipucu artık bir kazanç sağlamıyor (17 Kasım: OpenCL kapalıyken
   85,6k / 86,9k, açıkken 86,3k / 86,5k); isteğe bağlı kalıyor (uygulamanın *Güç ve uygulama* sayfasında *Uygulamalar
   için hızlı GPU yanıtı* ya da `/Library/GPUBundles/NVMTLDriver.low-latency` dosyası).
-- Yenileme hızı *Değişken* seçiliyken animasyonlar takılıyordu (17 Kasım, IntelXe Manager'ın akıcılık testi:
-  Değişken'de 4-49 fps, sabit 180 Hz'te 179,9; 0.1.7'de de var). 0.1.8, Değişken yenileme penceresini çalışırken sabit
-  tutuyor; B580'de henüz doğrulanmadı (`sudo sysctl debug.intelxefb_vrr_window=2` eski davranışı geri getirir). Hâlâ
-  takılıyorsa sabit bir yenileme hızı kullanın.
-- Safari açıkken Geekbench 7 OpenCL sırasında bir GPU hatası (`MEMORY_CAT_ERROR`): 0.1.8'in çekirdek sürücüsüyle çok
-  daha seyrek, ama tamamen gitmedi (17 Kasım: yaklaşık 45 koşuda 4 hata, 0.1.7'de 6 koşunun 5'i); olası nedenler
-  deneniyor.
+- 4K bir panelde ölçeklenmiş 2560x1440 mod görüntüyü bozuyor (issue #10, 0.1.4'ten beri). 0.1.8'in isteğe bağlı GPU
+  ölçeklemesi (`sudo nvram intelxefb-gpuscale=1`, sonra yeniden başlatma) 1440p bir panelde pencerelerin kaybolup
+  yeniden göründüğü 1x modları kararlı hâle getiriyor, ama 4K bir panelde henüz denenmedi. O zamana kadar panelin kendi
+  modunu ya da başka bir ölçeklenmiş modu kullanın.
+- İsteğe bağlı HiDPI modları, iki katı 4096x2304'e sığan boyutlarda duruyor. 3840x2160 bir panelde bu yalnızca
+  "1920x1080 gibi görünür" boyutunu bırakıyor; "2560x1440 gibi görünür" 5120x2880'lik bir arka tampon istiyor, bu da
+  planlanıyor.
 - İsteğe bağlı HiDPI modları açıkken, yeniden başlattıktan sonraki ilk ~10 saniyede ekranın sol üst çeyreğinde yarım
   boyutlu bir duvar kağıdı görünüyor: macOS, varsayılan 1280x720 2x boyutunda başlıyor ve seçilen boyutu ancak oturum
   açıldıktan sonra uyguluyor.
@@ -169,7 +169,7 @@ Aynı makinede aynı kart; Intel'in Windows sürücüsü ve bu sürücü ([büt�
 
 | | Windows | macOS (bu sürücü) |
 |---|---|---|
-| Geekbench 7 GPU | Vulkan 111 056 · OpenCL 108 544 | Metal 96,8k–99,5k · OpenCL 87,1k–91,6k (0.1.7) |
+| Geekbench 7 GPU | Vulkan 111 056 · OpenCL 108 544 | Metal 96 956 · OpenCL 90 448 (0.1.8) |
 | 4K'ya kadar video çözme | referans | bit bit doğru ve daha hızlı |
 | Intel QSV'ye göre kodlama kalitesi (BD-rate) | referans | HEVC ve AV1'de daha iyi; H.264'te fark %1,5'in altında |
 | Minecraft Java 1.21.1, Sodium + Iris + BSL (HIGH), pencereli, aynı nokta | 214–218 fps (Intel'in OpenGL'i) | 197–205 fps (Zink) |
@@ -252,9 +252,9 @@ Sürücü günlük kullanıma hazır olana (1.0.0) kadar sürümler [Anlamsal S�
 biçimini izliyor. Yeni bir özellik, yeni bir macOS sürümü ya da yeni bir kart ikinci sayıyı artırıyor (0.2.0); yalnızca
 hata düzeltmeleri üçüncüyü (0.1.1). Güncellerken elle adım gerektiren değişiklikler (EFI'de bir değişiklik, adı değişen
 boot-arg'lar) sürüm notlarında yükseltme adımlarıyla birlikte geliyor. Paketler, GitHub etiketi ve `install.sh`
-sürüm numarasını taşıyor. Kext'ler ve Metal sürücüsü ise kendilerini en son yeniden derleyen sürümün numarasını taşıyor:
-0.1.1'de yalnızca rehber, dokümanlar ve paketleme değişti; 0.1.2 her şeyi yeniden derledi; 0.1.3 IntelXeFB ile NMXAGDC'yi;
-0.1.4 IntelXe, IntelXeFB, NMXAccel ve Metal sürücüsünü.
+sürüm numarasını taşıyor. Kext'ler ve Metal sürücüsü ise kendilerini en son yeniden derleyen sürümün numarasını
+taşıyor; sitenin [Sürücüler sayfası](https://yusufklncc.github.io/intel-gpu-macos-driver/drivers.html) bunu her parça
+için gösteriyor ("Derlendiği sürüm").
 
 ## Yaklaşımımız
 
@@ -287,8 +287,10 @@ yayımlanmamış derlemelerin adı B580'di.
 
 ## Bir sorunla mı karşılaştınız?
 
-GitHub'da hata şablonuyla bir issue açın. Şablonun istediği kayıtları `tools/report/` topluyor ve paylaşmadan önce seri
-numaralarını, UUID'leri, MAC adreslerini ve kullanıcı adlarını içinden çıkarıyor. Lütfen ham sistem raporu paylaşmayın.
+GitHub'da hata şablonuyla ve IntelXe Manager'ın Rapor sayfasından alınmış bir raporla bir issue açın (tam rapor için
+*Yönetici modu*nu açın; yaklaşık 12 saniye sürüyor). Rapor, paylaşmadan önce seri numaralarını, UUID'leri, MAC
+adreslerini ve kullanıcı adlarını içinden çıkarıyor. Lütfen ham sistem raporu paylaşmayın. Uygulama olmadan, örneğin
+SSH üzerinden, `tools/report/collect-macos.sh` aynı raporu hazırlıyor.
 macOS açılmıyorsa EFI'de açılış günlüğünü açın (uygulamaların EFI sayfası, `efi.sh --bootlog-apply`,
 `IntelXe-EFI.ps1 -Plan bootlog`); rapor (`--boot-logs`, `-BootLogs`) OpenCore'un günlüklerini ve kaydedilen panikleri
 de toplar.

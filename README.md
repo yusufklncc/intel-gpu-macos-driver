@@ -21,8 +21,8 @@ Ryzen 5 5600 with a B550 board).
 
 | | On the Arc B580 (macOS 26.7.1) |
 |---|---|
-| Desktop | composited on the GPU, 165 fps window dragging on a 180 Hz monitor, VRR (stuttered up to 0.1.7; 0.1.8's fix not yet confirmed: known issues), optional HiDPI modes |
-| Geekbench 7 | Metal **96.8k–99.5k** · OpenCL **87.1k–91.6k** (0.1.7, 16 Nov; 87–90% / 80–84% of the same card's Vulkan / OpenCL scores on Windows) |
+| Desktop | composited on the GPU, 165 fps window dragging on a 180 Hz monitor, VRR (fixed in 0.1.8: 180 fps with *Variable*, 0 of 913 frames late), optional HiDPI modes |
+| Geekbench 7 | Metal **96 956** · OpenCL **90 448** (0.1.8, 6-7 Dec; 87% / 83% of the same card's Vulkan / OpenCL scores on Windows) |
 | Video | H.264 / HEVC / AV1 / VP9 decode bit-exact and faster than Windows up to 4K; H.264 / HEVC / AV1 encode |
 | Vulkan CTS | 3.15 M cases, no GPU hangs: 1.77 M pass, 84 fail; the 50 timeouts are a CPU-side shader compile limit |
 
@@ -37,14 +37,14 @@ Ryzen 5 5600 with a B550 board).
 | | Supported | Notes |
 |---|---|---|
 | GPU | Intel Arc **B580** (8086:E20B); Arc **B570** (8086:E20C) from 0.1.4; Arc **Pro B60** (8086:E211) and **Pro B50** (8086:E212) from 0.1.5 | the B570 works by a user's report (issue #1), not tested by us; the Pro B60 and Pro B50 are untested: reports welcome; the Arc **Pro B70** (8086:E223, BMG-G31) starts only with the tester boot-arg `-intelxe_allow_g31`; other Intel GPUs: see [Project status](#project-status); nothing is claimed before it runs |
-| macOS | **26 Tahoe** (tested on 26.7.1; a tester runs 0.1.4 on 26.7.3, issue #3); 15 Sequoia (built from the same sources, not re-tested since the move to Tahoe) | x86_64 only |
+| macOS | **26 Tahoe** (tested on 26.7.1; users run 0.1.7 on 26.7.3, issues #1 and #10); 15 Sequoia (built from the same sources, not re-tested since the move to Tahoe) | x86_64 only |
 | Machine | a PC with OpenCore (tested: Z790, i7-14700K; a user runs it on a Ryzen 5 5600 + B550, issue #1) | Above 4G decoding and Resizable BAR on; AMD needs OpenCore's AMD kernel patches, and the Windows EFI builder makes Intel EFIs only so far |
 | Monitor | one DisplayPort monitor on the card | a second monitor is not supported yet |
 | Apple Silicon | no | Apple Silicon Macs cannot take a PCIe GPU |
 
 **Testers wanted.** We run the driver on the B580 only; a user runs it on a B570 (issue #1). The B570, Pro B60 and Pro B50 are the same BMG-G21 chip and use
 the same code; the driver reads their VRAM and BAR sizes from the card. If you have one, run the install as usual and
-open an issue with the report from `tools/report/`, even when everything works. The Pro B70 (BMG-G31) is a different
+open an issue with a report from IntelXe Manager's Report page, even when everything works. The Pro B70 (BMG-G31) is a different
 chip: its kernel bring-up can be tried with the boot-arg `-intelxe_allow_g31` (no Metal yet). What a tester checks, step
 by step: [DESIGN-platforms.md, "How to enable another BMG card"](docs/design/DESIGN-platforms.md#how-to-enable-another-bmg-card).
 
@@ -143,12 +143,11 @@ B580.*
   waits); no quick driver fix is known yet. The GuC low-latency hint, off by default since 0.1.4, no longer gains
   anything (17 Nov: OpenCL 85.6k / 86.9k off, 86.3k / 86.5k on); it stays opt-in (the app's *Power and app* page,
   *Fast GPU response for apps*, or `/Library/GPUBundles/NVMTLDriver.low-latency`).
-- With *Variable* chosen as the refresh rate, animations stuttered (17 Nov, IntelXe Manager's smoothness test: 4-49
-  fps with Variable, 179.9 with a fixed 180 Hz; also in 0.1.7). 0.1.8 keeps the Variable refresh window steady while it
-  runs; not yet confirmed on the B580 (`sudo sysctl debug.intelxefb_vrr_window=2` restores the old behaviour). If it
-  still stutters, use a fixed refresh rate.
-- A GPU fault (`MEMORY_CAT_ERROR`) during Geekbench 7 OpenCL with Safari open: much rarer with 0.1.8's kernel driver,
-  not gone (17 Nov: about 4 faults in 45 runs, against 5 of 6 runs on 0.1.7); candidate causes are under test.
+- A scaled 2560x1440 mode on a 4K panel garbles the output (issue #10, since 0.1.4). The opt-in GPU scaling of 0.1.8
+  (`sudo nvram intelxefb-gpuscale=1`, then restart) makes the 1x modes stable on a 1440p panel, where windows vanished
+  and reappeared, but has not been tried on a 4K panel yet. Use the native mode or another scaled mode meanwhile.
+- The optional HiDPI modes stop at sizes whose double fits 4096x2304. On a 3840x2160 panel that leaves only "looks like
+  1920x1080"; "looks like 2560x1440" needs a 5120x2880 backing, which is planned.
 - With the optional HiDPI modes on, the first ~10 seconds after a restart show a half-size wallpaper in the top-left
   quarter: macOS starts in its 1280x720 2x default and applies the chosen size only after login.
 - Command-line tools whose first Metal use is a VideoToolbox encode (ffmpeg) do not see our encoders in their first
@@ -161,7 +160,7 @@ The same card in the same machine, Intel's Windows driver against this driver
 
 | | Windows | macOS (this driver) |
 |---|---|---|
-| Geekbench 7 GPU | Vulkan 111 056 · OpenCL 108 544 | Metal 96.8k–99.5k · OpenCL 87.1k–91.6k (0.1.7) |
+| Geekbench 7 GPU | Vulkan 111 056 · OpenCL 108 544 | Metal 96 956 · OpenCL 90 448 (0.1.8) |
 | Video decode up to 4K | reference | bit-exact and faster |
 | Encode quality against Intel QSV (BD-rate) | reference | better for HEVC and AV1; H.264 within 1.5% |
 | Minecraft Java 1.21.1, Sodium + Iris + BSL (HIGH), windowed, same spot | 214–218 fps (Intel's OpenGL) | 197–205 fps (Zink) |
@@ -245,9 +244,8 @@ Releases follow [Semantic Versioning](https://semver.org) in its 0.x form until 
 (1.0.0): a new feature, a new macOS version or a new GPU raises the minor number (0.2.0); fixes alone raise the patch
 number (0.1.1). A change that needs manual steps when updating (an EFI change, renamed boot-args) comes with upgrade
 steps in the release notes. Packages, the GitHub tag and `install.sh` carry the release number; a kext or the Metal
-driver carries the number of the release that last rebuilt it (0.1.1 changed only the guide, the docs and the
-packaging; 0.1.2 rebuilt everything; 0.1.3 rebuilt IntelXeFB and NMXAGDC; 0.1.4 rebuilt IntelXe, IntelXeFB, NMXAccel
-and the Metal driver).
+driver carries the number of the release that last rebuilt it; the site's
+[Drivers page](https://yusufklncc.github.io/intel-gpu-macos-driver/drivers.html) lists it for each part ("Built in").
 
 ## Philosophy
 
@@ -279,8 +277,10 @@ private builds were called B580.
 
 ## Reporting a problem
 
-Open an issue with the bug template. `tools/report/` collects the logs it asks for and removes serial numbers, UUIDs,
-MAC addresses and user names first; please do not post raw system reports. If macOS does not start, turn on boot
+Open an issue with the bug template and a report from IntelXe Manager's Report page (turn on *Administrator mode*
+for the full report; it takes about 12 s). The report removes serial numbers, UUIDs, MAC addresses and user names
+first; please do not post raw system reports. Without the app, for example over SSH, `tools/report/collect-macos.sh`
+makes the same report. If macOS does not start, turn on boot
 logging in the EFI (the apps' EFI pages, `efi.sh --bootlog-apply`, `IntelXe-EFI.ps1 -Plan bootlog`); the report
 (`--boot-logs`, `-BootLogs`) then collects OpenCore's logs and the panics it saved.
 

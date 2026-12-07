@@ -481,6 +481,9 @@ only when you confirm your card's path. For a path other than the shipped table'
 - The shipped table is for a board whose ACPI names the slot's root port `\_SB.PC00.PEG1` and the card's own PCIe
   switch below it `PEGP`. Below `PEGP` every B580 looks the same: a downstream port at `PCI(0100)`, then the GPU at
   `PCI(0000)`.
+- Edit the EFI's `config.plist` after stage 4, not a copy from before it: copying an older `config.plist` over it
+  removes the entries stage 4 added (`IntelXe.kext`, `SSDT-ARCOFF.aml`, `HybridPM.kext`), and the driver then looks
+  not loaded (issue #12).
 - `iasl` is part of ACPICA: on Windows ACPICA's Windows binary tools (acpica.org, Downloads), on Linux the
   `acpica-tools` (or `iasl`) package, on macOS `brew install acpica` or the `iasl` inside
   [MaciASL](https://github.com/acidanthera/MaciASL/releases).
@@ -749,6 +752,11 @@ the monitor's full refresh rate (180 Hz and Variable on the test monitor): macOS
 scales each frame down to the panel. The override goes where other HiDPI tools put theirs
 (`/Library/Displays/Contents/Resources/Overrides`).
 
+**The largest sizes.** The sizes stop where their double fits 4096x2304. On a 3840x2160 monitor that leaves only
+"looks like 1920x1080"; "looks like 2560x1440", with its 5120x2880 backing, is planned. The scaled (not HiDPI)
+2560x1440 mode garbles the output on a 4K panel (issue #10); `intelxefb-gpuscale=1` in NVRAM (0.1.8, opt-in) lets
+WindowServer scale such modes on the GPU, but has not been tried on a 4K panel yet.
+
 **How far this was tested:** on a 2560x1440 monitor only; sizes for other monitors are untested.
 
 **Known: the first seconds after a restart.** While the modes are on, macOS starts the desktop in the 1280x720 size and
@@ -824,6 +832,25 @@ is `true`.
 **Check this setting above all before you move OpenCore to a RELEASE build.** With `true`, OpenCore's RELEASE build
 boots macOS without a console framebuffer. Its DEBUG build is slow enough to hide this.
 
+**The boot stops silently after `CoreAnalyticsHub` (stage 1, a B760 board).** The verbose log ends with
+`virtual boot CoreAnalyticsHub:start completed`: no `IOAPIC:`, `ACPI:` or `pci (...)` line follows, the screen stays
+on these lines, and USB never comes up (Num Lock does not answer). The driver is not involved yet; this is the
+OpenCore setup. On a Colorful B760M board with an i5-13490F two prebuilt SSDTs did not match the board's DSDT
+(issue #12, reported and solved by `@Raoshun-tech`):
+
+1. Dump your board's DSDT (SSDTTime, or `acpidump` and `iasl`) and check the paths in it before you trust a prebuilt
+   table.
+2. **The CPU table.** If the DSDT declares the CPUs as `Device` objects, not `Processor` objects, Dortania's
+   `SSDT-PLUG-DRTNIA` does nothing. Use `SSDT-PLUG-ALT` instead: the one SSDTTime makes from your DSDT, or the
+   source in the test machine's sample (`acpi/SSDT-PLUG-ALT.dsl`).
+3. **The RTC table.** The AWAC/RTC table must name the path your DSDT has. On that board the device is `\_SB.AWAC`;
+   an `SSDT-RTCAWAC` taken from another B760 board names `\_SB.RTCAWAC`, which does not exist there, so it did
+   nothing. Dortania's `SSDT-AWAC` (for `\_SB.AWAC`), or the table SSDTTime makes from your DSDT, is the right one.
+
+With both changed, that PC got past `CoreAnalyticsHub`, installed macOS 26 and runs the driver. Before that, the same
+PC had stopped right after `EXITBS:START`; the CPU settings that the test machine's sample lists in its README
+(`Cpuid1Data` and `Cpuid1Mask`, `ProvideCurrentCpuInfo`) got it past that point.
+
 **macOS does not start and you cannot tell why: boot logging.**
 
 1. Turn boot logging on from the boot that works (your USB stick) or from Windows: the apps' EFI pages
@@ -880,31 +907,49 @@ Then read the entry for your release below: it says what changed and if it needs
   replace it. You can also copy it by hand.
 - Its `config.plist` entry stays as it is. The same step replaces `HybridPM.kext` where it is used.
 
-**From 0.1.7:** take the four steps. 0.1.8 changes `IntelXe.kext` (step 2), `IntelXeFB.kext`, `NMXAccel.kext` and
-the Metal driver (step 1), and the Metal driver's system-volume copy (step 3, for Safari); nothing more is needed.
+**From 0.1.7:** take the four steps. 0.1.8 changes `IntelXe.kext` and `HybridPM.kext` (step 2, which also adds the
+three-level `SSDT-ARCOFF` where it was missing), `IntelXeFB.kext`, `NMXAccel.kext`, the Metal driver and Mesa's
+Vulkan driver (step 1), and their system-volume copy (step 3, for Safari); nothing more is needed.
 
 What 0.1.8 changes:
 
-- **Far fewer GPU faults in a compute program while another app frees GPU memory** (`MEMORY_CAT_ERROR`; 0.1.7's
-  known issue: Geekbench 7 OpenCL with Safari open): `IntelXe.kext`. Much rarer, not gone: on 17 Nov about 4 faults in
-  45 runs with Safari open, against 5 of 6 runs on 0.1.7; candidate causes for the rest are under test.
+- **The GPU fault in compute work is fixed** (`MEMORY_CAT_ERROR`, 0.1.7's known issue). A compute job (OpenCL, Metal
+  compute) was switched out in the middle of its work for an app that draws all the time (WindowServer, a browser).
+  Compute is now switched out only between commands, and freeing GPU memory no longer stalls other apps' work:
+  `IntelXe.kext`. Geekbench 7 OpenCL with Safari open faulted on its first run after boot in about 9 of 10 boots;
+  with 0.1.8, 0 faults in 12 boots, and the desktop stays at 180 fps during Geekbench.
+- **Variable refresh runs at the panel's rate:** apps saw 20-54 fps in the app's smoothness test while the panel ran
+  at 180 Hz. The frame-timing stamps now travel with each frame's completion, as in Apple's drivers: 180 fps, 0 of 913
+  frames late: `IntelXeFB.kext` and `NMXAccel.kext`.
 - **Heavy blur keeps up with the refresh rate:** while frames keep missing their refresh, the display boost raises the
   GPU clock in steps until they stop (a web page full of backdrop blur: 90 -> 173-177 fps at 180 Hz). Video and an
   idle desktop draw the same power as before: `IntelXe.kext`.
 - **A monitor that was off or in standby at boot gets all its modes** when it comes on: `IntelXeFB.kext` reads its
   EDID again and rebuilds the mode list and VRR. Before, it could stay at 165 Hz or on a fixed list of 25 modes.
-- **Variable refresh:** while it runs, the refresh window stays the mode's own, as on Linux; before, *Variable* could
-  stutter (4-49 fps in the app's smoothness test): `IntelXeFB.kext`. Not yet confirmed on the B580;
-  `sudo sysctl debug.intelxefb_vrr_window=2` goes back to the old behaviour until the next restart.
 - **The Memoji picker, the lock screen and Spotlight no longer crash** in the Metal driver (nullmoth 3.0/3.1 and a
-  shader-cache path fix): the Metal driver, both copies.
-- IntelXe Manager (macOS and Windows), `efi.sh` and `IntelXe-EFI.ps1` make the three-level `SSDT-ARCOFF` on B550 and
-  other boards whose card port has no ACPI name; the diagnostics report no longer marks nearly every step "timed out".
-  The Xe probe stick image is still `xe-probe-stick-0.1.0.img.zip`.
+  shader-cache name fix, issue #1): the Metal driver, both copies.
+- **Chrome, Edge and other Chromium 157+ browsers get GPU acceleration** under their new GPU sandbox (issue #11):
+  Mesa's Vulkan driver.
+- **Camera previews drawn through Metal** are no longer black: the 4:2:2 camera formats are supported
+  (`NVMTL_YUV422=0` in `/Library/GPUBundles/nvmtl/nvrm610.conf` turns them off). Animated Electron and Chromium
+  windows behind others no longer flicker with many windows open (PR #16): the Metal driver.
+- Workarounds that Linux applies to this GPU and the driver lacked are applied (GPU memory table writes, render state
+  after a GPU reset, a sleep step, the second display pipe's power).
+- `HybridPM.kext` supports Core Ultra 200V (PR #13); the EFI tools add it on Core Ultra 200S and 200V CPUs. IntelXe
+  Manager (macOS and Windows), `efi.sh` and `IntelXe-EFI.ps1` make the three-level `SSDT-ARCOFF` on B550 and other
+  boards whose card port has no ACPI name, and handle AMD CPUs and virtual machines (issue #15,
+  [AMD CPUs and virtual machines](#amd-cpus-and-virtual-machines)). The diagnostics report takes about 12 s and no
+  longer marks nearly every step "timed out". The Xe probe stick image is still `xe-probe-stick-0.1.0.img.zip`.
+- **New, opt-in:** Safari hardware video decoding (AV1 and VP9; H.264 and HEVC where Apple's decoder cannot run)
+  through the system-volume copy: `sudo touch /Library/GPUBundles/nvmtl/intelxedec-webkit`, then restart Safari.
+  GPU scaling for driver modes smaller than the panel (issue #10): `sudo nvram intelxefb-gpuscale=1` and a restart; on
+  a 1440p panel the 1x modes, where windows vanished and reappeared, are stable with it (not yet tried on a 4K panel);
+  `sudo nvram -d intelxefb-gpuscale` undoes it.
 
-Something misbehaves since 0.1.8? `sudo sysctl debug.intelxe.disp_boost_misses=0` goes back to 0.1.7's display boost
-(only when a window starts after idle) until the next restart. If it fixes something, please send a report that names
-it ([Reporting a problem](#reporting-a-problem)).
+Something misbehaves since 0.1.8? Until the next restart, `sudo sysctl debug.intelxe.disp_boost_misses=0` goes back to
+0.1.7's display boost (only when a window starts after idle), and
+`sudo sysctl debug.intelxefb_vrr_stamp=1 debug.nmxaccel_vrr_txn=0` to 0.1.7's Variable refresh timing. If one of them
+fixes something, please send a report that names it ([Reporting a problem](#reporting-a-problem)).
 
 **From 0.1.6:** take the four steps. 0.1.7 changes `IntelXe.kext` (step 2), and the Metal driver and Mesa's Vulkan
 driver in both copies (step 3, for Safari). Then, **after the restart, clear the icon caches once**: app icons that

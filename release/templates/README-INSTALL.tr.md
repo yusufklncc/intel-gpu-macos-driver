@@ -495,6 +495,9 @@ yeniden açılmadan önce yapın.
   başlayamaz.
 - Paketteki tablo, yuvanın kök portunu `\_SB.PC00.PEG1`, kartın kendi PCIe anahtarını da onun altında `PEGP` diye
   adlandıran bir anakart için. `PEGP`'nin altı her B580'de aynı: `PCI(0100)`'de bir alt port, `PCI(0000)`'da GPU.
+- 4. aşamadan sonra EFI'deki `config.plist`'i düzenleyin, ondan önceki bir kopyasını değil: üzerine daha eski bir
+  `config.plist` kopyalamak 4. aşamanın eklediği kayıtları (`IntelXe.kext`, `SSDT-ARCOFF.aml`, `HybridPM.kext`) siler
+  ve sürücü yüklenmemiş gibi görünür (issue #12).
 - `iasl` ACPICA'nın bir parçasıdır: Windows'ta ACPICA'nın Windows araçları (acpica.org, Downloads), Linux'ta
   `acpica-tools` (ya da `iasl`) paketi, macOS'ta `brew install acpica` ya da
   [MaciASL](https://github.com/acidanthera/MaciASL/releases)'in içindeki `iasl`.
@@ -776,6 +779,12 @@ monitörün tam yenileme hızında çalışır (test monitöründe 180 Hz ve De�
 da her kareyi panelin çözünürlüğüne küçültür. Ekran ayarı, diğer HiDPI araçlarının kullandığı yere yazılır
 (`/Library/Displays/Contents/Resources/Overrides`).
 
+**En büyük boyutlar.** Boyutlar, iki katı 4096x2304'e sığanlarda duruyor. 3840x2160 bir monitörde bu yalnızca
+"1920x1080 gibi görünür" boyutunu bırakıyor; 5120x2880'lik arka tamponuyla "2560x1440 gibi görünür" planlanıyor.
+Ölçeklenmiş (HiDPI olmayan) 2560x1440 mod 4K bir panelde görüntüyü bozuyor (issue #10); NVRAM'deki
+`intelxefb-gpuscale=1` (0.1.8, isteğe bağlı) bu modları WindowServer'ın GPU'da ölçeklemesini sağlıyor, ama 4K bir
+panelde henüz denenmedi.
+
 **Ne kadar denendi:** yalnızca 2560x1440 bir monitörde; başka monitörlerde boyutlar denenmedi.
 
 **Bilinen durum: yeniden başlattıktan sonraki ilk saniyeler.** Modlar açıkken macOS masaüstünü 1280x720 boyutunda
@@ -859,6 +868,26 @@ içindeki raporda `watchdogd` geçiyor ve `UEFI > Output > ReconnectGraphicsOnCo
 **OpenCore'u RELEASE derlemesine geçirmeden önce bu ayarı mutlaka denetleyin.** Ayar `true` iken OpenCore'un RELEASE
 derlemesi macOS'u konsol framebuffer'ı olmadan açar. DEBUG derlemesi yavaş olduğu için bu sorun onda görünmez.
 
+**Açılış `CoreAnalyticsHub`'tan sonra sessizce duruyor (1. aşama, B760 bir anakart).** Ayrıntılı günlük
+`virtual boot CoreAnalyticsHub:start completed` satırıyla bitiyor: ardından ne `IOAPIC:`, ne `ACPI:`, ne de
+`pci (...)` satırı geliyor, ekran bu satırlarda kalıyor ve USB hiç açılmıyor (Num Lock tepki vermiyor). Sürücü henüz
+devrede değil; sorun OpenCore kurulumunda. i5-13490F'li bir Colorful B760M anakartta hazır alınmış iki SSDT,
+anakartın DSDT'siyle uyuşmuyordu (issue #12; bildiren ve çözen `@Raoshun-tech`):
+
+1. Anakartınızın DSDT'sini çıkarın (SSDTTime ya da `acpidump` ve `iasl`) ve hazır bir tabloya güvenmeden önce içindeki
+   yollara bakın.
+2. **İşlemci tablosu.** DSDT işlemcileri `Processor` değil `Device` nesneleri olarak tanımlıyorsa Dortania'nın
+   `SSDT-PLUG-DRTNIA`'sı hiçbir şey yapmaz. Onun yerine `SSDT-PLUG-ALT` kullanın: SSDTTime'ın sizin DSDT'nizden
+   yaptığı tablo ya da test makinesinin örnek yapılandırmasındaki kaynağı (`acpi/SSDT-PLUG-ALT.dsl`).
+3. **RTC tablosu.** AWAC/RTC tablosu, DSDT'nizdeki yolu adlandırmalı. O anakartta aygıt `\_SB.AWAC`; başka bir B760
+   anakarttan alınan bir `SSDT-RTCAWAC` ise orada olmayan `\_SB.RTCAWAC`'ı adlandırıyor, bu yüzden hiçbir şey
+   yapmıyordu. Doğrusu Dortania'nın `SSDT-AWAC`'ı (`\_SB.AWAC` için) ya da SSDTTime'ın sizin DSDT'nizden yaptığı
+   tablo.
+
+İkisi de değişince o bilgisayar `CoreAnalyticsHub`'ı geçti, macOS 26'yı kurdu ve sürücüyü çalıştırıyor. Bundan önce
+aynı bilgisayar `EXITBS:START`'ın hemen ardından duruyordu; test makinesinin örnek yapılandırmasının README'sinde
+listelenen işlemci ayarları (`Cpuid1Data` ve `Cpuid1Mask`, `ProvideCurrentCpuInfo`) onu bu noktadan geçirdi.
+
 **macOS açılmıyor ve nedenini anlayamıyorsunuz: açılış günlüğü.**
 
 1. Açılış günlüğünü çalışan bir açılıştan (USB belleğiniz) ya da Windows'tan açın: uygulamaların EFI sayfası
@@ -919,34 +948,54 @@ bulursunuz.
   `IntelXe-EFI.ps1` onu değiştirir. Elle de kopyalayabilirsiniz.
 - `config.plist` kaydı olduğu gibi kalır. Kullanılıyorsa `HybridPM.kext`'i de aynı adım değiştirir.
 
-**0.1.7'den:** dört adımı yapın. 0.1.8, `IntelXe.kext`'i (2. adım), `IntelXeFB.kext`'i, `NMXAccel.kext`'i ve Metal
-sürücüsünü (1. adım) ve Metal sürücüsünün sistem diski kopyasını (3. adım, Safari için) değiştiriyor; başka bir şey
+**0.1.7'den:** dört adımı yapın. 0.1.8, `IntelXe.kext`'i ve `HybridPM.kext`'i (2. adım; bu adım üç seviyeli
+`SSDT-ARCOFF`'u eksik olduğu yerde de ekliyor), `IntelXeFB.kext`'i, `NMXAccel.kext`'i, Metal sürücüsünü ve Mesa'nın
+Vulkan sürücüsünü (1. adım) ve bunların sistem diski kopyasını (3. adım, Safari için) değiştiriyor; başka bir şey
 gerekmiyor.
 
 0.1.8'de neler değişti:
 
-- **Başka bir uygulama GPU belleğini bırakırken hesaplama yapan bir programda çok daha az GPU hatası**
-  (`MEMORY_CAT_ERROR`; 0.1.7'nin bilinen sorunu: Safari açıkken Geekbench 7 OpenCL): `IntelXe.kext`. Çok daha seyrek,
-  ama tamamen gitmedi: 17 Kasım'da Safari açıkken yaklaşık 45 denemede 4 hata, 0.1.7'de 6 denemenin 5'inde; geri
-  kalanın olası nedenleri deneniyor.
+- **Hesaplama işlerindeki GPU hatası düzeltildi** (`MEMORY_CAT_ERROR`, 0.1.7'nin bilinen sorunu). Bir hesaplama işi
+  (OpenCL, Metal hesaplama), sürekli çizim yapan bir uygulama (WindowServer, bir tarayıcı) için işinin ortasında
+  durdurulup kenara alınıyordu. Hesaplama işleri artık yalnızca komutların arasında kenara alınıyor, GPU belleğini
+  bırakmak da artık başka uygulamaların işini durdurmuyor: `IntelXe.kext`. Safari açıkken Geekbench 7 OpenCL,
+  açılıştan sonraki ilk koşusunda yaklaşık 10 açılışın 9'unda hataya düşüyordu; 0.1.8'le 12 açılışta 0 hata, Geekbench
+  sırasında masaüstü de 180 fps'te kalıyor.
+- **Değişken yenileme panelin hızında çalışıyor:** panel 180 Hz'te çalışırken uygulamalar, uygulamanın akıcılık
+  testinde 20-54 fps görüyordu. Kare zamanlama damgaları artık Apple'ın sürücülerindeki gibi her karenin
+  tamamlanmasıyla birlikte gidiyor: 180 fps, 913 karenin 0'ı gecikmeli: `IntelXeFB.kext` ve `NMXAccel.kext`.
 - **Yoğun bulanıklık yenileme hızına yetişiyor:** kareler yenileme anını kaçırmayı sürdürdükçe GPU saat takviyesi
   (display boost), GPU saatini kaçırmalar bitene kadar adım adım yükseltiyor (backdrop blur'la dolu bir web sayfası:
   180 Hz'de 90 -> 173-177 fps). Video oynatırken ve masaüstü boştayken çekilen güç eskisiyle aynı: `IntelXe.kext`.
 - **Açılışta kapalı ya da bekleme modunda olan bir monitör, açıldığında bütün modlarını alıyor:** `IntelXeFB.kext`
   EDID'sini yeniden okuyup mod listesini ve VRR'yi yeniden kuruyor. Önceden 165 Hz'de ya da 25 modluk sabit bir
   listede kalabiliyordu.
-- **Değişken yenileme:** çalışırken yenileme penceresi Linux'taki gibi modun kendi penceresi olarak kalıyor; önceden
-  *Değişken* takılabiliyordu (uygulamanın akıcılık testinde 4-49 fps): `IntelXeFB.kext`. B580'de henüz doğrulanmadı;
-  `sudo sysctl debug.intelxefb_vrr_window=2` bir sonraki yeniden başlatmaya kadar eski davranışa döner.
 - **Memoji seçici, kilit ekranı ve Spotlight artık Metal sürücüsünde çökmüyor** (nullmoth 3.0/3.1 ve bir shader
-  önbelleği yolu düzeltmesi): Metal sürücüsü, iki kopyası da.
-- IntelXe Manager (macOS ve Windows), `efi.sh` ve `IntelXe-EFI.ps1`, kart portunun ACPI adı olmayan B550 ve diğer
-  anakartlarda üç seviyeli `SSDT-ARCOFF`'u hazırlıyor; tanılama raporu artık neredeyse her adımı "zaman aşımı" olarak
-  işaretlemiyor. Xe tarama belleği görüntüsü hâlâ `xe-probe-stick-0.1.0.img.zip`.
+  önbelleği adı düzeltmesi, issue #1): Metal sürücüsü, iki kopyası da.
+- **Chrome, Edge ve diğer Chromium 157+ tarayıcılar** yeni GPU sandbox'larında **GPU hızlandırmasını alıyor** (issue
+  #11): Mesa'nın Vulkan sürücüsü.
+- **Metal ile çizilen kamera önizlemeleri** artık siyah kalmıyor: 4:2:2 kamera biçimleri destekleniyor
+  (`/Library/GPUBundles/nvmtl/nvrm610.conf` içindeki `NVMTL_YUV422=0` kapatır). Çok pencere açıkken arkadaki hareketli
+  Electron ve Chromium pencereleri artık titremiyor (PR #16): Metal sürücüsü.
+- Linux'un bu GPU'ya uyguladığı ama sürücüde eksik olan geçici çözümler uygulanıyor (GPU bellek tablosu yazmaları, bir
+  GPU sıfırlamasından sonraki çizim durumu, bir uyku adımı, ikinci ekran hattının gücü).
+- `HybridPM.kext` Core Ultra 200V'yi destekliyor (PR #13); EFI araçları onu Core Ultra 200S ve 200V işlemcilere
+  ekliyor. IntelXe Manager (macOS ve Windows), `efi.sh` ve `IntelXe-EFI.ps1`, kart portunun ACPI adı olmayan B550 ve
+  diğer anakartlarda üç seviyeli `SSDT-ARCOFF`'u hazırlıyor, AMD işlemcileri ve sanal makineleri de tanıyor (issue #15,
+  [AMD işlemciler ve sanal makineler](#amd-işlemciler-ve-sanal-makineler)). Tanılama raporu yaklaşık 12 saniye sürüyor
+  ve artık neredeyse her adımı "zaman aşımı" olarak işaretlemiyor. Xe tarama belleği görüntüsü hâlâ
+  `xe-probe-stick-0.1.0.img.zip`.
+- **Yeni, isteğe bağlı:** sistem diski kopyası üzerinden Safari'de donanımla video çözme (AV1 ve VP9; Apple'ın kod
+  çözücüsünün çalışamadığı yerde H.264 ve HEVC): `sudo touch /Library/GPUBundles/nvmtl/intelxedec-webkit`, sonra
+  Safari'yi yeniden başlatın. Panelden küçük sürücü modları için GPU'da ölçekleme (issue #10):
+  `sudo nvram intelxefb-gpuscale=1` ve yeniden başlatma; 1440p bir panelde pencerelerin kaybolup yeniden göründüğü 1x
+  modlar bununla kararlı (4K bir panelde henüz denenmedi); `sudo nvram -d intelxefb-gpuscale` geri alır.
 
-0.1.8'den beri bir şey sorun mu çıkarıyor? `sudo sysctl debug.intelxe.disp_boost_misses=0`, bir sonraki yeniden
-başlatmaya kadar 0.1.7'nin GPU saat takviyesine döner (yalnızca GPU boştayken bir pencere açıldığında). Bir sorunu
-çözüyorsa lütfen bunu belirterek bir rapor gönderin ([Sorun bildirmek](#sorun-bildirmek)).
+0.1.8'den beri bir şey sorun mu çıkarıyor? Bir sonraki yeniden başlatmaya kadar
+`sudo sysctl debug.intelxe.disp_boost_misses=0` 0.1.7'nin GPU saat takviyesine (yalnızca GPU boştayken bir pencere
+açıldığında), `sudo sysctl debug.intelxefb_vrr_stamp=1 debug.nmxaccel_vrr_txn=0` de 0.1.7'nin Değişken yenileme
+zamanlamasına döner. Biri bir sorunu çözüyorsa lütfen bunu belirterek bir rapor gönderin
+([Sorun bildirmek](#sorun-bildirmek)).
 
 **0.1.6'dan:** dört adımı yapın. 0.1.7, `IntelXe.kext`'i (2. adım), iki kopyadaki Metal sürücüsünü ve Mesa'nın
 Vulkan sürücüsünü (3. adım, Safari için) değiştiriyor. Ardından **yeniden başlattıktan sonra simge önbelleklerini bir

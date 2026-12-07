@@ -3,13 +3,13 @@
 > Design note with its date: it records the analysis and the state of that day, not the current status. Current
 > state: `docs/ROADMAP.md` ("Submission cost and latency", "GPU resets").
 >
-> "What rb8c changes", "rb8d", "rb8e" and "rb8f" shipped in 0.1.5 without fixing the fault. **Status: much rarer in
-> 0.1.8, not gone.** The LITE TLB invalidations of section "tlblite" removed the HEAVY-invalidation cause (16 Nov: 17 of
-> 17 runs clean). On 17 Nov the release candidate's kernel still met type-1 CAT errors during Geekbench 7 OpenCL with
-> Safari open, in another process's context, some with a GT reset: about 4 events in 45 runs, against 5 of 6 runs on
-> 0.1.7. Those do not follow the HEAVY pattern (the last PPGTT invalidation 3-82 ms before, not ~27 us). Candidate
-> causes are under test (direct submission's write ordering, branch `dswmb`, in 0.1.8; preemption and context-state
-> knobs on a diagnostic build).
+> "What rb8c changes", "rb8d", "rb8e" and "rb8f" shipped in 0.1.5 without fixing the fault. **Status: fixed in
+> 0.1.8.** There were two causes. The LITE TLB invalidations of section "tlblite" removed the HEAVY-invalidation cause
+> (16 Nov: 17 of 17 runs clean). The type-1 CAT errors the release candidate still met on 17 Nov (Geekbench 7 OpenCL
+> with Safari open, about 4 events in 45 runs, the last PPGTT invalidation 3-82 ms before, not ~27 us) had another:
+> GPU compute work preempted below command level for a client that draws all the time. 0.1.8 preempts compute only at
+> command boundaries (`debug.intelxe.gpgpu_preempt`, default 3): 0 faults in 12 boots with the reproducer. Section
+> "catnight: command-level preemption" at the end.
 
 ## The faults
 
@@ -336,3 +336,41 @@ why it does not fault there was not established. The H2G messages here are bit f
   counted) passed without a stalled invalidation, which suggests the GuC echoes the 32-bit value, but neither that nor
   the reason for Linux's limit is established. Checked 17 Nov: no issue. The seqno is 32 bits and every comparison
   handles the wrap (host test `kernel/IntelXe/tests/tlbinring_test.cpp`, the words and fences on both sides of 2^32).
+
+## catnight: command-level preemption, the second cause and the fix (17 Nov to 7 Dec, 0.1.8)
+
+### Reproducer
+- Reboot, auto-login, open Safari, then start Geekbench 7 OpenCL at once. About 90 % of such boots met a type-1 CAT
+  error on that first run; later runs in the same boot were clean; after a GT reset every run met one.
+
+### Diagnostic build `catdiag2`
+- The fault VA `0x210000000` (the same address as in the 12 Nov dump above) is the shader heap's base + 256 MB, and it
+  was unbound.
+- WindowServer submitted to rcs about 0.4-0.5 ms before each CAT error.
+- The vmcheck of the page tables found 0 anomalies.
+
+### Knob arms over boots
+The preemption level of render contexts was set per boot with `debug.intelxe.gpgpu_preempt` (`xe_preempt.h`, Linux's
+debugfs `gpgpu_preemption_level`):
+
+| `gpgpu_preempt` | Level | Boots with a CAT error |
+|---|---|---|
+| 0 | unchanged: the hardware's mid-thread | 4 of 5 |
+| 2 | thread-group | 3 of 8 |
+| 3 | command | 0 of 9 |
+
+### Ruled out
+The GGTT write ordering (`debug.intelxe.ggtt_wa`), direct submission's write ordering (`debug.intelxe.ds_wmb`), direct
+submission itself, starting render contexts from the golden image (`debug.intelxe.default_lrc`), huge pages, the disk
+shader caches, CVMServer, the time since boot and first-use VRAM.
+
+### The fix
+Compute work is preempted only at command boundaries: `debug.intelxe.gpgpu_preempt` defaults to 3, written to
+`CS_CHICKEN1` by an `MI_LOAD_REGISTER_IMM` in the ring before every render batch (IntelXe's contexts start without a
+saved image, so there is no `CTX_CS_CHICKEN1` dword to set as Linux does; `kernel/README.md`). 0 = the hardware's
+mid-thread level and 2 = thread-group are kept for A/B tests; thread-group still faults. 0.1.8 on the B580
+(6-7 Dec): 0 faults in 12 boots with the reproducer, the desktop at 180 fps during Geekbench, scores unchanged
+(OpenCL 90 448, Metal 96 956).
+
+### Open
+- Why thread-group preemption faults too. A missing system routine (`STATE_SIP`) explains the mid-thread faults only.

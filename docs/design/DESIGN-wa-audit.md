@@ -1,7 +1,8 @@
 # Linux xe workarounds and tunings on BMG, audited against IntelXe / IntelXeFB (waaudit, 2026-12-04)
 
 > Design note with its date: it records the audit and the state of that day, not the current status. Branch `waaudit`
-> (from `rc018c`), **untested on hardware** (build and host tests only).
+> (from `rc018c`), untested on hardware on that day (build and host tests only). **Status: shipped in 0.1.8**, which
+> ran on the B580 on 6-7 Dec.
 
 Scope: every hardware workaround (WA) and tuning that Linux xe applies to the Arc B580. The B580 is BMG-G21: graphics IP
 20.01 (Xe2_HPG), media 13.01 (Xe2_LPM, standalone media GT), display 14.01 (Xe2_HPD).
@@ -9,8 +10,8 @@ Scope: every hardware workaround (WA) and tuning that Linux xe applies to the Ar
 The audit was prompted by Wa_22019338487 (the GGTT write counter). A previous check had found it missing on BMG's
 primary GT. It is implemented on branch `ggttwa` (3f73292), which `rc018c` does not contain.
 
-The rare GuC `MEMORY_CAT_ERROR` type 1 on a render context (DESIGN-cat-fault.md) is why this audit looks hardest at
-items that touch the render/compute engines, the GuC, memory and caches.
+The rare GuC `MEMORY_CAT_ERROR` type 1 on a render context (DESIGN-cat-fault.md; fixed in 0.1.8 by command-level GPGPU
+preemption) is why this audit looks hardest at items that touch the render/compute engines, the GuC, memory and caches.
 
 ## Sources
 

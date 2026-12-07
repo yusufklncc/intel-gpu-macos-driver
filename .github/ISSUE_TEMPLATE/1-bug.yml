@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        **First make a report.** On macOS, run `sh collect-macos.sh` from [`tools/report`](../tree/main/tools/report). It takes about a minute and prints a report ID like `XR-1A2B3C4D`. Then drag the file it wrote (`xe-report-XR-….tar.gz`) into the "What happens" box below.
+        **First make a report.** On macOS, open IntelXe Manager's **Report** page, turn on *Administrator mode* and press *Create a diagnostics report*. It takes about 12 seconds, puts `xe-report-XR-….tar.gz` on your Desktop and shows a report ID like `XR-1A2B3C4D`; *Report a bug* opens this form with the ID filled in. Then drag the file into the "What happens" box below. Without the app (over SSH, for example), `sh collect-macos.sh` from [`tools/report`](../tree/main/tools/report) makes the same report.
 
         It collects your hardware, the driver's state, logs and the OpenCore config, with serial numbers, names, MAC addresses and Wi-Fi names removed. Nothing is uploaded until you attach the file.
 

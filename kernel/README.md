@@ -74,7 +74,7 @@ follows Linux `drivers/gpu/drm/xe` closely.
     control registers on a link it changes). After a system wake the last 0 or 1 is applied again where the links lost
     it.
 
-**Version:** since 0.1.2 the kext carries the number of the release that last rebuilt it (0.1.4 here). 0.1.0 to 0.1.3
+**Version:** since 0.1.2 the kext carries the number of the release that last rebuilt it (0.1.8 here). 0.1.0 to 0.1.3
 shipped `rb7u` (renamed to IntelXe; tested on macOS 26.7.1); 0.1.4 adds the B570's ID, the NVRAM settings, the sensors and job-timing sysctls, the engine dump and direct submission (the 9 Nov test build), and since 10 Nov in this tree the platform descriptors, user fences, the wider CAT-fault dump, the card and package power in `debug.intelxe.sensors` and the experimental, untested ASPM sysctls. `rb7u` is
 `rb7t` (VRAM-shared IOSurfaces fixed at boot, purgeable BOs, shared BOs, external fds behind `debug.intelxe.fds`)
 plus `rb7u` (macOS 26 starts drivers while the card is still leaving its reset: wait for config space, read the VRAM
@@ -120,7 +120,7 @@ An IOFramebuffer for the card's DisplayPort outputs (display IP 14.01, C20 PHYs)
   for is `debug.intelxefb_pipeb_mode` (empty = pipe A's timing, `1920x1080@60`, `1920x1080@60n`, `edid`, with
   `:tc1`..`:tc4`/`:a` for the port). Design: [`docs/design/DESIGN-second-pipe.md`](../docs/design/DESIGN-second-pipe.md).
 
-**Version:** the number of the release that last rebuilt it (0.1.4 here). 0.1.0 to 0.1.2 shipped v10m: boot1 + v9 + v10b (`intelxefbRunGated`: NMXAccel's pipe registration inside IOGraphics' gate order; detailed timings answered with their mode size) + v10c (boot-guard fix) + the later steps up to v10m (modes from the EDID). 0.1.3 added refresh rates above the firmware's mode, Adaptive-Sync modes on by default and the opt-in HiDPI modes (`intelxefb-hidpi`); 0.1.4 reads the user settings from NVRAM (`intelxefb-hwcursor`, `intelxefb-dpms`, `intelxefb-vrr-lfc`, `intelxefb-vrr-floor`).
+**Version:** the number of the release that last rebuilt it (0.1.8 here). 0.1.0 to 0.1.2 shipped v10m: boot1 + v9 + v10b (`intelxefbRunGated`: NMXAccel's pipe registration inside IOGraphics' gate order; detailed timings answered with their mode size) + v10c (boot-guard fix) + the later steps up to v10m (modes from the EDID). 0.1.3 added refresh rates above the firmware's mode, Adaptive-Sync modes on by default and the opt-in HiDPI modes (`intelxefb-hidpi`); 0.1.4 reads the user settings from NVRAM (`intelxefb-hwcursor`, `intelxefb-dpms`, `intelxefb-vrr-lfc`, `intelxefb-vrr-floor`).
 
 Boot guard (`intelxe-guard` in NVRAM): after two accelerated boots in a row that end inside their first minute the next boots arm with
 NMXAccel's safest settings (`IntelXeFBAccelSafe`); four in a row turn acceleration off for the next boots (`intelxe-accel-off`, until
@@ -170,7 +170,7 @@ wait that would sleep poll its queue seqnos for up to N us. `debug.intelxe.waitl
 names the interrupt source and counts the filter's runs, its wakeups and the polls (`xe_waitlat.h`; host test
 `tests/waitlat_test.cpp`).
 
-GGTT write ordering (ggttwa, in this tree, untested on hardware, ON by default as in Linux): Wa_22019338487 on graphics
+GGTT write ordering (ggttwa, shipped in 0.1.8, ON by default as in Linux): Wa_22019338487 on graphics
 20.01 (BMG-G21), `xe_ggtt.c:184-215`: after every 1100 CPU writes of GGTT entries, a dummy write of 0 to the primary GT's
 read-only `GMD_ID` (0xd8c), so the gunit completes the entry writes before it takes more. One counter for the GGTT, under
 one spinlock: IntelXe's own entries (`ggttMap`, `ggttMapVram`, `ggttClear`) and IntelXeFB's (slots, cursor, home surface,
@@ -185,12 +185,26 @@ detaches it before the plane is armed, as through 0.1.7. `debug.intelxefb_scaler
 `intelxefb_scaler_late_detach=1`) detaches it after the arm, as Linux does (`commit_pipe_post_planes`); that order is
 also taken whenever `intelxefb_gpuscale=1` (`IntelXeFBScale.h`; host test `IntelXeFB/tests/scale_test.cpp`).
 
-Workaround audit (waaudit, in this tree, untested on hardware; `docs/design/DESIGN-wa-audit.md`): every Linux xe
+Workaround audit (waaudit, shipped in 0.1.8 and run on the B580 6-7 Dec; `docs/design/DESIGN-wa-audit.md`): every Linux xe
 workaround and tuning for BMG checked against IntelXe/IntelXeFB. Added: Wa_14019789679 (SVG state in the golden render
 context), the WMTP-fuse CS_CHICKEN1 LRI, Wa_16023588340's suspend half (`debug.intelxe.wa_skip` bits 0-2 leave them out,
 boot-arg `intelxe_wa_skip=N`; default 0 = all on), Wa_22021048059 on the second pipe's power well
 (`debug.intelxefb_wa_skip` bit 0). `debug.intelxe.default_lrc=1` (boot-arg `-intelxe_default_lrc`) starts render contexts
 from the golden image as Linux does (off by default until tested). Host test `tests/waaudit_test.cpp`.
+
+GPGPU preemption level (catpatch, 0.1.8; the `MEMORY_CAT_ERROR` fix, `docs/design/DESIGN-cat-fault.md`):
+`debug.intelxe.gpgpu_preempt` sets the level at which the GuC may switch a render context's compute work out for
+another queue, written to `CS_CHICKEN1` by an `MI_LOAD_REGISTER_IMM` in the ring before every render batch (IntelXe's
+contexts start without a saved image, so there is no `CTX_CS_CHICKEN1` dword to set as Linux's
+`xe_lrc_set_gpgpu_preemption_level` does). 3 = command (default): compute is switched out only at command boundaries.
+2 = thread-group (Mesa ANV's own choice), 1 = mid-thread (refused when the WMTP fuse is set), 0 = nothing written, so
+a context keeps the level it last had (the hardware's mid-thread). Why 3: below command level, compute switched out
+for a client that draws all the time (WindowServer, a browser) faulted with a GuC `MEMORY_CAT_ERROR`; with the
+reproducer (the first Geekbench 7 OpenCL run after boot, Safari open) level 0 faulted in 4 of 5 boots, level 2 in 3 of
+8, level 3 in 0 of 9, and 0.1.8 in 0 of 12. Why thread-group faults too is open (a missing system routine, STATE_SIP,
+explains mid-thread only). Linux's debugfs knob is `gpgpu_preemption_level` (`xe_gt_debugfs.c`);
+`debug.intelxe.ctxpreempt` and the CAT dump read the level back from a saved context image. `xe_preempt.h`; host test
+`tests/preempt_test.cpp`.
 
 EDID re-detection on a DP hotplug (edidhpd, in this tree, untested on hardware): a long HPD pulse on the panel's port runs
 Linux's full detection (`intel_dp_detect`: the sink's DPCD, the link state with a retrain if needed, the EDID again),
@@ -205,7 +219,7 @@ the firmware trained is retrained only if its status says so). `sudo sysctl -n d
 DisplayID block, as the G5's standby EDID). Host test: `cd kernel/IntelXeFB/tests && c++ -std=c++17 -Wall -Wextra -I..
 -o edidhpd_test edidhpd_test.cpp ../IntelXeEdid.cpp && ./edidhpd_test`.
 
-Variable refresh (vrrfix, untested on hardware): in a *Variable* mode the Adaptive-Sync window stays the mode's
+Variable refresh window (vrrfix, shipped in 0.1.8): in a *Variable* mode the Adaptive-Sync window stays the mode's
 [vmin, vmax] while VRR runs, as Linux keeps it (flipline = vmin; flipline/vmin/vmax change only with VRR off), and every
 flip pushes, so a ready frame reaches the panel within the panel's shortest frame. Until 0.1.8 CoreDisplay's
 per-transaction window went into TRANS_VRR_FLIPLINE/VMAX on the running timing generator and, without one, the cadence
@@ -217,14 +231,23 @@ pacer. `sudo sysctl -n debug.intelxefb_vrrinfo` ends with the policy and the las
 `IntelXeFBVrrWindow.h` is MIT. Host test: `cd kernel/IntelXeFB/tests && c++ -std=c++17 -Wall -Wextra -Wconversion
 -Wsign-conversion -I.. -o vrrwindow_test vrrwindow_test.cpp && ./vrrwindow_test`.
 
-VRR VBL clock (vrrpace, in this tree, untested on hardware, every switch off by default): under VRR the VBL clients
+VRR frame timing (vrrpace, 0.1.8, run on the B580 6-7 Dec: 180 fps with *Variable*, 0 of 913 frames late in IntelXe
+Manager's smoothness test, against 20-54 fps before): each frame's VRR time stamp travels with the frame's
+transaction completion, as in Apple's drivers, instead of reaching CoreDisplay as a stamp event of its own, which
+confused its matching of shown frames. `debug.intelxefb_vrr_stamp`: 0 = no VRR time stamps, 1 = one per frame start to
+the display pipe (CoreDisplay; 0.1.7), 2 = one per flip, after its completion, 3 = every frame start to NMXAccel only,
+carried on the transaction completions (default). `debug.nmxaccel_vrr_txn` (NMXAccel): 0 = completions carry no VRR
+words, 1 = the last stamp's frame start, earliest and latest time (default), 2 = also its frame start as the
+completion time. `sudo sysctl debug.intelxefb_vrr_stamp=1 debug.nmxaccel_vrr_txn=0` restores 0.1.7's timing for
+comparison; `debug.nmxaccel_vrr_txn_filled` and `_stale` count the completions given the words and those left alone.
+The other vrrpace switches stay off by default: under VRR the VBL clients
 (IOFramebuffer, NMXAccel's display pipe) stamp the time of each call as the vblank, so the phase of the calls is the
 phase WindowServer believes in. `debug.intelxefb_vrr_vbl=3` re-anchors the steady tick at each frame start (a frame start
 gets its own call, an idle panel keeps the tick from its last frame); 1 (default) is the free-running tick as before.
 `debug.intelxefb_vrr_stamp_late=1` sends a frame's VRR time stamp after the completion of the flip that latched at it.
-`debug.intelxefb_vrr_stamp`: 0 = no VRR time stamps, 1 = one per frame start (default), 2 = one per flip, after its
-completion. WindowServer (SkyLight) hands each stamp to the same handler as transaction completions, with present time 0
-and a present id CoreDisplay leaves unset; only fields 0-2 of a stamp reach CoreDisplay (`IntelXeFBVrrVbl.h`).
+With `debug.intelxefb_vrr_stamp` 1 or 2, WindowServer (SkyLight) hands each stamp to the same handler as transaction
+completions, with present time 0 and a present id CoreDisplay leaves unset; only fields 0-2 of a stamp reach
+CoreDisplay (`IntelXeFBVrrVbl.h`).
 `debug.intelxefb_pacing` adds, under VRR, the calls at frame starts and at ticks, their intervals, the age of the last
 frame start at each call, per-second VBL calls / panel frames / flips (last and busiest second), the display pipe's
 next-vblank period and the stamps; `debug.intelxefb_vrr_stats_reset=1` starts those over. `IntelXeFBVrrVbl.h` is MIT.

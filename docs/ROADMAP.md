@@ -139,18 +139,25 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
 - **Done (0.1.5, rb8e):** a job with an exec user fence stays on the direct path: the armed slot
   calls a per-job post-stub holding the fence's store (was: such a job made the queue leave, so with ANV_UFENCE=1 no
   queue would stay armed). `debug.intelxe.stats`: "submits N (with a user fence M)".
-- **Much rarer in 0.1.8, not gone (tlblite, 16 Nov):** the GuC `MEMORY_CAT_ERROR` (type 1) on one app's running compute context
-  while another VM unbinds. A HEAVY GuC TLB invalidation stalls every engine on Xe2 (no context-selective
+- **Done (0.1.8): the GuC `MEMORY_CAT_ERROR` (type 1) on a running compute context.** Two causes, both fixed in 0.1.8.
+  First (tlblite, 16 Nov), on one app's running compute context while another VM unbinds. A HEAVY GuC TLB invalidation stalls every engine on Xe2 (no context-selective
   invalidation), and the GuC then killed the other app's context. Fix: LITE invalidations where the frees already wait
   for the VM's jobs, the GuC CAT error type opt-in, VRAM back to the allocator only after its clear;
   `debug.intelxe.tlb_op` for A/B only. B580, 16 Nov: 17 of 17 runs clean, Safari open included (0.1.7's known issue);
   `unbindfence` and a 10 min `bindstress` pass. [`design/DESIGN-cat-fault.md`](design/DESIGN-cat-fault.md), section
   tlblite. The TLB invalidation seqno is 32 bits with wrap handling (`kernel/IntelXe/tests/tlbinring_test.cpp`),
   checked 17 Nov: no issue.
-  **Open (17 Nov):** the release candidate still met type-1 CAT errors during Geekbench 7 OpenCL with Safari open, in
-  another process's context, some with a GT reset: about 4 events in 45 runs (0.1.7: 5 of 6 runs), without the HEAVY
-  pattern (the last PPGTT invalidation 3-82 ms before). Candidate causes under test: direct submission's write
-  ordering (`dswmb`, in 0.1.8), preemption and context state (diagnostic build).
+  Second (17 Nov to 7 Dec): the release candidate still met type-1 CAT errors during Geekbench 7 OpenCL with Safari
+  open, some with a GT reset: about 4 events in 45 runs, without the HEAVY pattern (the last PPGTT invalidation 3-82 ms
+  before). Cause: GPU compute work was preempted below command level for a client that draws all the time
+  (WindowServer submitted to rcs about 0.4-0.5 ms before each CAT in the `catdiag2` build). Fix: GPGPU work is
+  preempted only at command boundaries, `debug.intelxe.gpgpu_preempt` (default 3; 0 = the hardware's mid-thread
+  level, 2 = thread-group, which still faults). Reproducer, the first Geekbench 7 OpenCL run after boot with Safari
+  open: about 9 boots in 10 faulted before; arms over boots: level 0 4 of 5, level 2 3 of 8, level 3 0 of 9; 0.1.8:
+  0 faults in 12 boots, the desktop at 180 fps during Geekbench, scores unchanged. Ruled out on the way: the GGTT
+  ordering, direct submission and its write ordering (`dswmb`), the default LRC, huge pages, the disk shader caches,
+  CVMServer, time since boot and first-use VRAM. **Open:** why thread-group preemption faults too (a missing system
+  routine, STATE_SIP, explains mid-thread only).
   The history, in order: the GuC `MEMORY_CAT_ERROR` after a long idle (3 of 6 cold runs with the GuC low-latency hint on on 9-10 Nov,
   0 of 4 more on 12 Nov (50 min idle, then Geekbench OpenCL and Metal first; direct off); 0 of 4 without; the replacement queue never starts and a GT reset follows). The hint is opt-in until the root cause is
   known; the engine dump in the G2H log (0.1.4) is there to catch the next one. Two such faults on 9-10 Nov came
@@ -518,6 +525,11 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
 ### Variable refresh
 - **Done (2026-10-29):** Adaptive-Sync with an LFC pacer (monitor 48–180 Hz), and the "Variable" entry in System Settings.
 - **Done (2026-11-06, 0.1.3):** refresh rates above the firmware's mode (EDID timings on the firmware's raster at a higher pixel clock), so 180 Hz and Variable are listed from the first boot; Adaptive-Sync modes on by default.
+- **Done (0.1.8):** Variable refresh at the panel's full rate. Apps saw 20-54 fps in IntelXe Manager's smoothness test
+  while the panel ran at 180 Hz: the driver's frame-timing stamps confused macOS's matching of shown frames. The stamps
+  now travel with each frame's completion, as in Apple's drivers (IntelXeFB and NMXAccel): 180 fps, 0 of 913 frames
+  late (B580, 6-7 Dec). `sudo sysctl debug.intelxefb_vrr_stamp=1 debug.nmxaccel_vrr_txn=0` restores the old timing for
+  comparison; `debug.intelxefb_vrr_window` stays (default 0).
 - Next: tests with games and video playback.
 
 ### HiDPI modes
@@ -525,11 +537,17 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
 - Known (macOS, tested on 26.7.1): with the modes on, the first ~10 s after a restart show a half-size wallpaper in the
   top-left quarter (macOS starts in the 1280x720 2x default before login); no override change avoids it.
 - Open: sizes for monitors other than 2560×1440 are computed but untested.
+- Limit: the sizes stop where their double fits 4096x2304. On a 3840x2160 panel that leaves only "looks like
+  1920x1080"; **planned:** "looks like 2560x1440" with its 5120x2880 backing.
+- **Done (0.1.8, opt-in, issue #10):** `sudo nvram intelxefb-gpuscale=1` and a restart let WindowServer scale driver
+  modes smaller than the panel on the GPU; on a 1440p panel the 1x 1920x1080 mode, where widgets and windows vanished
+  and reappeared, is stable with it. **Open:** not yet tried on a 4K panel, where the scaled 2560x1440 mode garbles the
+  output without it (since 0.1.4).
 
 ### GPU resets
-- **Much rarer in 0.1.8, not gone:** the GuC `MEMORY_CAT_ERROR` (see Submission cost and latency;
-  [`design/DESIGN-cat-fault.md`](design/DESIGN-cat-fault.md), section tlblite; about 4 events in 45 runs on 17 Nov,
-  candidate causes under test). Still open: after a CAT error the render
+- **Done (0.1.8):** the GuC `MEMORY_CAT_ERROR` (see Submission cost and latency;
+  [`design/DESIGN-cat-fault.md`](design/DESIGN-cat-fault.md)): compute is preempted only at command boundaries, 0 faults
+  in 12 boots with the reproducer. Still open: after a CAT error the render
   engine kept the dead context and the next queue never started until a GT reset.
   **rb8d (shipped in 0.1.5):** a job that never started resets the GT at Linux's 5 s TDR (was 10 s),
   and within 30 s of a GuC context reset a job of the same reset domain (render + compute) not started 2 s after the
@@ -561,9 +579,10 @@ The order is roughly the intended one. Every item should follow the Linux xe/i91
 - **Done (12 Nov):** the Windows EFI tool's HybridPM step ran on Windows 11 in the shared EFI vectors (the Windows
   app's xUnit tests run `IntelXe-EFI.ps1`'s engine). **Next:** on an EFI a hybrid-CPU PC then boots.
 - **Done (13 Nov, a contributor's fix, issue #3):** Arrow Lake desktop (Core Ultra 200S, model 0xC6) with per-core-type
-  HWP scales measured from Linux CPPC on a Core Ultra 7 265KF (not on the test machine). **Open:** the EFI tools go by
-  `efi-rules.json`'s `hybridpm` name rules, which exclude every Core Ultra, so on Arrow Lake HybridPM is added by hand
-  (the install guide says so); whether to include Core Ultra 2xxK/KF/F there is a decision for the 0.1.5 release.
+  HWP scales measured from Linux CPPC on a Core Ultra 7 265KF (not on the test machine).
+- **Done (0.1.8):** Lunar Lake (Core Ultra 200V) in `HybridPM.kext` (PR #13, `@yuanshuai2017`), and the EFI tools add
+  HybridPM on Core Ultra 200S desktop and 200V CPUs (before, `efi-rules.json`'s `hybridpm` name rules excluded every
+  Core Ultra and it was added by hand).
 
 ### Idle power (PCIe ASPM)
 - **Done (10 Nov):** card and package energy and average power in `debug.intelxe.sensors`, from the BMG PMT telemetry
@@ -699,7 +718,7 @@ translations deep. ANV is already on the machine (Zink uses it directly). The id
   priority to give it to, and upstream ANV does not offer it at all (only RADV and lavapipe do);
   `VK_EXT_pageable_device_local_memory` stays off. Missing: a `libMoltenVK.dylib` provider for Wine (the Khronos loader or a
   thin front end, per process), DXVK/vkd3d-proton packaging and a prefix helper, and kernel robustness under D3D
-  workloads (the open CAT fault). Next: a native Vulkan sample through the loader, then Wine 11 + DXVK on a D3D11
+  workloads. Next: a native Vulkan sample through the loader, then Wine 11 + DXVK on a D3D11
   benchmark against MoltenVK (needs a Wine build and games chosen by the maintainer).
 - **Built, untested on the B580 (12 Nov, branch `wine`):** Wine's source settles the interface: `win32u` dlopen()s the
   name configure found (`libMoltenVK.dylib`, or `libvulkan.1.dylib` in builds against the Khronos loader such as
@@ -778,7 +797,7 @@ The kext is organized around the graphics IP version (Xe2 / graphics 20.01, medi
 
 | Card | Device | What is expected to differ |
 |---|---|---|
-| Arc B570 | BMG-G21, fewer Xe-cores | **Done (0.1.4):** device ID 8086:E20C in the kexts, `install.sh`, the app, `efi.sh` and the Windows EFI tool (PR #2 by `@1964356263`); topology read from fuses. Not run on hardware yet: needs a tester |
+| Arc B570 | BMG-G21, fewer Xe-cores | **Done (0.1.4):** device ID 8086:E20C in the kexts, `install.sh`, the app, `efi.sh` and the Windows EFI tool (PR #2 by `@1964356263`); topology read from fuses. **Works by a user's report (issue #1):** Metal 3 and the desktop on 0.1.6 and 0.1.7, on a Ryzen 5 5600 with a B550 board; not run by us |
 | Arc Pro B50 | BMG-G21 workstation, 16 GB, 70 W | **Done (2026-11-13, branch `bmgpro`):** 8086:E212 in the supported list (kexts, NMXAccel, `install.sh`, `efi-rules.json`, both apps, clbench) with `model` "Intel Arc Pro B50 Graphics" and the GPU test's figures from Intel's specification; VRAM and BAR read from the card. Not run on hardware: needs a tester |
 | Arc Pro B60 | BMG-G21 workstation, 24 GB | **Done (2026-11-13):** 8086:E211, as the B50; allocator and BAR window sized from the hardware (checked: no 12 GB / 16 GB constant left; the 11 GB fallback is capped by the tile). Needs a tester |
 | Arc Pro B70 | BMG-G31, 32 Xe-cores, 32 GB | **Prepared (2026-11-13):** 8086:E223 (Intel's product page); Wa_14022085890 conditional as in Linux; same GuC/HuC/DMC files; a tester starts it with `-intelxe_allow_g31` (kernel only, no Metal). Its GMD_ID may be 20.02, which drops eight G21 workaround items ([DESIGN-platforms.md](design/DESIGN-platforms.md#pro-b50b60-enabled-pro-b70-g31-prepared)); possibly display/PHY tables |

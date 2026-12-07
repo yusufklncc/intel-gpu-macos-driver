@@ -4593,7 +4593,7 @@ static bool gNmxStampReg[kNvMaxFB];
 // vrrpace: the last stamp per head (written on IntelXeFB's VBL thread, read when a transaction completes; a torn read
 // is caught by fill's ordering check or costs one frame's words), and debug.nmxaccel_vrr_txn
 static nmxvrr::Stamp gNmxLastStamp[kNvMaxFB];
-static int gNmxVrrTxn = 0;
+static int gNmxVrrTxn = 1;   // vrrpace: on by default with IntelXeFB's debug.intelxefb_vrr_stamp=3
 static uint64_t gNmx50ms;
 static void nmxVrrTxnFill(NVDisplayPipe *pipe, IOAccelDisplayPipeTransaction2 *txn)
 {
@@ -4774,7 +4774,7 @@ NVACCEL_CNT(nmxaccel_vrr_stamps,     gCntNmxVrrStamps,   "adaptive-sync frame ti
 NVACCEL_CNT(nmxaccel_vrr_txn_filled, gCntNmxVrrTxn,      "vrrpace: transaction completions given the frame's VRR words (debug.nmxaccel_vrr_txn)");
 NVACCEL_CNT(nmxaccel_vrr_txn_stale,  gCntNmxVrrTxnStale, "vrrpace: completions left alone: the last stamp was over 50 ms old");
 SYSCTL_INT(_debug, OID_AUTO, nmxaccel_vrr_txn, CTLFLAG_RW | CTLFLAG_LOCKED, &gNmxVrrTxn, 0,
-           "vrrpace: 0 = completions carry no VRR words (default), 1 = the last stamp's frame start / earliest / latest, 2 = also its frame start as the completion time");
+           "vrrpace: 0 = completions carry no VRR words, 1 = the last stamp's frame start / earliest / latest (default), 2 = also its frame start as the completion time");
 NVACCEL_CNT(nmxaccel_scanout_binds,  gCntNmxBinds,       "scan-out buffers bound (pinned + mapped at a GGTT slot)");
 NVACCEL_CNT(nmxaccel_scanout_unbinds, gCntNmxUnbinds,    "scan-out buffers released");
 NVACCEL_CNT(nmxaccel_scanout_refused, gCntNmxBindRefused, "scan-out binds refused (no slot, not pinnable, not mappable)");

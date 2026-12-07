@@ -237,7 +237,7 @@ uint32_t gVrrVbl = 1;      // debug.intelxefb_vrr_vbl (IntelXeFBVrrVbl.h): 1 = a
 int gVrrStampLate = 0;
 // debug.intelxefb_vrr_stamp (IntelXeFBVrrVbl.h, vrrpace candidate): 0 = no VRR time stamps at all, 1 = one per frame start
 // (default, as before), 2 = one per flip, for the frame it landed on, after its completion
-int gVrrStamp = intelxevbl::kStampFrame;
+int gVrrStamp = intelxevbl::kStampAccelOnly;   // vrrpace: VRR words ride on the transaction completions (Apple's drivers); stamp events to CoreDisplay broke presentedTime
 uint32_t gVrrTickUs = 0;   // debug.intelxefb_vrr_tick_us: tick of VBL modes 1/2, 0 = the panel's minimum frame
 int gVrrLfc = 1;           // debug.intelxefb_vrr_lfc
 uint32_t gVrrPaceLo = 5;   // debug.intelxefb_vrr_pace_lo_pct: frames no shorter than the content cadence - this % (0 = pacing off)
@@ -1891,8 +1891,8 @@ SYSCTL_UINT(_debug, OID_AUTO, intelxefb_vrr_vbl, CTLFLAG_RW | CTLFLAG_LOCKED, &g
             "VRR: VBL callbacks 0 = per panel frame, 1 = fixed tick (default), 2 = per frame + tick when idle, "
             "3 = tick re-anchored at each frame start (vrrpace)");
 SYSCTL_INT(_debug, OID_AUTO, intelxefb_vrr_stamp, CTLFLAG_RW | CTLFLAG_LOCKED, &gVrrStamp, 0,
-            "VRR time stamps to the display pipe: 0 = none, 1 = every frame start (default), 2 = one per flip, after its completion, "
-            "3 = every frame start to NMXAccel only (debug.nmxaccel_vrr_txn; vrrpace)");
+            "VRR time stamps: 0 = none, 1 = every frame start to the display pipe (CoreDisplay; 0.1.7), 2 = one per flip, after its completion, "
+            "3 = every frame start to NMXAccel only, carried on the transaction completions (debug.nmxaccel_vrr_txn; default)");
 SYSCTL_INT(_debug, OID_AUTO, intelxefb_vrr_stamp_late, CTLFLAG_RW | CTLFLAG_LOCKED, &gVrrStampLate, 0,
             "VRR: 0 = a frame's time stamp before its flip's completion (default), 1 = after it (vrrpace)");
 static int intelxefb_vrr_stats_reset SYSCTL_HANDLER_ARGS;

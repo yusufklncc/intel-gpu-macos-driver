@@ -142,5 +142,7 @@ izleyin.
 
 ### Teşekkürler
 - `@yuanshuai2017` (PR #13, PR #16) ve `@mydogbro-beep` (0.1.7'yi test ettiği, issue #8 ve #9 için).
+- `@Char-Love` (issue #1: Spotlight çökmesinin raporu, B550 anakartın `SSDT-ARCOFF`'u, rapor betiğinin hataları),
+  `@dobodu` (issue #15) ve `@mydogbro-beep` (issue #10 ve #11 için).
 - Her sürümde olduğu gibi: nullmoth (NullMoth Systems), metal2vulkan (Anees Iqbal), Linux `xe` ve i915, Mesa, FFmpeg,
   Emil J. Tywoniak'ın Xe2 VDEnc çalışması ve Lilu (acidanthera); README'ye bakın.

@@ -129,5 +129,7 @@ From 0.1.6, also do 0.1.7's step 5 (clear the icon caches once). From older rele
 
 ### Credits
 - `@yuanshuai2017` (PR #13, PR #16) and `@mydogbro-beep` (testing 0.1.7, issues #8 and #9).
+- `@Char-Love` (issue #1: the Spotlight crash report, the B550 board's `SSDT-ARCOFF`, the report script's bugs),
+  `@dobodu` (issue #15) and `@mydogbro-beep` (issues #10 and #11).
 - As in every release: nullmoth (NullMoth Systems), metal2vulkan (Anees Iqbal), Linux `xe` and i915, Mesa, FFmpeg,
   Emil J. Tywoniak's Xe2 VDEnc work and Lilu (acidanthera); see the README.
